@@ -5,7 +5,7 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 **Rules**
 - This list holds **open work only**. When an item is done and checked in the running app, delete it. Don't tick it, and don't keep a done section. If it's built but unchecked, keep it and add "(built, not verified)".
 - Put new findings and anything you leave unfinished here, one line each, specific enough for a fresh agent to act on.
-- Several agents edit this repo at once, and it isn't a git repo. Put your current work under **In progress** with the date, and check file modification times before editing something another agent may have touched.
+- Several agents edit this repo at once. It is a git repo (private: github.com/squidud/dclscape, branch master): commit your finished work with a clear message, and don't rewrite history. Put your current work under **In progress** with the date, and check `git status` and file times before editing something another agent may have touched.
 - Test at `http://localhost:5178/?sandbox` (its own storage). Never change the user's live project, and never put API keys or tokens in files or chat.
 - In the desktop app, localStorage is mirrored to `%LOCALAPPDATA%\com.dclscape.app\state.json` (src/lib/durableStorage.ts), because WebView2 lost unflushed localStorage on quit or reinstall. Keep it.
 - Ship to the desktop: bump the version in package.json, src-tauri/tauri.conf.json and src-tauri/Cargo.toml. Then run `npx tauri build --bundles nsis` and run `src-tauri/target/release/bundle/nsis/*-setup.exe /S`, which installs to `%LOCALAPPDATA%\DCLScape`, where the desktop shortcut points. Close the app gracefully first, not with a force-kill.
@@ -13,7 +13,7 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 ## In progress
 
-_(nothing)_. Installed desktop build: 0.5.0. The repo is now git (branch master, first commit 2026-12-07); a private GitHub repo is being set up.
+_(nothing)_. Installed desktop build: 0.5.0. The repo is now git (branch master, first commit 2026-12-07); pushed to the private GitHub repo https://github.com/squidud/dclscape. Commit your work there; the macOS workflow only runs when started by hand.
 
 ## 0.5.0 fixes
 
