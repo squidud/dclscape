@@ -13,9 +13,9 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 ## In progress
 
-_(nothing)_. Installed desktop build: 0.4.9.
+_(nothing)_. Installed desktop build: 0.5.0. The repo is now git (branch master, first commit 2026-12-07); a private GitHub repo is being set up.
 
-## Since 0.4.9 (not shipped yet)
+## 0.5.0 fixes
 
 - [ ] Project files like a desktop app (src/state/projectFile.ts). The user's complaint: Save made a new JSON every time; Ctrl+S did nothing. Now:
   - Save (Ctrl+S) overwrites the project's file. Its path is persisted in the store (`filePath`), so this holds across restarts. Only the first save asks where to save.
@@ -25,7 +25,7 @@ _(nothing)_. Installed desktop build: 0.4.9.
   - `write_file` now writes `.part` and then renames, so a failed save can't truncate the existing project.
   - Portable `.dclscape` archives open as a copy: Save asks for a new .json file.
   - New capabilities: dialog:allow-message, core:window:allow-set-title, core:window:allow-destroy.
-  - Browser sandbox: shortcuts, title and the unsaved-changes prompt checked. Desktop dialogs, overwrite and the close prompt still need checking in the built app (built, not verified).
+  - Browser sandbox: shortcuts, title and the unsaved-changes prompt checked. In installed 0.5.0: the window title follows the project, and the window closes normally with nothing unsaved. The save and open dialogs, silent overwrite and the unsaved-changes close prompt are not yet checked (built, not verified).
 
 - [ ] OpenStreetMap requests (2026-12-07). overpass-api.de was answering "at capacity" (HTTP 502) for everyone, and the app retried every 60 s forever, hitting both servers each time. Changes:
   - ground.ts `fetchNetwork` sorts errors into OsmError kinds (busy, rate, offline, other) and reads Retry-After.
