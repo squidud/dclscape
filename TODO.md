@@ -128,7 +128,7 @@ eports!e958ca-….dmp.
 
 ## Releases
 
-- [ ] Build and smoke-test the universal macOS DMG on a Mac.
+- [ ] Smoke-test the universal macOS DMG on a Mac. 0.5.0 is on GitHub releases (https://github.com/squidud/dclscape/releases/tag/v0.5.0: universal DMG + Windows x64 setup.exe), built by `.github/workflows/release.yml` (run by hand; it makes release v<package.json version>). CI checked both architectures, the ad-hoc signature and the DMG image, but nobody has launched the Mac app yet.
 
 ## Decided against (don't re-propose)
 
