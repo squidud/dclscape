@@ -23,7 +23,7 @@ npm run build:mac -- -- --locked
 bundle="$(cargo metadata --manifest-path src-tauri/Cargo.toml --locked --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).target_directory')/universal-apple-darwin/release/bundle"
 app="$bundle/macos/DCLScape.app"
 executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
-lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$executable"
+lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64
 codesign --verify --deep --strict "$app"
 images=("$bundle"/dmg/*.dmg)
 hdiutil verify "${images[0]}"
