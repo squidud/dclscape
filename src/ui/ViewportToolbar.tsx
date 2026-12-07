@@ -1,6 +1,6 @@
 import type { FC, ReactNode } from 'react'
 import {
-  Aperture, Box, Focus, Crosshair, MonitorCog, Gauge, Grid3x3, Layers, MapPinned, Orbit, Plane, ScanEye, Sun, Waves, Zap,
+  Aperture, Box, Focus, Crosshair, MonitorCog, Gauge, Grid3x3, Layers, Orbit, Plane, ScanEye, Sun, Waves, Zap,
 } from 'lucide-react'
 
 import { useStore, type Overlay, type PreviewMode, type ViewMode } from '../state/store'
@@ -26,7 +26,6 @@ const OVERLAYS: Opt<Overlay>[] = [
 const VIEWS: Opt<ViewMode>[] = [
   { value: 'orbit', label: 'Orbit', icon: <Orbit size={14} />, title: 'Set-up view: orbit/pan/zoom around the scene' },
   { value: 'fpv', label: 'First person', icon: <Plane size={14} />, title: 'Fly the rig from the camera (click the view to capture the mouse)' },
-  { value: 'chase', label: 'Chase', icon: <MapPinned size={14} />, title: 'Fly the rig from behind (third person)' },
 ]
 
 function Seg<T extends string>({ value, options, onChange, compact }: { value: T; options: Opt<T>[]; onChange: (v: T) => void; compact?: boolean }): ReactNode {

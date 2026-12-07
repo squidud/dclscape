@@ -3,21 +3,20 @@
 // A "rig" camera holds the intended pose. It is driven by one of:
 //   - the keyframed timeline (playback, scrubbing, export),
 //   - the set-up Orbit view (globe controls: orbit/pan/zoom),
-//   - the flight model, flown from the first-person or chase view.
+//   - the flight model, flown from the first-person view.
 // Every frame the render camera copies the rig and adds the physically
 // simulated disturbance of the selected platform (sim/disturbance.ts), so
-// shake never accumulates into the rig or into recorded keyframes. In the
-// chase view the render camera instead follows the aircraft from behind.
+// shake never accumulates into the rig or into recorded keyframes.
 
 import { useFrame, useThree } from '@react-three/fiber'
 import { GlobeControls } from '3d-tiles-renderer/three'
 import { useEffect, useMemo, useRef, type FC } from 'react'
 import { PerspectiveCamera, Quaternion, Raycaster, Vector2, Vector3 } from 'three'
 
-import { getState, useStore, type Project } from '../state/store'
+import { getState, useStore } from '../state/store'
 import { notifyRuntime, runtime } from '../state/runtime'
 import { applyLookAt, applyPose, ecefToGeo, geoToECEF, readPose, enu } from '../lib/geo'
-import { evaluateAll, evaluateTrack, newKeyId, sortKeys, type Keyframe, type Tracks } from '../lib/timeline'
+import { evaluateAll, newKeyId, sortKeys, type Keyframe, type Tracks } from '../lib/timeline'
 import { getBody } from '../lib/bodies'
 import { getLens, lensCoverage } from '../lib/lenses'
 import { computeExposure, fieldOfView } from '../lib/exposure'
@@ -25,7 +24,6 @@ import { RESOLUTIONS } from '../lib/bodies'
 import { getRig } from '../sim/rigs'
 import { sampleRigMotion, STILL, type PathKinematics } from '../sim/disturbance'
 import { addMouse, flight, hasInput, keys, readInput, setSpeedMode, simplify, type FlightSample } from '../sim/flight'
-import { chaseInfo } from './RigModel'
 import { groundAlt, PRESET_CLEARANCE } from './terrain'
 
 const POSE_PARAMS = ['lon', 'lat', 'alt', 'heading', 'pitch', 'roll', 'tLon', 'tLat', 'tAlt']
@@ -36,7 +34,6 @@ const _q = new Quaternion()
 const _v = new Vector3()
 const _v2 = new Vector3()
 const _target = new Vector3()
-const _chasePos = new Vector3()
 const _fwdH = new Vector3()
 const _offV = new Vector3()
 const _prevQ = new Quaternion()
@@ -47,51 +44,6 @@ const raycaster = new Raycaster()
 raycaster.firstHitOnly = true
 
 // --- path kinematics of the keyframed move (for manoeuvre-coupled shake) -------
-// A keyframed spline is only C1: its acceleration steps at every key. A real
-// aircraft cannot change attitude instantly - it tilts toward the commanded
-// acceleration with its response time. We model that as two cascaded
-// first-order lags (time constant = rig.response), evaluated as a causal
-// convolution over the path, so tilt AND tilt-rate stay continuous through
-// keys (no "bump" at each keyframe) and everything remains seekable.
-const _kp: Vector3[] = []
-const _ka = new Vector3(), _a1 = new Vector3(), _a2 = new Vector3(), _vel = new Vector3()
-function pathKinematics(project: Project, t: number, fwd: Vector3, right: Vector3, up: Vector3, tau: number): PathKinematics {
-  const tr = project.tracks
-  if (!['lon', 'lat', 'alt'].some(k => (tr[k]?.length ?? 0) > 1)) return STILL
-  const vals = project.values
-  const h = 0.08
-  tau = Math.max(0.15, tau)
-  const N = Math.min(90, Math.ceil((4 * tau) / h))
-  const pos = (j: number): Vector3 => {
-    const idx = j + 1
-    if (_kp[idx] == null) _kp[idx] = new Vector3()
-    const tt = t - j * h
-    return geoToECEF(evaluateTrack(tr.lon, tt) ?? vals.lon, evaluateTrack(tr.lat, tt) ?? vals.lat, evaluateTrack(tr.alt, tt) ?? vals.alt, _kp[idx])
-  }
-  for (let j = -1; j <= N; j++) pos(j)
-  _vel.copy(_kp[0]).sub(_kp[2]).divideScalar(2 * h)
-  _a1.set(0, 0, 0); _a2.set(0, 0, 0)
-  let s1 = 0, s2 = 0
-  for (let j = 0; j < N; j++) {
-    _ka.copy(_kp[j]).addScaledVector(_kp[j + 1], -2).add(_kp[j + 2]).divideScalar(h * h)
-    const x = (j * h) / tau
-    const w1 = Math.exp(-x), w2 = x * Math.exp(-x)
-    _a1.addScaledVector(_ka, w1); s1 += w1
-    _a2.addScaledVector(_ka, w2); s2 += w2
-  }
-  _a1.divideScalar(s1); _a2.divideScalar(Math.max(s2, 1e-9))
-  const tilt = (a: Vector3): number => Math.atan(a.dot(fwd) / G)
-  const bank = (a: Vector3): number => Math.atan(a.dot(right) / G)
-  return {
-    speed: _vel.length(),
-    aForward: _a2.dot(fwd),
-    aLateral: _a2.dot(right),
-    aUp: _a2.dot(up),
-    // d(a2)/dt = (a1 - a2) / tau for the cascade
-    tiltRate: (tilt(_a1) - tilt(_a2)) / tau,
-    bankRate: (bank(_a1) - bank(_a2)) / tau,
-  }
-}
 
 /** step the fly-speed multiplier by 25% (clamped 0.1–20) */
 export function nudgeFlySpeed(dir: 1 | -1): void {
@@ -118,7 +70,6 @@ export const CameraRig: FC = () => {
   const lastInput = useRef(0)
   const dirtyFlight = useRef(false)
   const samples = useRef<FlightSample[]>([])
-  const chaseInit = useRef(false)
 
   useEffect(() => {
     runtime.camera = camera
@@ -231,8 +182,7 @@ export const CameraRig: FC = () => {
       if (getState().ui.recording) toggleRecording()
     } else {
       flight.active = false // re-seed from the rig on the next frame
-      chaseInit.current = false
-      getState().setUI({ status: viewMode === 'fpv' ? 'Click the view to fly · A/D strafe · Shift boost · R record' : 'Chase view · click to fly · Shift boost' })
+      getState().setUI({ status: 'Click the view to fly · A/D strafe · Shift boost · R record' })
     }
   }, [viewMode, gl])
 
@@ -392,10 +342,9 @@ export const CameraRig: FC = () => {
     fwdH.addScaledVector(up, -fwdH.dot(up))
     if (fwdH.lengthSq() < 1e-6) fwdH.copy(north)
     fwdH.normalize()
-    const rightH = new Vector3().crossVectors(fwdH, up).normalize()
-    const kin = liveKin ?? (ui.viewMode === 'chase' ? pathKinematics(project, t, fwdH.clone(), rightH, up, rigSpec.response) : STILL)
+    const kin = liveKin ?? STILL
     if (liveKin == null) {
-      // keep the chase model's attitude in sync during playback
+      // keep the flight model's attitude in sync during playback
       flight.airPitch = Math.atan(kin.aForward / G)
       flight.airBank = Math.atan(kin.aLateral / G)
       const p = readPose(rig)
@@ -414,24 +363,11 @@ export const CameraRig: FC = () => {
     }
     runtime.shake = s
 
-    // --- chase view: follow the aircraft from behind -----------------------------
-    const chase = ui.viewMode === 'chase' && !runtime.exportMode
-    if (chase) {
-      const d = Math.max(1.2, chaseInfo.size * 3.2)
-      const want = _v2.copy(rig.position).addScaledVector(fwdH, -d).addScaledVector(up, d * 0.35)
-      if (!chaseInit.current) { _chasePos.copy(want); chaseInit.current = true }
-      _chasePos.lerp(want, 1 - Math.exp(-dt * 4))
-      camera.position.copy(_chasePos)
-      camera.up.copy(up)
-      camera.lookAt(_v.copy(rig.position).addScaledVector(fwdH, d * 0.6))
-      camera.fov = 65
-    } else {
-      camera.fov = fov.v / DEG
-    }
+    camera.fov = fov.v / DEG
     camera.aspect = aspect
     if (ctrl != null) {
       ctrl.adjustCamera(camera)
-      camera.near = Math.max(chase ? 0.05 : 0.5, Math.min(camera.near, chase ? 0.1 : camera.near))
+      camera.near = Math.max(0.5, camera.near)
     } else {
       camera.near = 1
       camera.far = 1e7
@@ -439,7 +375,7 @@ export const CameraRig: FC = () => {
     camera.updateProjectionMatrix()
     // tilt-shift lens: shift moves the frame across the image circle, i.e. an
     // off-axis projection (rise/fall keeps verticals parallel)
-    const shiftMm = lens.shiftMax != null && !chase ? Math.max(-lens.shiftMax, Math.min(lens.shiftMax, v.lensShift ?? 0)) : 0
+    const shiftMm = lens.shiftMax != null ? Math.max(-lens.shiftMax, Math.min(lens.shiftMax, v.lensShift ?? 0)) : 0
     if (shiftMm !== 0) {
       const rot = (v.tsRotate ?? 0) * DEG
       const halfH = focal * Math.tan(fov.v / 2), halfW = halfH * aspect

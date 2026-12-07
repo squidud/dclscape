@@ -269,8 +269,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     // renders the exporter throws away (tile settling, warm-up) skip the lens
     // blur and glare: neither carries state between frames
     const warm = runtime.exportMode && runtime.exportWarm
-    // the chase view shows the aircraft, not the shot: no lens blur there
-    dof.enabled = !debugView && !warm && !(getState().ui.viewMode === 'chase' && !runtime.exportMode)
+    dof.enabled = !debugView && !warm
 
     // --- camera body / flare / output -----------------------------------------
     const c = camPass.params

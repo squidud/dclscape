@@ -299,7 +299,6 @@ const MotionTab: FC = () => {
       <Section title="Flying">
         <div className="btnrow">
           <button className={ui.viewMode === 'fpv' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'fpv' })}>First person</button>
-          <button className={ui.viewMode === 'chase' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'chase' })}>Chase</button>
           <button className={ui.viewMode === 'orbit' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'orbit' })}>Orbit set-up</button>
         </div>
         <p className="hint">W/S forward and back · A/D strafe · Q/E descend and climb. Click the view to mouse-look. Hold Shift for 8× Sport speed. Use 1/2/3 for Cine, Normal, and Sport.</p>

@@ -99,7 +99,7 @@ export const Hud: FC = () => {
         <span className={ui.focusPick ? 'focus-on' : ''}>{p.focusMode === 'auto' ? 'AF' : p.focusMode === 'target' ? 'TRK' : p.focusMode === 'manual' ? 'MF' : '∞'} {fmtDist(rt.autoFocus)}</span>
         <span title="Depth of field: everything between these distances is acceptably sharp">DOF {fmtDist(dof.near)}–{fmtDist(dof.far)}</span>
         <span>SUN {rt.sunElevation.toFixed(0)}°</span>
-        {ui.viewMode !== 'orbit' && <span className="pilot">{ui.viewMode === 'fpv' ? 'FPV' : 'CHASE'} · {getRig(p.rigId).name}{(p.flySpeed ?? 1) !== 1 ? ` · ×${(p.flySpeed ?? 1).toFixed((p.flySpeed ?? 1) < 1 ? 2 : 1)} speed` : ''}</span>}
+        {ui.viewMode !== 'orbit' && <span className="pilot">FPV · {getRig(p.rigId).name}{(p.flySpeed ?? 1) !== 1 ? ` · ×${(p.flySpeed ?? 1).toFixed((p.flySpeed ?? 1) < 1 ? 2 : 1)} speed` : ''}</span>}
         {ui.recording && <span className="autokey tally live"><i />REC FLIGHT</span>}
         {ui.autoKey && <span className="autokey">AUTO-KEY</span>}
       </div>

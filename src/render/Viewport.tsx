@@ -6,7 +6,6 @@ import { NoToneMapping, Vector3 } from 'three'
 
 import { World } from './World'
 import { CameraRig } from './CameraRig'
-import { RigModel } from './RigModel'
 import { Effects } from './Effects'
 import { getState, useStore } from '../state/store'
 import { runtime } from '../state/runtime'
@@ -54,7 +53,6 @@ const SceneContents: FC = () => {
       {stars && <Stars data="/assets/atmosphere/stars.bin" />}
       <World />
       <CameraRig />
-      <RigModel />
       <SearchOutlineUpdater />
       <Traffic />
       <GroundTraffic />

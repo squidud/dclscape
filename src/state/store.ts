@@ -46,7 +46,7 @@ export type DisplayTransform = 'agx' | 'aces' | 'filmic-soft'
 export type DirtPreset = 'clean' | 'light' | 'dusty' | 'smudged' | 'fingerprint' | 'droplets'
 export type PreviewMode = 'final' | 'fast' | 'unlit' | 'normals' | 'depth' | 'wire'
 export type Overlay = 'none' | 'falsecolor' | 'zebra' | 'peaking'
-export type ViewMode = 'fpv' | 'chase' | 'orbit'
+export type ViewMode = 'fpv' | 'orbit'
 export interface SearchArea { name: string; lon: number; lat: number; rings: [number, number][][] }
 
 export interface SplatPlacement {
