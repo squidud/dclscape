@@ -1,2 +1,4 @@
-- Night city lights are more realistic: windows light up floor by floor, buildings vary from dark to brightly lit, and fewer windows are lit overall, so towers no longer look like evenly speckled blocks.
-- The "Fitting traffic to terrain" status no longer covers the lens readout.
+- Buildings cast shadows that follow the sun (Simulation > Sun & Sky > Building shadows).
+- Live water: map water now has moving waves, reflects the sky and buildings, and glints in the sun. New Water section in Simulation with wave height, direction and speed.
+- Splat scans install their own tools: Splats > Create Splat from Photos > Install scan tools (COLMAP, Brush, FFmpeg).
+- The chase view and its drone models are gone; fly in first person instead.
