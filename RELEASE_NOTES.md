@@ -1,3 +1,2 @@
-- New look: matte graphite panels, IBM Plex type, and a viewport framed like a camera monitor.
-- Every icon is now a line glyph; no more emoji in presets, the timeline or the location bar.
-- The app checks for updates at startup and offers Update, Skip this version or Not now.
+- Night city lights are more realistic: windows light up floor by floor, buildings vary from dark to brightly lit, and fewer windows are lit overall, so towers no longer look like evenly speckled blocks.
+- The "Fitting traffic to terrain" status no longer covers the lens readout.
