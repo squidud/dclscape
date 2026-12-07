@@ -15,6 +15,13 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 _(nothing)_. Installed desktop build: 0.5.1 (Mac, from the GitHub release). 0.5.2 adds the in-app updater and the "camera body" UI theme. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
 
+## Photorealism pass (2026-12-07, unreleased)
+
+- [ ] Cast sun shadows (src/render/SunShadows.ts + the aerial-perspective patch in atmospherePatch.ts): tiles drawn from the sun into two distance maps (near/wide, one 4096×2048 R32F atlas) centred on the ground under the line of sight; direct sun × visibility, sky light untouched; slope-scaled bias. Near shadow camera is registered with the tiles renderer (512²) so casters just off-frame load. City lights now run in their own EffectPass (the merged AP shader hit 16 texture units). Checked against the user's Chicago shot with real tiles (golden hour: diagonal tower shadows, street canyons). Costs two extra tile renders per frame (wide map every 3rd): check fps on the user's RTX 3070. Debug: `__dclShadows.uniforms.dclShadowDebug.value = 1` in dev.
+- [ ] Live water (src/render/WaterEffect.ts): mask from unlit tile colours (flat, upward, dark blue/teal), then waves + Fresnel reflection (SSR for buildings, on-screen sky otherwise, rough-blurred) + GGX glint masked by the shadow maps. Simulation → Water: Live water, Wave height/direction/speed (keyframable; speed ramps are not integrated, only constant speeds stay smooth). Checked on Lake Michigan from 420 m (sky sheen, glitter path at sunrise). Not checked: rivers between buildings (SSR reflections of towers), night (city light reflections), blue roofs falsely detected, the Windows GPU.
+- [ ] Not done yet: traffic model realism (Overpass was down all session, so no cars could be rendered), lens review found nothing major.
+- Chase view and the procedural drone/heli models (RigModel.tsx, rigs' `model` field) were removed at the user's request.
+
 ## 0.5.3 fixes
 
 - [ ] City lights looked far too dense (user's Chicago dusk shot, 2026-12-07: towers read as evenly speckled white blocks). CityLights.ts windows now: per-building activity r4²·2.2 (~20% of blocks near dark), lights by floor (a floor is in use, 80% of windows lit, or dark, 4%; distant clusters vary by floors spanned), evening occupancy 0.35 → 0.25, office windows smaller (0.4×0.3 half-size) and 20 instead of 25 cd/m², no extra boost on dark glass. Average office facade ~3.9 → ~1.1 cd/m². Shader compiles and runs in the sandbox at night; not seen on real tiles (built, not verified). Check the user's shot.
