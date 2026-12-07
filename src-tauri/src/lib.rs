@@ -123,6 +123,47 @@ fn reload_on_renderer_crash(window: &tauri::WebviewWindow) {
   }
 }
 
+/// WKWebView (macOS) denies the web Pointer Lock API unless the app's UI
+/// delegate answers WebKit's private `_webViewDidRequestPointerLock:completionHandler:`.
+/// wry's delegate doesn't, so FPV's click-to-fly never captured the mouse (the
+/// page saw "Pointer lock requires the window to have focus"). Add that method to
+/// the delegate's class at runtime and grant every request; the page only asks
+/// on a click in a flight view, and Esc releases it as in a browser.
+#[cfg(target_os = "macos")]
+fn allow_pointer_lock(window: &tauri::WebviewWindow) {
+  use block2::Block;
+  use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+  use objc2::{msg_send, sel};
+
+  unsafe extern "C-unwind" fn grant(_this: *mut AnyObject, _cmd: Sel, _webview: *mut AnyObject, handler: *mut Block<dyn Fn(Bool)>) {
+    if let Some(handler) = unsafe { handler.as_ref() } {
+      handler.call((Bool::YES,));
+    }
+  }
+  unsafe extern "C" {
+    fn class_addMethod(cls: *const AnyClass, name: Sel, imp: Imp, types: *const std::ffi::c_char) -> Bool;
+  }
+
+  let result = window.with_webview(|wv| unsafe {
+    let webview = wv.inner() as *mut AnyObject;
+    if webview.is_null() { return }
+    let delegate: *mut AnyObject = msg_send![webview, UIDelegate];
+    let Some(delegate) = delegate.as_ref() else {
+      log::error!("webview has no UI delegate; pointer lock stays unavailable");
+      return;
+    };
+    let sel = sel!(_webViewDidRequestPointerLock:completionHandler:);
+    let imp: Imp = std::mem::transmute(grant as unsafe extern "C-unwind" fn(_, _, _, _));
+    // returns NO if the class already has it (a second window): nothing to do
+    class_addMethod(delegate.class(), sel, imp, c"v@:@@?".as_ptr());
+    // WebKit caches which delegate methods exist when the delegate is set, so set it again
+    let _: () = msg_send![webview, setUIDelegate: delegate];
+  });
+  if let Err(e) = result {
+    log::error!("could not reach the webview: {e}");
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
@@ -134,6 +175,10 @@ pub fn run() {
       #[cfg(windows)]
       for w in app.webview_windows().values() {
         reload_on_renderer_crash(w);
+      }
+      #[cfg(target_os = "macos")]
+      for w in app.webview_windows().values() {
+        allow_pointer_lock(w);
       }
       if cfg!(debug_assertions) {
         app.handle().plugin(

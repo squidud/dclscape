@@ -15,6 +15,10 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 _(nothing)_. Installed desktop build: 0.5.0. The repo is now git (branch master, first commit 2026-12-07); pushed to the private GitHub repo https://github.com/squidud/dclscape. Commit your work there; the macOS workflow only runs when started by hand.
 
+## 0.5.1 fixes
+
+- [ ] macOS: clicking the view in FPV/chase never captured the mouse. WKWebView refuses the Pointer Lock API (the page gets "Pointer lock requires the window to have focus") unless the app's UI delegate implements WebKit's private `_webViewDidRequestPointerLock:completionHandler:`; wry's doesn't. lib.rs `allow_pointer_lock` adds that method to the delegate's class at runtime and grants requests (macOS only; objc2/block2 deps). Checked in a standalone WKWebView test: denied without the method, granted with it. A debug build of the app (identifier com.dclscape.agenttest) runs, but click-to-fly hasn't been tried in it yet (built, not verified). Check that Esc releases the mouse.
+
 ## 0.5.0 fixes
 
 - [ ] Project files like a desktop app (src/state/projectFile.ts). The user's complaint: Save made a new JSON every time; Ctrl+S did nothing. Now:
