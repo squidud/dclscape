@@ -130,14 +130,15 @@ uniform float dclShadowOn;
 uniform float dclShadowDebug; // dev: 1 shows sun visibility (red) and n·l (green)
 
 // 1 lit, 0 shadowed, -1 outside this map
-float dclCascade(float slot, mat4 toSun, float radius, vec3 viewPos, vec3 viewNormal) {
+float dclCascade(float slot, mat4 toSun, float radius, vec3 viewPos, vec3 viewNormal, float slopeK) {
   float texel = 2.0 * radius * dclShadowTexel;
   // push the receiver off its surface along the normal: no self-shadow acne
   vec3 q = (toSun * vec4(viewPos + viewNormal * texel * 1.5, 1.0)).xyz;
   vec2 st = q.xy / (2.0 * radius) + 0.5;
   if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) return -1.0;
   float d = -q.z;
-  float bias = texel * 0.75 + 0.2;
+  // slope-scaled: at a grazing sun one texel spans tan(angle) texels of depth
+  float bias = texel * (0.75 + 1.5 * slopeK) + 0.2;
   float lit = 0.0;
   for (int i = -1; i <= 1; i++) {
     for (int j = -1; j <= 1; j++) {
@@ -151,10 +152,12 @@ float dclCascade(float slot, mat4 toSun, float radius, vec3 viewPos, vec3 viewNo
   return mix(1.0, lit / 9.0, edge);
 }
 
-float dclSunVisibility(vec3 viewPos, vec3 viewNormal) {
+float dclSunVisibility(vec3 viewPos, vec3 viewNormal, float nl) {
   if (dclShadowOn <= 0.0) return 1.0;
-  float v = dclCascade(0.0, dclShadowView0, dclShadowRadius.x, viewPos, viewNormal);
-  if (v < 0.0) v = dclCascade(1.0, dclShadowView1, dclShadowRadius.y, viewPos, viewNormal);
+  float c = clamp(abs(nl), 0.05, 1.0);
+  float slopeK = min(sqrt(1.0 - c * c) / c, 12.0);
+  float v = dclCascade(0.0, dclShadowView0, dclShadowRadius.x, viewPos, viewNormal, slopeK);
+  if (v < 0.0) v = dclCascade(1.0, dclShadowView1, dclShadowRadius.y, viewPos, viewNormal, slopeK);
   return v < 0.0 ? 1.0 : mix(1.0, v, dclShadowOn);
 }
 #endif
@@ -163,7 +166,7 @@ float dclSunVisibility(vec3 viewPos, vec3 viewNormal) {
 
 const AP_APPLY_AT = '  float sunTransmittance = 1.0;\n  #endif // HAS_SHADOW\n'
 const AP_APPLY = `  #ifdef DCL_SUN_SHADOW
-  float dclVis = dclSunVisibility(viewPosition, viewNormal);
+  float dclVis = dclSunVisibility(viewPosition, viewNormal, dot(normalize(normalECEF), sunDirection));
   sunTransmittance *= dclVis;
   if (dclShadowDebug > 0.5) {
     outputColor = vec4(dclVis, max(dot(normalize(normalECEF), sunDirection), 0.0), 0.0, 1.0);

@@ -1,5 +1,6 @@
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Atmosphere, Stars, type AtmosphereApi } from '@takram/three-atmosphere/r3f'
+import { getSunLightColor } from '@takram/three-atmosphere'
 import { useEffect, useRef, useState, type FC } from 'react'
 import { NoToneMapping, Vector3 } from 'three'
 
@@ -23,6 +24,7 @@ const SceneContents: FC = () => {
   const stars = useStore(s => s.project.stars)
   const advance = useThree(s => s.advance)
   const scene = useThree(s => s.scene)
+  const camera = useThree(s => s.camera)
 
   const get = useThree(s => s.get)
   useEffect(() => {
@@ -43,6 +45,8 @@ const SceneContents: FC = () => {
     const date = solarDate(project.year, project.dayOfYear, v.timeOfDay ?? 12, project.values.lon)
     atmoRef.current?.updateByDate(date)
     if (atmoRef.current != null) sunDirection.current.copy(atmoRef.current.sunDirection)
+    const tt = atmoRef.current?.textures?.transmittanceTexture
+    if (tt != null && atmoRef.current != null) getSunLightColor(tt, camera.position, atmoRef.current.sunDirection, runtime.sunColor)
   }, -1.5)
 
   return (

@@ -104,6 +104,8 @@ export interface Project {
   cityLights?: number
   /** cast sun shadows from the 3D tiles (default on) */
   sunShadows?: boolean
+  /** animated, reflective water on the tiles' water (default on) */
+  liveWater?: boolean
   grain: number
   sharpen: number
   // base (un-keyed) values of every animatable parameter
@@ -133,7 +135,7 @@ export const DEFAULT_VALUES: ParamValues = {
   heading: LOCATIONS[0].pose.heading, pitch: LOCATIONS[0].pose.pitch, roll: 0,
   tLon: LOCATIONS[0].subject.lon, tLat: LOCATIONS[0].subject.lat, tAlt: LOCATIONS[0].subject.alt,
   focal: 12.3, tstop: 2.8, focus: 1000, lensTilt: 0, lensShift: 0, tsRotate: 0, evComp: 0, iso: 100, nd: 0, kelvin: 5600,
-  timeOfDay: 16.5, coverage: 0.3, haze: 0.15, fog: 0, rain: 0, snow: 0, wind: 0.3, shake: 1, cloudSpeed: 1, groundSpeed: 1, airSpeed: 1, birds: 0.35, aircraft: 0.5, cars: 0.5, transit: 0.6, freight: 0.5,
+  timeOfDay: 16.5, coverage: 0.3, haze: 0.15, fog: 0, rain: 0, snow: 0, wind: 0.3, shake: 1, cloudSpeed: 1, waveHeight: 1, waveDir: 90, waveSpeed: 1, groundSpeed: 1, airSpeed: 1, birds: 0.35, aircraft: 0.5, cars: 0.5, transit: 0.6, freight: 0.5,
 }
 
 export const defaultProject = (): Project => ({

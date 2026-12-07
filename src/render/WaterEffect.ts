@@ -1,0 +1,367 @@
+// Live water: animated waves, reflections and sun glint on the 3D tiles'
+// (still, photographed) water.
+//
+// 1. WaterMaskPass runs before the aerial perspective, while the colour buffer
+//    still holds the tiles' own texture colours. Water there is dark blue or
+//    teal on flat, upward-facing ground. (After lighting, shadowed asphalt
+//    lit only by the blue sky would pass the same colour test.)
+// 2. WaterEffect runs after lighting. On masked pixels it bends the surface
+//    normal with a set of wind-driven waves fixed in the world, then mixes
+//    the photographed water (as the body colour) with a reflection by
+//    Fresnel: buildings come from a short screen-space trace against the depth
+//    buffer, the sky from the sky pixels on screen. The sun adds a GGX glint,
+//    darkened where the cast-shadow maps say the sun is hidden.
+
+import { BlendFunction, Effect, EffectAttribute, Pass } from 'postprocessing'
+import {
+  Camera, Matrix3, Matrix4, ShaderMaterial, Texture, Uniform, UnsignedByteType, Vector2, Vector3, WebGLRenderTarget,
+  type WebGLRenderer,
+} from 'three'
+import { enu, geoToECEF } from '../lib/geo'
+
+const maskFrag = /* glsl */ `
+uniform sampler2D inputBuffer;
+uniform sampler2D normalBuffer;
+uniform vec3 upView;
+uniform vec2 texel;
+varying vec2 vUv;
+
+float waterAt(vec2 uv) {
+  vec3 a = texture(inputBuffer, uv).rgb;
+  vec3 nRaw = texture(normalBuffer, uv).xyz;
+  if (nRaw == vec3(0.0)) return 0.0;
+  vec3 n = normalize(nRaw * 2.0 - 1.0);
+  float lum = dot(a, vec3(0.2126, 0.7152, 0.0722));
+  float blue = smoothstep(0.005, 0.04, a.b - a.r);
+  float notLeaf = step(a.g, a.b * 1.3 + 0.01);
+  float dark = 1.0 - smoothstep(0.24, 0.4, lum);
+  float flat_ = smoothstep(0.94, 0.985, dot(n, upView));
+  return blue * notLeaf * dark * flat_;
+}
+
+void main() {
+  // a small cross average: drops single-pixel speckles, keeps shorelines
+  float m = waterAt(vUv) * 0.4
+    + (waterAt(vUv + vec2(texel.x, 0.0)) + waterAt(vUv - vec2(texel.x, 0.0))
+     + waterAt(vUv + vec2(0.0, texel.y)) + waterAt(vUv - vec2(0.0, texel.y))) * 0.15;
+  gl_FragColor = vec4(smoothstep(0.45, 0.8, m), 0.0, 0.0, 1.0);
+}`
+
+const maskVert = /* glsl */ `
+varying vec2 vUv;
+void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 1.0, 1.0); }`
+
+/** Classifies water from the unlit tile colours; leaves the frame untouched. */
+export class WaterMaskPass extends Pass {
+  readonly target = new WebGLRenderTarget(1, 1, { type: UnsignedByteType, depthBuffer: false })
+  readonly material = new ShaderMaterial({
+    vertexShader: maskVert,
+    fragmentShader: maskFrag,
+    uniforms: {
+      inputBuffer: new Uniform(null),
+      normalBuffer: new Uniform(null),
+      upView: new Uniform(new Vector3(0, 1, 0)),
+      texel: new Uniform(new Vector2(1, 1)),
+    },
+    depthTest: false,
+    depthWrite: false,
+  })
+
+  constructor() {
+    super('WaterMaskPass')
+    this.fullscreenMaterial = this.material
+    this.needsSwap = false
+  }
+
+  override render(renderer: WebGLRenderer, inputBuffer: WebGLRenderTarget): void {
+    this.material.uniforms.inputBuffer.value = inputBuffer.texture
+    renderer.setRenderTarget(this.target)
+    renderer.render(this.scene, this.camera)
+  }
+
+  override setSize(width: number, height: number): void {
+    this.target.setSize(width, height)
+    ;(this.material.uniforms.texel.value as Vector2).set(1 / width, 1 / height)
+  }
+
+  override dispose(): void { super.dispose(); this.target.dispose(); this.material.dispose() }
+}
+
+const waterFrag = /* glsl */ `
+uniform sampler2D waterMask;
+uniform mat4 proj;
+uniform mat4 projInv;
+uniform mat3 viewToEnu;
+uniform vec3 camEnu;
+uniform vec3 sunView;
+uniform vec3 sunE;        // direct sun irradiance (scene units), clouds included
+uniform float time;
+uniform vec2 windDir;     // ENU, unit
+uniform float windSpeed;  // m/s at 10 m
+uniform float waveHeight; // user scale: 0 calm mirror, 1 natural for the wind, 3 rough
+uniform float pxAngle;
+uniform float strength;
+uniform float shadowOn;
+uniform sampler2D dclShadow;
+uniform mat4 dclShadowView0;
+uniform mat4 dclShadowView1;
+uniform vec2 dclShadowRadius;
+uniform float dclShadowTexel;
+
+const float PI_ = 3.14159265;
+
+float shadowCascade(float slot, mat4 toSun, float radius, vec3 p, float slopeK) {
+  vec3 q = (toSun * vec4(p, 1.0)).xyz;
+  vec2 st = q.xy / (2.0 * radius) + 0.5;
+  if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) return -1.0;
+  float o = texture(dclShadow, vec2((st.x + slot) * 0.5, st.y)).r;
+  float texel = 2.0 * radius * dclShadowTexel;
+  return (o <= 0.0 || -q.z - (texel * (1.0 + 1.5 * slopeK) + 0.3) <= o) ? 1.0 : 0.0;
+}
+
+float sunVisible(vec3 p, float nl) {
+  if (shadowOn <= 0.0) return 1.0;
+  float c = clamp(abs(nl), 0.05, 1.0);
+  float slopeK = min(sqrt(1.0 - c * c) / c, 12.0);
+  float v = shadowCascade(0.0, dclShadowView0, dclShadowRadius.x, p, slopeK);
+  if (v < 0.0) v = shadowCascade(1.0, dclShadowView1, dclShadowRadius.y, p, slopeK);
+  return v < 0.0 ? 1.0 : v;
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
+  float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
+  float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+  float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+}
+
+vec3 viewAt(vec2 uv, float d) {
+  vec4 vp = projInv * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+  return vp.xyz / vp.w;
+}
+
+// sky radiance in direction r (view space): the sky pixels already on screen
+vec3 skyToward(vec3 r, vec3 fallback) {
+  vec4 c = proj * vec4(r * 1e5, 1.0);
+  vec2 s = c.w > 0.0 ? c.xy / c.w * 0.5 + 0.5 : vec2(0.5, 1.0);
+  s.x = clamp(s.x, 0.002, 0.998);
+  float y0 = clamp(s.y, 0.0, 0.998);
+  // a direction above the frame is higher in the sky than any sky pixel we
+  // can read: the clear sky darkens away from the bright horizon haze
+  float above = max(s.y - 0.998, 0.0);
+  float darken = mix(1.0, 0.55, clamp(above * 0.8, 0.0, 1.0));
+  for (int i = 0; i < 6; i++) {
+    float y = mix(y0, 0.998, float(i) / 5.0);
+    if (readDepth(vec2(s.x, y)) >= 0.9999999) return texture(inputBuffer, vec2(s.x, y)).rgb * darken;
+  }
+  return fallback;
+}
+
+void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+  outputColor = inputColor;
+  float m = texture(waterMask, uv).r * strength;
+  if (m < 0.01 || depth >= 0.9999999) return;
+  vec3 viewPos = viewAt(uv, depth);
+  float dist = length(viewPos);
+  vec3 V = viewPos / dist;
+  vec3 pE = camEnu + viewToEnu * viewPos;
+  mat3 enuToView = transpose(viewToEnu);
+  vec3 upV = enuToView * vec3(0.0, 0.0, 1.0);
+  float cosI = max(dot(upV, -V), 0.05);
+
+  // --- waves: wind-driven, deep-water dispersion, fixed in the world -------------
+  // Peak wavelength of a fetch-limited sea grows with wind; the slope budget
+  // follows Cox & Munk (sigma^2 ≈ 0.003 + 0.00512 U). Waves shorter than a few
+  // pixels are not drawn but widen the glint instead (their slope variance).
+  float lp = clamp(0.35 * windSpeed * windSpeed, 1.5, 60.0) * mix(0.6, 1.0, min(waveHeight, 1.0)) * (1.0 + 0.25 * max(waveHeight - 1.0, 0.0));
+  float sigma2 = (0.003 + 0.00512 * windSpeed) * waveHeight * waveHeight;
+  const int NW = 16;
+  float amp = sqrt(2.0 * sigma2 / float(NW));
+  // the pixel's footprint on the water, stretched at grazing angles
+  float foot = dist * pxAngle / cosI;
+  // slow, world-fixed patchiness: gusts and slicks, so the sum never tiles
+  vec2 g = pE.xy / (lp * 9.0) + vec2(time * 0.013, -time * 0.009);
+  float gust = 0.65 + 0.7 * (0.5 + 0.25 * (sin(g.x * 1.7 + sin(g.y * 1.3)) + sin(g.y * 2.1 - g.x * 0.9 + 1.7)));
+  // bend the wavefronts a little (a few metres over tens of metres): real
+  // crests are never straight lines, and straight ones beat into rings
+  vec2 warp = vec2(vnoise(pE.xy / (lp * 2.3)), vnoise(pE.xy / (lp * 2.1) + 17.0)) * lp * 0.35;
+  vec2 pw = pE.xy + warp;
+  vec2 slope = vec2(0.0);
+  float unresolved = 0.0;
+  for (int i = 0; i < NW; i++) {
+    float fi = float(i);
+    float lambda = lp * pow(0.74, fi) * mix(0.85, 1.15, fract(sin(fi * 3.17) * 917.3));
+    float k = 2.0 * PI_ / lambda;
+    float w = sqrt(9.81 * k);
+    // mostly downwind, short waves spread wider
+    float spread = mix(0.5, 1.6, fi / float(NW - 1));
+    float ang = (fract(sin(fi * 12.9898) * 43758.5453) - 0.5) * 2.0 * spread;
+    vec2 d = vec2(windDir.x * cos(ang) - windDir.y * sin(ang), windDir.x * sin(ang) + windDir.y * cos(ang));
+    float ph = fract(sin(fi * 78.233) * 12345.678) * 6.2831;
+    // a wave is drawn only if it spans >= ~8 pixels; finer ones would alias
+    float vis = 1.0 - smoothstep(0.06, 0.13, foot / lambda);
+    float a = amp * gust * mix(0.6, 1.3, fract(fi * 0.618 + 0.3));
+    slope += d * a * cos(k * dot(d, pw) - w * time + ph) * vis;
+    unresolved += a * a * 0.5 * (1.0 - vis);
+  }
+  vec3 nE = normalize(vec3(-slope, 1.0));
+  vec3 n = normalize(enuToView * nE);
+  // never let a wave face away from the viewer
+  if (dot(n, -V) < 0.02) n = normalize(n + upV * (0.02 - dot(n, -V)) * 2.0);
+
+  float cosV = max(dot(n, -V), 1e-3);
+  float F = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
+  vec3 R = reflect(V, n);
+
+  // --- reflection: short screen-space trace, else the sky ------------------------
+  vec3 refl = vec3(-1.0);
+  float t = max(1.0, dist * 0.01);
+  vec3 p0 = viewPos + upV * 0.3;
+  for (int i = 0; i < 28; i++) {
+    vec3 p = p0 + R * t;
+    vec4 c = proj * vec4(p, 1.0);
+    if (c.w <= 0.0) break;
+    vec2 s = c.xy / c.w * 0.5 + 0.5;
+    if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) break;
+    float d = readDepth(s);
+    if (d < 0.9999999) {
+      vec3 q = viewAt(s, d);
+      // the ray went behind something solid that isn't the water itself
+      if (p.z < q.z && q.z - p.z < t * 0.35 + 2.0 && texture(waterMask, s).r < 0.5) {
+        refl = texture(inputBuffer, s).rgb;
+        break;
+      }
+    }
+    t *= 1.22;
+  }
+  if (refl.x < 0.0) {
+    // the waves too small to draw still roughen the mirror: average the sky
+    // over their slope spread (rotated per pixel, hidden by grain and blur)
+    float sig = sqrt(unresolved + 0.0004);
+    // interleaved gradient noise: a sin() hash shows rings at large pixel coordinates
+    float rot = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831;
+    vec3 tx = normalize(cross(n, abs(n.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+    vec3 ty = cross(n, tx);
+    vec3 acc = vec3(0.0);
+    for (int j = 0; j < 4; j++) {
+      float a = rot + float(j) * 1.5708;
+      vec3 nj = normalize(n + (tx * cos(a) + ty * sin(a)) * sig * 1.4);
+      vec3 Rj = reflect(V, nj);
+      if (dot(Rj, upV) < 0.0) Rj = reflect(Rj, upV);
+      acc += skyToward(Rj, inputColor.rgb * 1.5);
+    }
+    refl = acc * 0.25;
+  }
+
+  // --- sun glint (GGX) ------------------------------------------------------------
+  vec3 L = sunView;
+  vec3 glint = vec3(0.0);
+  if (dot(L, upV) > 0.0) {
+    vec3 H = normalize(L - V);
+    float nh = max(dot(n, H), 0.0);
+    // Cox-Munk: the glitter is a distribution of tiny facets; keep a floor
+    // of that roughness even where waves are drawn, or the drawn crests turn
+    // into bright contour lines
+    float a2 = clamp(2.0 * unresolved + 0.25 * sigma2, 0.003, 0.25);
+    float dd = nh * nh * (a2 - 1.0) + 1.0;
+    float D = a2 / (PI_ * dd * dd);
+    float Fh = 0.02 + 0.98 * pow(1.0 - max(dot(H, L), 0.0), 5.0);
+    float nl = max(dot(n, L), 0.0);
+    glint = sunE * Fh * D * nl / (4.0 * cosV * max(nl, 0.05)) * sunVisible(viewPos, dot(upV, L));
+    glint = min(glint, vec3(6e4) * max(sunE.r, 1e-3));
+  }
+
+  // The map's water was photographed from nearly straight above, where water
+  // already reflects ~2% of the sky: the photo is body colour (light from
+  // below the surface) plus that reflection. Take the reflection back out,
+  // then add the reflection for this view angle, so steep views keep the
+  // photo's colour and grazing ones turn to sky, as real water does.
+  vec3 body = max(inputColor.rgb - 0.02 * refl, vec3(0.0)) / 0.98;
+  vec3 water = body * (1.0 - F) + refl * F + glint;
+  outputColor.rgb = mix(inputColor.rgb, water, m);
+}`
+
+const _rot = new Matrix3()
+const _camRot = new Matrix3()
+const _o = new Vector3()
+
+export class WaterEffect extends Effect {
+  constructor() {
+    super('WaterEffect', waterFrag, {
+      blendFunction: BlendFunction.SET,
+      attributes: EffectAttribute.DEPTH,
+      uniforms: new Map<string, Uniform>([
+        ['waterMask', new Uniform(null)],
+        ['proj', new Uniform(new Matrix4())],
+        ['projInv', new Uniform(new Matrix4())],
+        ['viewToEnu', new Uniform(new Matrix3())],
+        ['camEnu', new Uniform(new Vector3())],
+        ['sunView', new Uniform(new Vector3(0, 1, 0))],
+        ['sunE', new Uniform(new Vector3())],
+        ['time', new Uniform(0)],
+        ['windDir', new Uniform(new Vector2(1, 0))],
+        ['windSpeed', new Uniform(5)],
+        ['waveHeight', new Uniform(1)],
+        ['pxAngle', new Uniform(0.001)],
+        ['strength', new Uniform(1)],
+        ['shadowOn', new Uniform(0)],
+        ['dclShadow', new Uniform(null)],
+        ['dclShadowView0', new Uniform(new Matrix4())],
+        ['dclShadowView1', new Uniform(new Matrix4())],
+        ['dclShadowRadius', new Uniform(new Vector2(1, 1))],
+        ['dclShadowTexel', new Uniform(1 / 2048)],
+      ]),
+    })
+  }
+
+  private u<T>(name: string): T { return this.uniforms.get(name)!.value as T }
+  private set(name: string, v: unknown): void { this.uniforms.get(name)!.value = v }
+
+  sync(o: {
+    camera: Camera & { projectionMatrix: Matrix4; projectionMatrixInverse: Matrix4; fov?: number }
+    height: number; mask: Texture; time: number; wind: number; strength: number
+    waveHeight: number; waveDirDeg: number
+    sunWorld: Vector3; sunE: { r: number; g: number; b: number }
+    shadow: { [k: string]: Uniform } | null
+  }): void {
+    const cam = o.camera
+    this.set('waterMask', o.mask)
+    this.u<Matrix4>('proj').copy(cam.projectionMatrix)
+    this.u<Matrix4>('projInv').copy(cam.projectionMatrixInverse)
+    // ENU anchored to a fixed 0.1° cell (not the camera), so waves stay put
+    // in the world while the camera moves; float32 holds mm over a few km
+    const pos = _o.setFromMatrixPosition(cam.matrixWorld)
+    const len = pos.length()
+    const lat = Math.asin(pos.z / len) * 180 / Math.PI
+    const lon = Math.atan2(pos.y, pos.x) * 180 / Math.PI
+    const origin = geoToECEF(Math.round(lon * 10) / 10, Math.round(lat * 10) / 10, 0)
+    const { east, north, up } = enu(origin)
+    _rot.set(east.x, east.y, east.z, north.x, north.y, north.z, up.x, up.y, up.z) // world -> ENU
+    _camRot.setFromMatrix4(cam.matrixWorld)
+    this.u<Matrix3>('viewToEnu').copy(_rot).multiply(_camRot)
+    this.u<Vector3>('camEnu').copy(pos).sub(origin).applyMatrix3(_rot)
+    this.u<Vector3>('sunView').copy(o.sunWorld).transformDirection(cam.matrixWorldInverse)
+    this.u<Vector3>('sunE').set(o.sunE.r, o.sunE.g, o.sunE.b)
+    this.set('time', o.time)
+    // waves run toward waveDirDeg (compass: 90 = toward east, the clouds' drift); 2–16 m/s wind
+    const dir = o.waveDirDeg * Math.PI / 180
+    this.u<Vector2>('windDir').set(Math.sin(dir), Math.cos(dir))
+    this.set('windSpeed', 2 + o.wind * 14)
+    this.set('waveHeight', Math.max(0, o.waveHeight))
+    const fov = (cam.fov ?? 50) * Math.PI / 180
+    this.set('pxAngle', 2 * Math.tan(fov / 2) / Math.max(1, o.height))
+    this.set('strength', o.strength)
+    const sh = o.shadow
+    this.set('shadowOn', sh != null ? (sh.dclShadowOn.value as number) : 0)
+    if (sh != null) {
+      this.set('dclShadow', sh.dclShadow.value)
+      this.u<Matrix4>('dclShadowView0').copy(sh.dclShadowView0.value as Matrix4)
+      this.u<Matrix4>('dclShadowView1').copy(sh.dclShadowView1.value as Matrix4)
+      this.u<Vector2>('dclShadowRadius').copy(sh.dclShadowRadius.value as Vector2)
+      this.set('dclShadowTexel', sh.dclShadowTexel.value)
+    }
+  }
+}

@@ -14,6 +14,7 @@ import { PrecipPass } from './PrecipPass'
 import { PreExposureEffect, preExposureFor } from './PreExposure'
 import { CityLightsEffect, cityNet } from './CityLights'
 import { SunShadows } from './SunShadows'
+import { WaterEffect, WaterMaskPass } from './WaterEffect'
 import { K_CAL } from '../lib/exposure'
 import { SkyTrafficPass, skyTraffic } from './SkyTrafficPass'
 import { coatingFor, computePSF, dirtTexture, ghostTint } from '../lib/optics'
@@ -68,6 +69,11 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   // shader past the 16 texture units GPUs guarantee (with cast sun shadows)
   const cityLightsPass = useMemo(() => new EffectPass(camera, cityLights), [camera, cityLights])
   useEffect(() => () => cityLightsPass.dispose(), [cityLightsPass])
+  // live water: classify on the unlit colours, shade after lighting
+  const waterMask = useMemo(() => new WaterMaskPass(), [])
+  const water = useMemo(() => new WaterEffect(), [])
+  const waterPass = useMemo(() => new EffectPass(camera, water), [camera, water])
+  useEffect(() => () => { waterMask.dispose(); waterPass.dispose() }, [waterMask, waterPass])
   const sunShadows = useMemo(() => new SunShadows(), [])
   useEffect(() => { if (import.meta.env.DEV) (window as unknown as { __dclShadows?: SunShadows }).__dclShadows = sunShadows }, [sunShadows])
   useEffect(() => () => sunShadows.dispose(), [sunShadows])
@@ -164,6 +170,22 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         renderer: runtime.gl, camera, cameraEnu, normalBuffer: np?.renderTarget.texture ?? null, agl: runtime.agl,
         urban: cityNet.urban, strength: project.cityLights ?? 1, sunElevationDeg: runtime.sunElevation,
         hourLocal: v.timeOfDay ?? 12, visibilityM: visM, cdUnits: 1.44 / K_CAL, seed: project.trafficSeed,
+      })
+      // live water
+      const wm = waterMask.material.uniforms
+      wm.normalBuffer.value = np?.renderTarget.texture ?? null
+      ;(wm.upView.value as Vector3).copy(up).transformDirection(camera.matrixWorldInverse)
+      const sd = sunDirection.current
+      const cov = v.coverage ?? 0
+      const sunScale = (1 - 0.85 * Math.pow(cov, 1.6)) * (1 - 0.8 * (v.fog ?? 0)) * (1 - 0.6 * (v.rain ?? 0))
+      const sc = runtime.sunColor
+      water.sync({
+        camera, height: Math.max(1, gl.domElement.height), mask: waterMask.target.texture, wind: v.wind ?? 0.3,
+        // wave phase: timeline time scaled by the speed (constant speed only; ramps would need integrating like the traffic clocks)
+        time: t * (v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90,
+        strength: (project.liveWater ?? true) && np != null ? 1 : 0,
+        sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
+        shadow: (project.sunShadows ?? true) ? sunShadows.uniforms : null,
       })
     }
     meter.gain = runtime.preExposure
@@ -503,6 +525,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   return (
     <EffectComposer ref={composerRef} multisampling={0} enableNormalPass frameBufferType={HalfFloatType}>
       <>
+        {!debugView && <primitive object={waterMask} />}
         <LightingMask selectionLayer={LIGHTING_MASK_LAYER} />
         {showClouds && <Clouds
           ref={setClouds}
@@ -517,6 +540,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         />}
         {!debugView && <AerialPerspective sky sunLight skyLight correctGeometricError albedoScale={2 / Math.PI} stbnTexture="/assets/core/stbn.bin" />}
         {!debugView && <primitive object={cityLightsPass} />}
+        {!debugView && <primitive object={waterPass} />}
         <primitive object={preExpose} />
         <primitive object={skyPass} />
         {/* meter the scene itself, before rain, lens blur and glare */}
