@@ -3,9 +3,9 @@ import { EffectComposer } from '@react-three/postprocessing'
 import { AerialPerspective, LightingMask } from '@takram/three-atmosphere/r3f'
 import type { CloudsEffect } from '@takram/three-clouds'
 import { Clouds } from '@takram/three-clouds/r3f'
-import { EffectMaterial, NormalPass, type EffectComposer as EffectComposerImpl } from 'postprocessing'
+import { EffectMaterial, EffectPass, NormalPass, type EffectComposer as EffectComposerImpl } from 'postprocessing'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FC, type RefObject } from 'react'
-import { HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Vector3, Vector4, type PerspectiveCamera, type WebGLRenderTarget } from 'three'
+import { HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Uniform, Vector3, Vector4, type PerspectiveCamera, type WebGLRenderTarget } from 'three'
 
 import { CameraPass } from './CameraPass'
 import { DofPass } from './DofPass'
@@ -13,6 +13,7 @@ import { GlarePass } from './GlarePass'
 import { PrecipPass } from './PrecipPass'
 import { PreExposureEffect, preExposureFor } from './PreExposure'
 import { CityLightsEffect, cityNet } from './CityLights'
+import { SunShadows } from './SunShadows'
 import { K_CAL } from '../lib/exposure'
 import { SkyTrafficPass, skyTraffic } from './SkyTrafficPass'
 import { coatingFor, computePSF, dirtTexture, ghostTint } from '../lib/optics'
@@ -63,6 +64,13 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const glare = useMemo(() => new GlarePass(), [])
   const preExpose = useMemo(() => new PreExposureEffect(), [])
   const cityLights = useMemo(() => new CityLightsEffect(), [])
+  // its own pass: merged into the aerial perspective's shader it pushed that
+  // shader past the 16 texture units GPUs guarantee (with cast sun shadows)
+  const cityLightsPass = useMemo(() => new EffectPass(camera, cityLights), [camera, cityLights])
+  useEffect(() => () => cityLightsPass.dispose(), [cityLightsPass])
+  const sunShadows = useMemo(() => new SunShadows(), [])
+  useEffect(() => { if (import.meta.env.DEV) (window as unknown as { __dclShadows?: SunShadows }).__dclShadows = sunShadows }, [sunShadows])
+  useEffect(() => () => sunShadows.dispose(), [sunShadows])
   const cameraEnu = useMemo(() => new Matrix4(), [])
   useEffect(() => () => cityLights.dispose(), [cityLights])
   const precip = useMemo(() => new PrecipPass(camera), [camera])
@@ -473,6 +481,21 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         const dipDeg = Math.acos(6371000 / (6371000 + h)) * 180 / Math.PI
         const show = runtime.sunElevation > -(dipDeg + 0.5)
         if (ae.sun !== show) ae.sun = show
+        // cast sun shadows from the tiles (the shader side is patched in, see atmospherePatch.ts)
+        const fx = ae as unknown as { defines: Map<string, string>; uniforms: Map<string, Uniform>; setChanged: () => void }
+        const want = (project.sunShadows ?? true) && !debugView
+        if (want !== fx.defines.has('DCL_SUN_SHADOW')) {
+          if (want) {
+            for (const [k, u] of Object.entries(sunShadows.uniforms)) fx.uniforms.set(k, u)
+            fx.defines.set('DCL_SUN_SHADOW', '1')
+          } else fx.defines.delete('DCL_SUN_SHADOW')
+          fx.setChanged()
+        }
+        if (want && runtime.tiles != null) {
+          // in exports every frame; in the preview, the wide map every third frame
+          sunShadows.track(runtime.tiles)
+          sunShadows.update(gl, [runtime.tiles.group], camera, sd, runtime.sunElevation, Math.max(30, runtime.agl), 1)
+        }
       }
     }
   })
@@ -493,7 +516,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
           haze
         />}
         {!debugView && <AerialPerspective sky sunLight skyLight correctGeometricError albedoScale={2 / Math.PI} stbnTexture="/assets/core/stbn.bin" />}
-        {!debugView && <primitive object={cityLights} />}
+        {!debugView && <primitive object={cityLightsPass} />}
         <primitive object={preExpose} />
         <primitive object={skyPass} />
         {/* meter the scene itself, before rain, lens blur and glare */}

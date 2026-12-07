@@ -102,6 +102,8 @@ export interface Project {
   glare: number // diffraction glare strength multiplier
   /** artificial light at night (street lights, windows, sky glow): 0 off, 1 physical */
   cityLights?: number
+  /** cast sun shadows from the 3D tiles (default on) */
+  sunShadows?: boolean
   grain: number
   sharpen: number
   // base (un-keyed) values of every animatable parameter
