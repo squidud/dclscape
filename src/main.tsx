@@ -1,0 +1,34 @@
+import { createRoot } from 'react-dom/client'
+import '@fontsource-variable/inter'
+import '@fontsource-variable/jetbrains-mono'
+import './index.css'
+import './workspace.css'
+import { mirrorDurableStorage, restoreDurableStorage } from './lib/durableStorage'
+
+// restore the desktop app's saved state before the store reads localStorage
+void restoreDurableStorage().then(async () => {
+  mirrorDurableStorage()
+  const { default: App } = await import('./App')
+  createRoot(document.getElementById('root')!).render(<App />)
+})
+
+if (import.meta.env.DEV) {
+  void Promise.all([import('./state/runtime'), import('./state/store'), import('./render/Effects'), import('./render/SkyTrafficPass'), import('./sim/flight'), import('./render/GroundTraffic')]).then(([r, s, e, sky, fl, gt]) => {
+    ;(window as unknown as Record<string, unknown>).__dcl = {
+      runtime: r.runtime, store: s.useStore, passes: e.passRefs, sky: sky.skyTraffic, flight: fl.flight, keys: fl.keys, ground: gt.groundStatus,
+      // dev: freeze the current frame into a zoomable overlay (click to close)
+      snap: (scale = 1, ox = '50%', oy = '50%') => new Promise(res => requestAnimationFrame(() => {
+        document.getElementById('__shotimg')?.remove()
+        const c = document.querySelector('canvas')
+        if (c == null) return res(null)
+        const im = document.createElement('img')
+        im.id = '__shotimg'
+        im.style.cssText = `position:fixed;inset:0;width:100vw;height:100vh;object-fit:contain;z-index:99999;background:#000;transform-origin:${ox} ${oy};transform:scale(${scale})`
+        im.onclick = () => im.remove()
+        im.src = c.toDataURL()
+        document.body.appendChild(im)
+        res(true)
+      })),
+    }
+  })
+}

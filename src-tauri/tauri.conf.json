@@ -1,0 +1,45 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "DCLScape",
+  "version": "0.5.0",
+  "identifier": "com.dclscape.app",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:5178",
+    "beforeDevCommand": "npm run dev -- --port 5178 --strictPort",
+    "beforeBuildCommand": "npm run build:web"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "DCLScape",
+        "width": 1680,
+        "height": 1000,
+        "minWidth": 1200,
+        "minHeight": 720,
+        "resizable": true,
+        "center": true,
+        "theme": "Dark",
+        "backgroundColor": "#08090b",
+        "additionalBrowserArgs": "--ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --disable-background-timer-throttling --disable-renderer-backgrounding --force_high_performance_gpu"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "shortDescription": "Simulated drone and aerial camera footage over photorealistic 3D worlds"
+  }
+}

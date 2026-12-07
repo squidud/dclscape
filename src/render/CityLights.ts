@@ -1,0 +1,621 @@
+// Artificial light for cities at night.
+//
+// Google's photogrammetry tiles are daytime photographs: after sunset they are
+// lit only by the moon and the sky, so a city goes black. Real night aerials
+// are dominated by three man-made sources, modelled here physically (photometric
+// units, then the renderer's cd/m² scale):
+//
+//  1. Street lighting, from the actual OpenStreetMap road network: a top-down
+//     illuminance map (lux) with arterials brighter than residential streets,
+//     lamp pools every ~30–40 m, sodium (2050 K) or LED (4000 K) by road. It
+//     lights the photo albedo (read from the effect pass's input buffer, which
+//     holds the unlit tiles) near street level, and building faces with a
+//     falloff up the facade.
+//  2. Lit windows on facades: a world-anchored floor/bay grid per block, with
+//     occupancy by time of night, warm residential or neutral office lighting,
+//     and per-window variation. Sub-pixel windows resolve to their average.
+//  3. Urban sky glow: city light scattered by the air and haze, strongest at
+//     the horizon, plus the same light scattered into the haze between camera
+//     and city.
+//
+// Everything is attenuated through the haze to the camera and scaled by an
+// urban-density estimate from the road network, so countryside stays dark.
+
+import { BlendFunction, Effect, EffectAttribute } from 'postprocessing'
+import {
+  AddEquation,
+  DataTexture,
+  FloatType,
+  RGBAFormat,
+  CustomBlending,
+  DoubleSide,
+  OneFactor,
+  BufferGeometry,
+  Float32BufferAttribute,
+  HalfFloatType,
+  LinearFilter,
+  Matrix3,
+  Matrix4,
+  Mesh,
+  OrthographicCamera,
+  Scene,
+  ShaderMaterial,
+  Texture,
+  Uniform,
+  Vector2,
+  Vector3,
+  Vector4,
+  WebGLRenderTarget,
+  type WebGLRenderer,
+} from 'three'
+import { RADIUS, type Network, type RoadClass } from '../sim/ground'
+
+/** Shared with GroundTraffic: the road network and its ENU frame. */
+export const cityNet: { net: Network | null; enuToWorld: Matrix4; version: number; urban: number; active: boolean } = { net: null, enuToWorld: new Matrix4(), version: 0, urban: 0, active: false }
+
+/** Urban density 0..1 from road length per km² within the residential-street radius. */
+export function urbanDensity(net: Network, radius: number): number {
+  let m = 0
+  for (const r of net.roads) {
+    for (let i = 0; i + 1 < r.x.length; i++) {
+      const mx = (r.x[i] + r.x[i + 1]) / 2, my = (r.y[i] + r.y[i + 1]) / 2
+      if (mx * mx + my * my < radius * radius) m += r.cum[i + 1] - r.cum[i]
+    }
+  }
+  const kmPerKm2 = (m / 1000) / (Math.PI * (radius / 1000) ** 2)
+  // rural < 3, suburbs ~8–12, dense centres 18+ km of mapped road per km²
+  return Math.max(0.05, Math.min(1, (kmPerKm2 - 2) / 14))
+}
+
+/**
+ * Local urban density 0..1 on a GROUND_N² grid over the map (same layout as
+ * the ground grid), from road length per km² within ~400 m. One number for the
+ * whole area failed wherever the network's centre was unrepresentative: a
+ * camera over a harbour scored the whole of downtown Miami as countryside.
+ * Major roads are fetched out to 2.6 km and count everywhere; residential
+ * streets only exist within 1 km, so they add density there.
+ */
+export function urbanGrid(net: Network): { grid: Float32Array; far: number; at: (x: number, y: number) => number } {
+  const N = GROUND_N, cell = (2 * MAP_HALF) / N
+  const major = new Float32Array(N * N), all = new Float32Array(N * N)
+  for (const r of net.roads) {
+    const isMajor = r.cls !== 'residential'
+    for (let i = 0; i + 1 < r.x.length; i++) {
+      const mx = (r.x[i] + r.x[i + 1]) / 2, my = (r.y[i] + r.y[i + 1]) / 2
+      const cx = Math.floor((mx + MAP_HALF) / cell), cy = Math.floor((my + MAP_HALF) / cell)
+      if (cx < 0 || cy < 0 || cx >= N || cy >= N) continue
+      const len = r.cum[i + 1] - r.cum[i]
+      all[cy * N + cx] += len
+      if (isMajor) major[cy * N + cx] += len
+    }
+  }
+  // box sums over a ~400 m radius via summed-area tables
+  const R = Math.max(1, Math.round(400 / cell))
+  const sat = (a: Float32Array): Float64Array => {
+    const s = new Float64Array((N + 1) * (N + 1))
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) s[(y + 1) * (N + 1) + x + 1] = a[y * N + x] + s[y * (N + 1) + x + 1] + s[(y + 1) * (N + 1) + x] - s[y * (N + 1) + x]
+    return s
+  }
+  const sM = sat(major), sA = sat(all)
+  const box = (s: Float64Array, x0: number, y0: number, x1: number, y1: number): number => s[y1 * (N + 1) + x1] - s[y0 * (N + 1) + x1] - s[y1 * (N + 1) + x0] + s[y0 * (N + 1) + x0]
+  const grid = new Float32Array(N * N)
+  const ssm = (a: number, b: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+  const vals: number[] = []
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const x0 = Math.max(0, x - R), y0 = Math.max(0, y - R), x1 = Math.min(N, x + R + 1), y1 = Math.min(N, y + R + 1)
+    const km2 = ((x1 - x0) * (y1 - y0) * cell * cell) / 1e6
+    const dM = box(sM, x0, y0, x1, y1) / 1000 / km2, dA = box(sA, x0, y0, x1, y1) / 1000 / km2
+    const px = (x + 0.5) * cell - MAP_HALF, py = (y + 0.5) * cell - MAP_HALF
+    const inMinor = 1 - ssm(RADIUS.minor * 0.8, RADIUS.minor, Math.hypot(px, py))
+    // majors: rural < 1, suburbs ~3, dense centres 7+ km/km²; all roads: see urbanDensity
+    const u = Math.max(Math.min(1, Math.max(0, (dM - 0.8) / 6)), inMinor * Math.min(1, Math.max(0, (dA - 2) / 14)))
+    grid[y * N + x] = u
+    if (Math.hypot(px, py) < RADIUS.major) vals.push(u)
+  }
+  vals.sort((a, b) => a - b)
+  const far = vals.length > 0 ? vals[Math.floor(vals.length * 0.9)] : 0
+  const at = (x: number, y: number): number => {
+    const cx = Math.min(N - 1, Math.max(0, Math.floor((x + MAP_HALF) / cell))), cy = Math.min(N - 1, Math.max(0, Math.floor((y + MAP_HALF) / cell)))
+    return grid[cy * N + cx]
+  }
+  return { grid, far, at }
+}
+
+// --- street lighting map --------------------------------------------------------
+const MAP_SIZE = 2048
+const MAP_HALF = 3000 // m
+const DEG_R = Math.PI / 180
+const GROUND_N = 96 // ground-height grid cells per side (~62 m)
+const BUILT_HALF = 65 // m: built-up strip either side of a street
+
+// average maintained illuminance on the carriageway (lux), lamp spacing (m),
+// and lit half-width beyond the kerb (m): typical of EN 13201 / IES RP-8 classes
+const ROAD_LIGHT: Record<RoadClass, { lux: number; spacing: number; spill: number }> = {
+  motorway: { lux: 22, spacing: 45, spill: 10 },
+  trunk: { lux: 22, spacing: 40, spill: 10 },
+  primary: { lux: 20, spacing: 35, spill: 10 },
+  secondary: { lux: 15, spacing: 35, spill: 9 },
+  tertiary: { lux: 11, spacing: 32, spill: 8 },
+  link: { lux: 15, spacing: 35, spill: 7 },
+  residential: { lux: 6, spacing: 30, spill: 8 },
+}
+// CIE-ish colours normalised to unit luminance
+const lumN = (r: number, g: number, b: number): [number, number, number] => { const l = 0.2126 * r + 0.7152 * g + 0.0722 * b; return [r / l, g / l, b / l] }
+const SODIUM = lumN(1, 0.52, 0.13)
+const LED = lumN(1, 0.87, 0.71)
+const WARM_LED = lumN(1, 0.76, 0.5)
+
+const mapVert = /* glsl */ `
+attribute vec2 across;   // x: -1..1 across the lit band; y: arc length (m)
+attribute vec3 lux;      // illuminance colour * lux
+attribute float spacing;
+attribute float built;   // 1: wide built-up buffer quad (alpha only)
+varying float vBuilt;
+varying vec2 vA;
+varying vec3 vLux;
+varying float vSpacing;
+uniform float half_;
+void main() {
+  vA = across; vLux = lux; vSpacing = spacing; vBuilt = built;
+  gl_Position = vec4(position.xy / half_, 0.0, 1.0);
+}
+`
+const mapFrag = /* glsl */ `
+varying vec2 vA;
+varying vec3 vLux;
+varying float vSpacing;
+varying float vBuilt;
+void main() {
+  if (vBuilt > 0.5) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0 - smoothstep(0.6, 1.0, abs(vA.x))); return; }
+  // across: flat on the carriageway, falling off over the verge
+  float x = abs(vA.x);
+  float across = 1.0 - smoothstep(0.45, 1.0, x);
+  // along: pools under each lamp (staggered on wide roads), never fully dark
+  float ph = fract(vA.y / vSpacing + (vA.x > 0.0 ? 0.5 : 0.0) * step(0.0, vSpacing - 38.0));
+  float pool = 0.4 + 1.2 * pow(0.5 + 0.5 * cos(6.2831853 * ph), 2.0);
+  gl_FragColor = vec4(vLux * across * pool, 0.0);
+}
+`
+
+export class StreetLightMap {
+  target = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
+  version = -1
+  private mat = new ShaderMaterial({ vertexShader: mapVert, fragmentShader: mapFrag, blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneFactor, blendDst: OneFactor, blendSrcAlpha: OneFactor, blendDstAlpha: OneFactor, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
+  private cam = new OrthographicCamera()
+
+  build(renderer: WebGLRenderer, net: Network, seed: number, urbanAt: (x: number, y: number) => number): void {
+    // Is a road lit? OSM's lit=* where mapped; otherwise by how built-up the
+    // area is: country roads and rural highways are dark, town streets lit.
+    const ss = (a: number, b: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+    const pos: number[] = [], acr: number[] = [], lux: number[] = [], spc: number[] = [], blt: number[] = []
+    for (const r of net.roads) {
+      if (r.maxX < -MAP_HALF || r.minX > MAP_HALF || r.maxY < -MAP_HALF || r.minY > MAP_HALF) continue
+      const L = ROAD_LIGHT[r.cls] ?? ROAD_LIGHT.residential
+      const lanes = Math.max(2, r.lanes.length)
+      const half = lanes * 1.75 + L.spill
+      // lamp technology per road: older sodium on some streets, LED on most
+      const h = Math.abs(Math.sin(r.id * 12.9898 + seed) * 43758.5453) % 1
+      const c = h < 0.3 ? SODIUM : h < 0.8 ? LED : WARM_LED
+      // untagged roads: lit in town, dark in the country, by the density where the road is
+      const townLit = ss(0.06, 0.25, urbanAt((r.minX + r.maxX) / 2, (r.minY + r.maxY) / 2))
+      const litK = r.lit === true ? 1 : r.lit === false ? 0 : r.cls === 'motorway' || r.cls === 'trunk' ? 0.25 + 0.75 * townLit : townLit
+      const k = L.lux * litK * (0.75 + 0.5 * ((h * 7.31) % 1))
+      for (let i = 0; i + 1 < r.x.length; i++) {
+        const x0 = r.x[i], y0 = r.y[i], x1 = r.x[i + 1], y1 = r.y[i + 1]
+        const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy)
+        if (len < 0.1) continue
+        const s0 = r.cum[i], s1 = r.cum[i + 1]
+        // the lit carriageway, then the built-up strip either side (buildings
+        // front a street within ~60 m almost everywhere)
+        for (const [w, b] of [[half, 0], [BUILT_HALF, 1]] as const) {
+          if (b === 0 && litK <= 0) continue
+          const nx = -dy / len * w, ny = dx / len * w
+          const quad = [[x0 - nx, y0 - ny, -1, s0], [x0 + nx, y0 + ny, 1, s0], [x1 + nx, y1 + ny, 1, s1], [x0 - nx, y0 - ny, -1, s0], [x1 + nx, y1 + ny, 1, s1], [x1 - nx, y1 - ny, -1, s1]]
+          for (const q of quad) { pos.push(q[0], q[1], 0); acr.push(q[2], q[3]); lux.push(c[0] * k, c[1] * k, c[2] * k); spc.push(L.spacing); blt.push(b) }
+        }
+      }
+    }
+    const g = new BufferGeometry()
+    g.setAttribute('position', new Float32BufferAttribute(pos, 3))
+    g.setAttribute('across', new Float32BufferAttribute(acr, 2))
+    g.setAttribute('lux', new Float32BufferAttribute(lux, 3))
+    g.setAttribute('spacing', new Float32BufferAttribute(spc, 1))
+    g.setAttribute('built', new Float32BufferAttribute(blt, 1))
+    const mesh = new Mesh(g, this.mat)
+    mesh.frustumCulled = false
+    const scene = new Scene()
+    scene.add(mesh)
+    const prevTarget = renderer.getRenderTarget()
+    const prevClear = renderer.getClearAlpha()
+    renderer.setRenderTarget(this.target)
+    renderer.setClearColor(0x000000, 0)
+    renderer.clear(true, false, false)
+    renderer.render(scene, this.cam)
+    renderer.setRenderTarget(prevTarget)
+    renderer.setClearAlpha(prevClear)
+    g.dispose()
+  }
+
+  dispose(): void { this.target.dispose(); this.mat.dispose() }
+}
+
+// --- the effect ----------------------------------------------------------------------
+const frag = /* glsl */ `
+uniform sampler2D normalBuffer;
+uniform sampler2D lightMap;
+uniform mat4 projInv;
+uniform mat3 viewToEnu;
+uniform vec3 camEnu;
+uniform mat3 viewToWorld;
+// map ENU -> a fixed 0.1° geographic cell, so the window pattern stays put
+// in the world (also across road-network reloads)
+uniform vec2 patOff;
+uniform vec4 mapRect;       // x, y: unused (map centred on the ENU origin), z: half size, w: has map
+uniform float minorRadius;  // m: residential streets are mapped within this radius
+uniform float groundZ;
+uniform sampler2D groundMap; // ground height (map ENU z) under each point, from the sampled road surfaces
+uniform float groundOn;
+uniform float urban; // regional (sky glow)
+uniform float urbanFar; // density beyond the mapped area
+uniform float streetOn;
+uniform float occupancy;
+uniform float beta;
+uniform float cdUnits;
+uniform float skyGlow;
+uniform float strength;
+uniform vec3 glowColor;
+uniform vec3 fillColor;
+uniform float pxAngle;      // radians per pixel
+
+float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+
+void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+  outputColor = inputColor;
+  if (strength <= 0.0 || urban <= 0.0) return;
+  vec4 vp = projInv * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec3 viewPos = vp.xyz / vp.w;
+  vec3 dirE = viewToEnu * normalize(viewPos);
+  float k = strength * cdUnits;
+
+  if (depth >= 0.9999999) {
+    // urban sky glow: brightest at the horizon, ~7° scale height
+    float el = asin(clamp(dirE.z, -1.0, 1.0));
+    outputColor.rgb += glowColor * (skyGlow * urban * exp(-max(el, 0.0) / 0.12)) * k;
+    return;
+  }
+
+  float dist = length(viewPos);
+  float T = exp(-beta * dist);
+  vec3 pE = camEnu + viewToEnu * viewPos;
+  vec3 nRaw = texture(normalBuffer, uv).xyz;
+  vec3 nE = nRaw == vec3(0.0) ? vec3(0.0, 0.0, 1.0) : normalize(viewToEnu * (nRaw * 2.0 - 1.0));
+  vec3 albedo = texture(inputBuffer, uv).rgb;
+  float lumA = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+
+  // --- street lighting ---------------------------------------------------------
+  vec2 mUv = pE.xy / (2.0 * mapRect.z) + 0.5;
+  // Height above the ground under this point, not under the camera: a
+  // world-anchored grid of the road surfaces' sampled heights. (Measuring from
+  // the camera's height-above-ground made every window row slide whenever the
+  // camera passed over a roof or a tree, i.e. constantly while flying.)
+  bool inMap = mUv.x > 0.0 && mUv.x < 1.0 && mUv.y > 0.0 && mUv.y < 1.0;
+  float gZ = groundOn > 0.5 && inMap ? texture(groundMap, mUv).r : groundZ;
+  // local urban density: the grid where roads were fetched (major roads reach
+  // ~2.6 km); further out, the edge of the grid in that direction, never less
+  // than the area's dense end
+  float uEdge = texture(groundMap, clamp(mUv, vec2(0.5 - 0.36), vec2(0.5 + 0.36))).g;
+  float uLoc = mapRect.w > 0.5 ? (inMap && length(pE.xy) < 2200.0 ? uEdge : max(uEdge, urbanFar)) : 0.0;
+  float hG = pE.z - gZ;
+  vec3 Emap = vec3(0.0);
+  float mapped = 0.0;
+  float built = 0.0;
+  if (mapRect.w > 0.5 && mUv.x > 0.0 && mUv.x < 1.0 && mUv.y > 0.0 && mUv.y < 1.0) {
+    vec4 m = texture(lightMap, mUv);
+    Emap = m.rgb;
+    built = clamp(m.a, 0.0, 1.0);
+    mapped = 1.0 - smoothstep(minorRadius * 0.85, minorRadius, length(pE.xy));
+  }
+  // Is there a building here? Inside the mapped area: only along streets (so
+  // cliffs, quarries and canyon walls stay dark). Beyond it, where only major
+  // roads are known: in proportion to how urban the area is.
+  float builtUp = mix(smoothstep(0.12, 0.4, uLoc), built, mapped);
+  // beyond the mapped streets: the area average of a lit residential grid
+  // (~6 lux over ~20% of the ground), plus sky glow lighting everything a little
+  vec3 Eg = Emap + fillColor * (uLoc * (1.4 * (1.0 - mapped) + 0.15));
+  float atStreet = 1.0 - smoothstep(4.0, 12.0, hG);
+  float face = 0.4 * exp(-max(hG, 0.0) / 15.0);
+  vec3 E = Eg * mix(face, atStreet, smoothstep(0.35, 0.75, nE.z)) * streetOn;
+  // open water (blue or teal, darker than the land) is mostly specular:
+  // little diffuse street light on it
+  // (flat, upward-facing only: dark blue-green glass curtain walls have the
+  // same colour, and must keep their windows)
+  float water = step(albedo.r + 0.02, albedo.b) * step(albedo.g * 0.6, albedo.b) * (1.0 - smoothstep(0.12, 0.3, lumA)) * smoothstep(0.75, 0.9, nE.z);
+  E *= 1.0 - 0.95 * water;
+  vec3 L = albedo * E / 3.14159265;
+
+  // --- lit windows --------------------------------------------------------------
+  float vertical = 1.0 - smoothstep(0.18, 0.32, abs(nE.z)); // walls, not roofs
+  float leafy = step(albedo.r * 1.12, albedo.g) * step(albedo.b, albedo.g);
+  if (vertical > 0.0 && hG > 3.0 && leafy < 0.5 && water < 0.5 && builtUp > 0.01) {
+    // world-anchored pattern coordinates (metres east/north of a fixed point)
+    vec2 q = pE.xy + patOff;
+    // run along the facade on the axis it is closest to: photogrammetry
+    // normals are noisy, and only two choices keep the grid stable on a wall
+    float along = abs(nE.x) > abs(nE.y) ? q.y : q.x;
+    vec2 blk = floor(q / 40.0);
+    // floors count in absolute (ellipsoidal) height, not from the ground grid:
+    // the grid refines as road heights are sampled, and rows counted from it
+    // jumped whenever a new area filled in
+    float hAbs = pE.z + dot(pE.xy, pE.xy) / 12742000.0;
+    float r1 = hash2(blk), r2 = hash2(blk + 17.3), r3 = hash2(blk + 5.1), r4 = hash2(blk + 9.7);
+    float office = step(0.62, r3);
+    float floorH = office > 0.5 ? mix(3.6, 4.3, r1) : mix(2.9, 3.4, r1);
+    float bay = office > 0.5 ? mix(1.5, 3.0, r2) : mix(2.4, 4.2, r2);
+    // rows count up from the world-anchored ground grid, so they never slide
+    vec2 cell = vec2(along / bay, hAbs / floorH);
+    vec2 ci = floor(cell), cf = fract(cell);
+    // pixel footprint on the wall, in cells: from distance and incidence, not
+    // screen derivatives (those spike at every crease of the photogrammetry mesh
+    // and smear windows into grey halos)
+    float cosI = max(abs(dot(nE, -dirE)), 0.25);
+    vec2 fw = vec2(dist * pxAngle / cosI) / vec2(bay, floorH);
+    vec2 halfWin = office > 0.5 ? vec2(0.44, 0.36) : vec2(0.3, 0.27);
+    vec2 cWin = vec2(0.5, 0.56);
+    vec2 inW = smoothstep(halfWin + fw, halfWin - fw, abs(cf - cWin));
+    float win = inW.x * inW.y;
+    float rw = hash2(ci + blk * 13.17);
+    float occ = occupancy * (office > 0.5 ? 0.7 : 1.0) * mix(0.6, 1.4, r4);
+    float lit = step(rw, occ);
+    float bright = mix(0.35, 1.6, hash2(ci * 1.37 + blk));
+    // Luminance of a lit window seen from outside (through glazing and blinds):
+    // seen from outside through glass, blinds and curtains: homes ~5–20 cd/m²
+    // warm, offices ~20–50 cd/m² neutral.
+    vec3 cRes = mix(vec3(1.0, 0.68, 0.38), vec3(1.0, 0.8, 0.56), hash2(ci + 3.3)) * 8.0;
+    vec3 cOff = mix(vec3(1.0, 0.9, 0.78), vec3(0.85, 0.92, 1.0), hash2(ci + 7.7)) * 25.0;
+    vec3 Lw = mix(cRes, cOff, office);
+    // Far away a window covers less than a pixel. A flat facade average looks
+    // like a painted box; real distant towers are mottled, because lights go
+    // on by floor and by office. So: clusters of 2^lod cells, about one pixel
+    // in size, each lit by its own random fraction around the occupancy
+    // (binomial spread for that many windows), fixed in the world and blended
+    // between cluster sizes so nothing pops as the distance changes.
+    float fpx = max(max(fw.x, fw.y), 1e-3);
+    float lodF = max(0.0, log2(fpx * 1.5));
+    float lod0 = floor(lodF), lodT = lodF - lod0;
+    float fr0, fr1;
+    {
+      vec2 cs = vec2(exp2(lod0), exp2(max(0.0, lod0 - 1.0))); // wider than tall: floors read as bands
+      float n = cs.x * cs.y;
+      float h = hash2(floor(cell / cs) * 1.731 + blk * 3.1 + lod0 * 7.0);
+      fr0 = clamp(occ + (h - 0.5) * 3.4 * sqrt(occ * (1.0 - occ) / n) + (r4 - 0.5) * 0.3 * occ, 0.0, 1.0);
+      vec2 cs1 = vec2(exp2(lod0 + 1.0), exp2(lod0));
+      float n1 = cs1.x * cs1.y;
+      float h1 = hash2(floor(cell / cs1) * 1.731 + blk * 3.1 + (lod0 + 1.0) * 7.0);
+      fr1 = clamp(occ + (h1 - 0.5) * 3.4 * sqrt(occ * (1.0 - occ) / n1) + (r4 - 0.5) * 0.3 * occ, 0.0, 1.0);
+    }
+    float frac = mix(fr0, fr1, lodT);
+    float avg = smoothstep(0.3, 0.8, fpx);
+    vec3 one = Lw * win * lit * bright;
+    vec3 mean = Lw * (4.0 * halfWin.x * halfWin.y) * frac * 0.95;
+    // dark glass / glazed facades show more lit interior than pale masonry
+    float glass = mix(1.3, 0.55, smoothstep(0.1, 0.45, lumA));
+    L += mix(one, mean, avg) * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;
+  }
+
+  // city light scattered into the haze between the camera and this point
+  vec3 inscatter = glowColor * skyGlow * urban * 0.3 * (1.0 - T);
+  outputColor.rgb += (L * T + inscatter) * k;
+}
+`
+
+const _m3 = new Matrix3()
+const _camRot = new Matrix3()
+const _v = new Vector3()
+
+export class CityLightsEffect extends Effect {
+  readonly map = new StreetLightMap()
+
+  constructor() {
+    super('CityLightsEffect', frag, {
+      blendFunction: BlendFunction.SET,
+      attributes: EffectAttribute.DEPTH,
+      uniforms: new Map<string, Uniform>([
+        ['normalBuffer', new Uniform(null)],
+        ['lightMap', new Uniform(null)],
+        ['projInv', new Uniform(new Matrix4())],
+        ['viewToEnu', new Uniform(new Matrix3())],
+        ['camEnu', new Uniform(new Vector3())],
+        ['viewToWorld', new Uniform(new Matrix3())],
+        ['patOff', new Uniform(new Vector2())],
+        ['mapRect', new Uniform(new Vector4(0, 0, MAP_HALF, 0))],
+        ['minorRadius', new Uniform(1000)],
+        ['groundZ', new Uniform(0)],
+        ['groundMap', new Uniform(null)],
+        ['groundOn', new Uniform(0)],
+        ['urban', new Uniform(0)],
+        ['urbanFar', new Uniform(0)],
+        ['streetOn', new Uniform(0)],
+        ['occupancy', new Uniform(0)],
+        ['beta', new Uniform(1e-4)],
+        ['cdUnits', new Uniform(1)],
+        ['skyGlow', new Uniform(0)],
+        ['strength', new Uniform(0)],
+        ['glowColor', new Uniform(new Vector3(1, 0.8, 0.6))],
+        ['fillColor', new Uniform(new Vector3(1, 0.85, 0.65))],
+        ['pxAngle', new Uniform(0.001)],
+      ]),
+    })
+  }
+
+  // ground heights under the map, GROUND_N² cells of 2·MAP_HALF/GROUND_N m
+  private groundData = new Float32Array(GROUND_N * GROUND_N * 4)
+  readonly groundTex = (() => {
+    const t = new DataTexture(this.groundData, GROUND_N, GROUND_N, RGBAFormat, FloatType)
+    t.minFilter = LinearFilter; t.magFilter = LinearFilter
+    return t
+  })()
+  private groundKey = ''
+  private groundFrame = 0
+  private groundSeeded = false
+  private urbanFar = 0
+
+  /**
+   * Lowest sampled road surface per cell (bridges excluded), holes filled from
+   * their neighbours. Rebuilt only when more of the network has been sampled,
+   * so it is fixed in the world and never follows the camera.
+   */
+  private updateGround(net: Network, version: number, fallbackZ: number): boolean {
+    let sampled = 0
+    for (const r of net.roads) sampled += r.sampled
+    const key = `${version}:${sampled}`
+    if (key === this.groundKey) return true
+    if (sampled === 0) return false
+    const fresh = !this.groundKey.startsWith(`${version}:`) || this.groundTarget == null
+    this.groundKey = key
+    const N = GROUND_N, cell = (2 * MAP_HALF) / N
+    const g = new Float32Array(N * N).fill(Infinity)
+    for (const r of net.roads) {
+      if (r.sampled === 0) continue
+      for (let i = 0; i < r.x.length; i++) {
+        const h = r.h[i]
+        if (!Number.isFinite(h) || r.elev[i] === 1) continue
+        const cx = Math.floor((r.x[i] + MAP_HALF) / cell), cy = Math.floor((r.y[i] + MAP_HALF) / cell)
+        if (cx < 0 || cy < 0 || cx >= N || cy >= N) continue
+        // ellipsoidal height -> the map's ENU z (Earth curvature drop)
+        const z = h - (r.x[i] * r.x[i] + r.y[i] * r.y[i]) / (2 * 6371000)
+        const k = cy * N + cx
+        if (z < g[k]) g[k] = z
+      }
+    }
+    // fill holes by growing known cells outward
+    let known = 0
+    for (let k = 0; k < N * N; k++) if (Number.isFinite(g[k])) known++
+    if (known === 0) { g.fill(fallbackZ) } else {
+      for (let pass = 0; pass < N && known < N * N; pass++) {
+        const src = g.slice()
+        for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+          const k = y * N + x
+          if (Number.isFinite(src[k])) continue
+          let s = 0, c = 0
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx, yy = y + dy
+            if (xx < 0 || yy < 0 || xx >= N || yy >= N) continue
+            const v = src[yy * N + xx]
+            if (Number.isFinite(v)) { s += v; c++ }
+          }
+          if (c > 0) { g[k] = s / c; known++ }
+        }
+      }
+    }
+    this.groundTarget = g
+    // first map for this network: take it at once; refinements ease in (easeGround)
+    if (fresh) {
+      for (let k = 0; k < N * N; k++) this.groundData[k * 4] = g[k]
+      this.groundTex.needsUpdate = true
+    }
+    return true
+  }
+
+  private groundTarget: Float32Array | null = null
+  /** Move the ground grid toward its latest rebuild over ~1 s, so refined heights never snap. */
+  private easeGround(): void {
+    const g = this.groundTarget
+    if (g == null) return
+    let moved = false
+    for (let k = 0; k < g.length; k++) {
+      const cur = this.groundData[k * 4], d = g[k] - cur
+      if (d === 0) continue
+      this.groundData[k * 4] = Math.abs(d) < 0.05 ? g[k] : cur + d * 0.06
+      moved = true
+    }
+    if (moved) this.groundTex.needsUpdate = true
+  }
+
+  private height = 1
+  override setSize(width: number, height: number): void { super.setSize(width, height); this.height = height }
+
+  private u<T>(name: string): T { return this.uniforms.get(name)!.value as T }
+  private set(name: string, v: unknown): void { this.uniforms.get(name)!.value = v }
+
+  /**
+   * Per-frame update. `enuToWorld` is the ENU frame of the street map (its
+   * origin = the road network's anchor); without a network the camera's own
+   * ENU frame is used and the map is off.
+   */
+  sync(o: {
+    renderer: WebGLRenderer; camera: { matrixWorld: Matrix4; projectionMatrix: Matrix4; projectionMatrixInverse: Matrix4; position: Vector3 }
+    cameraEnu: Matrix4; normalBuffer: Texture | null; agl: number; urban: number; strength: number
+    sunElevationDeg: number; hourLocal: number; visibilityM: number; cdUnits: number; seed: number
+  }): void {
+    let net = cityNet.active ? cityNet.net : null
+    if (net != null) {
+      // a network left behind somewhere else (the new area is still loading)
+      // must not light this one
+      _v.setFromMatrixPosition(cityNet.enuToWorld)
+      if (_v.distanceTo(o.camera.position) > MAP_HALF + 2000) net = null
+    }
+    const hasMap = net != null
+    if (net != null && this.map.version !== cityNet.version) {
+      const ug = urbanGrid(net)
+      for (let k = 0; k < GROUND_N * GROUND_N; k++) this.groundData[k * 4 + 1] = ug.grid[k]
+      this.groundTex.needsUpdate = true
+      this.urbanFar = ug.far
+      this.map.build(o.renderer, net, o.seed, ug.at)
+      this.map.version = cityNet.version
+    }
+    this.set('urbanFar', this.urbanFar)
+    const enu = hasMap ? cityNet.enuToWorld : o.cameraEnu
+    // world -> ENU (rotation transpose; origin from the matrix translation)
+    _m3.setFromMatrix4(enu).transpose()
+    const camRot = _camRot.setFromMatrix4(o.camera.matrixWorld)
+    this.u<Matrix3>('viewToEnu').copy(_m3).multiply(camRot)
+    this.u<Matrix3>('viewToWorld').copy(camRot)
+    _v.setFromMatrixPosition(enu)
+    const ce = this.u<Vector3>('camEnu').copy(o.camera.position).sub(_v).applyMatrix3(_m3)
+    // fallback only (no sampled roads yet): the ground under the camera, held
+    // until it changes by more than a storey so it doesn't follow every roof
+    const gNow = ce.z - Math.max(0, o.agl)
+    if (Math.abs(gNow - this.u<number>('groundZ')) > 25 || !this.groundSeeded) { this.set('groundZ', gNow); this.groundSeeded = true }
+    let groundOn = false
+    if (net != null) {
+      if (this.groundFrame++ % 30 === 0 || this.groundKey === '') groundOn = this.updateGround(net, cityNet.version, this.u<number>('groundZ'))
+      else groundOn = this.groundKey.startsWith(`${cityNet.version}:`)
+    }
+    if (groundOn) this.easeGround()
+    this.set('groundOn', groundOn ? 1 : 0)
+    this.set('groundMap', this.groundTex)
+    this.u<Matrix4>('projInv').copy(o.camera.projectionMatrixInverse)
+    // projection[5] = 1 / tan(fov/2): one pixel spans 2·tan(fov/2) / height
+    this.set('pxAngle', 2 / (o.camera.projectionMatrix.elements[5] * Math.max(1, this.height)))
+    if (net != null) {
+      // (the old camera-position-mod-65536 anchor wrapped as the camera crossed
+      // those boundaries, and every window jumped)
+      const lonRef = Math.floor(net.lon0 * 10) / 10, latRef = Math.floor(net.lat0 * 10) / 10
+      this.u<Vector2>('patOff').set((net.lon0 - lonRef) * DEG_R * 6378137 * Math.cos(latRef * DEG_R), (net.lat0 - latRef) * DEG_R * 6378137)
+    }
+    this.u<Vector4>('mapRect').set(0, 0, MAP_HALF, hasMap ? 1 : 0)
+    this.set('lightMap', this.map.target.texture)
+    this.set('normalBuffer', o.normalBuffer)
+    // no road network yet (still loading, or offline): no city lights rather
+    // than guessed ones
+    // regional density for the sky glow: the dense end of the area, not its centre
+    this.set('urban', hasMap ? Math.max(o.urban, this.urbanFar) : 0)
+    this.set('strength', o.normalBuffer == null ? 0 : o.strength)
+    // street lights switch on around sunset (photocells at ~10–50 lux)
+    this.set('streetOn', Math.min(1, Math.max(0, (1.5 - o.sunElevationDeg) / 3)))
+    // fraction of windows lit through the night
+    const h = ((o.hourLocal % 24) + 24) % 24
+    const evening = h >= 17 || h < 1 ? 0.35 : h < 5 ? 0.12 + 0.1 * Math.max(0, 1 - h) : h < 8 ? 0.28 : 0.3
+    this.set('occupancy', evening)
+    this.set('beta', 3.912 / Math.max(300, o.visibilityM))
+    this.set('cdUnits', o.cdUnits)
+    // horizon sky glow over a big city: ~0.05–0.2 cd/m² (cf. light-pollution
+    // measurements of 16–18 mag/arcsec² at city centres)
+    const night = Math.min(1, Math.max(0, (2 - o.sunElevationDeg) / 10))
+    this.set('skyGlow', 0.12 * night)
+    this.u<Vector3>('glowColor').set(1.0, 0.78, 0.55)
+    this.u<Vector3>('fillColor').set(1.0, 0.82, 0.6)
+  }
+
+  override dispose(): void { super.dispose(); this.map.dispose(); this.groundTex.dispose() }
+}

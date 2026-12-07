@@ -1,0 +1,108 @@
+// Mutable per-frame state shared between the render loop and the HUD.
+// Deliberately outside React/zustand: it changes 60 times a second.
+
+import type { Box3, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three'
+import type { TilesRenderer } from '3d-tiles-renderer'
+import type { EffectComposer } from 'postprocessing'
+import type { ExposureResult } from '../lib/exposure'
+import type { ParamValues } from '../lib/timeline'
+
+export interface Runtime {
+  values: ParamValues // evaluated at current time
+  exposure: ExposureResult | null
+  meteredLum: number
+  /** scene radiance gain applied after the atmosphere (see render/PreExposure.ts) */
+  preExposure: number
+  autoFocus: number // metres
+  centerDepth: number
+  /** distance (m) to what was rendered at an NDC point last frame, or null when unavailable */
+  pickDistance: (ndcX: number, ndcY: number) => number | null
+  agl: number // metres above ground at camera
+  sunElevation: number
+  fovH: number
+  focalEff: number
+  sensorUsedW: number // active sensor width after image-circle and aspect crop, mm
+  gl: WebGLRenderer | null
+  scene: Scene | null
+  camera: PerspectiveCamera | null
+  rig: PerspectiveCamera | null
+  composer: EffectComposer | null
+  tiles: TilesRenderer | null
+  advance: ((timestamp: number) => void) | null
+  lastAppliedTime: number
+  forceApply: boolean
+  /** lens image circle smaller than the sensor → camera crops */
+  sensorCrop: boolean
+  /** camera angular velocity, rad/s (camera-local yaw/pitch) */
+  angVel: { yaw: number; pitch: number }
+  /** current platform disturbance (deg / m), for rolling shutter & HUD */
+  shake: { yaw: number; pitch: number; roll: number; x: number; y: number; z: number }
+  exportMode: boolean
+  /** export: shot time to advance auto exposure by on the next step (Infinity = snap) */
+  exposureAdaptDt: number
+  /** the rig has been moved away from the keyed pose at the playhead */
+  poseOffKey: boolean
+  /** motion-blur sub-frames per exported frame (each covers 1/n of the shutter) */
+  exportSubframes: number
+  /** export: this render is only settling tiles / warming temporal effects (its image is discarded) */
+  exportWarm: boolean
+  /** loaded splat: local bounds (centres) and load state */
+  splat: { box: Box3 | null; count: number; state: 'none' | 'loading' | 'ready' | 'error'; error: string }
+  splatSamples: Vector3[]
+  splatColors: [number, number, number][]
+  exportTime: number
+  tilesBusy: () => boolean
+  frameCounter: number
+  attribution: string
+  /** OpenStreetMap credit while ground traffic uses OSM data */
+  osmCredit: string
+  /** ground traffic is on and has a network (vehicles need the lighting mask) */
+  groundTraffic: boolean
+  listeners: Set<() => void>
+}
+
+export const runtime: Runtime = {
+  values: {},
+  exposure: null,
+  meteredLum: 0.01,
+  preExposure: 1,
+  autoFocus: 1000,
+  centerDepth: 1000,
+  pickDistance: () => null,
+  agl: 0,
+  sunElevation: 0,
+  fovH: 1,
+  focalEff: 24,
+  sensorUsedW: 36,
+  gl: null,
+  scene: null,
+  camera: null,
+  rig: null,
+  composer: null,
+  tiles: null,
+  advance: null,
+  lastAppliedTime: -1,
+  forceApply: true,
+  sensorCrop: false,
+  angVel: { yaw: 0, pitch: 0 },
+  shake: { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0, z: 0 },
+  exportMode: false,
+  exposureAdaptDt: 0,
+  poseOffKey: false,
+  exportSubframes: 1,
+  exportWarm: false,
+  splat: { box: null, count: 0, state: 'none', error: '' },
+  splatSamples: [],
+  splatColors: [],
+  exportTime: 0,
+  tilesBusy: () => false,
+  frameCounter: 0,
+  attribution: '',
+  osmCredit: '',
+  groundTraffic: false,
+  listeners: new Set(),
+}
+
+export function notifyRuntime(): void {
+  runtime.listeners.forEach(l => l())
+}

@@ -1,0 +1,340 @@
+// Volumetric precipitation: real 3D rain drops / snow flakes in a box that
+// travels with the camera (wrapped, so the field is infinite and seamless).
+//
+//  - Drops fall at their terminal velocity (rain ≈ 6.5 m/s, snow ≈ 1 m/s)
+//    and are carried by the wind.
+//  - Each particle is drawn as a streak from where it was at shutter-open to
+//    where it is at shutter-close *relative to the moving camera*, so the
+//    streak length and direction come from the real shutter time and from
+//    flying through the rain (no fake screen overlay).
+//  - Width = max(projected drop size, lens circle of confusion at that
+//    distance); intensity is energy-conserving, so out-of-focus drops near
+//    the lens turn into faint, large blurs as they do on a real camera.
+//  - Particles are depth-tested against the scene depth (buildings occlude
+//    rain behind them) and lit by the surrounding radiance.
+
+import { Pass } from 'postprocessing'
+import {
+  BasicDepthPacking,
+  CustomBlending,
+  AddEquation,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
+  InstancedBufferAttribute,
+  InstancedBufferGeometry,
+  Matrix3,
+  Matrix4,
+  Mesh,
+  NoBlending,
+  OrthographicCamera,
+  PlaneGeometry,
+  Scene,
+  ShaderMaterial,
+  Uniform,
+  Vector2,
+  Vector3,
+  type Camera,
+  type DepthPackingStrategies,
+  type PerspectiveCamera,
+  type Texture,
+  type WebGLRenderTarget,
+  type WebGLRenderer,
+} from 'three'
+
+const COUNT = 60000
+
+const vert = /* glsl */ `
+#include <packing>
+attribute vec4 seed; // xyz position in box (0..1), w random
+uniform vec3 boxSize;
+uniform vec3 layerOffset;
+uniform float downpour;
+uniform vec3 camLocal;      // camera position in the anchored ENU frame (m)
+uniform vec3 fallVel;       // particle velocity, ENU m/s
+uniform vec3 camVel;        // camera velocity, ENU m/s
+uniform float time;
+uniform float shutter;      // seconds
+uniform mat3 enuToView;
+uniform mat4 projMat;
+uniform vec2 resolution;
+uniform float density;      // 0..1 fraction of particles alive
+uniform float dropSize;     // m
+uniform float cocK;         // CoC px = cocK * |1/focus - 1/z|
+uniform float focusDist;
+uniform float isSnow;
+varying vec2 vLocal;
+varying float vAlpha;
+varying float vDepth;
+varying float vRound;
+float hash(float n) { return fract(sin(n) * 43758.5453); }
+void main() {
+  if (seed.w > density) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  // snow wanders as it falls
+  vec3 wob = vec3(0.0);
+  if (isSnow > 0.5) {
+    float ph = seed.w * 61.0;
+    wob = vec3(sin(time * 0.9 + ph), cos(time * 0.7 + ph * 1.3), 0.0) * 0.25;
+  }
+  vec3 p = (seed.xyz + layerOffset) * boxSize + fallVel * time + wob - camLocal;
+  // wrap into the box centred on the camera
+  p = mod(p + boxSize * 0.5, boxSize) - boxSize * 0.5;
+  // streak: where it was relative to the camera when the shutter opened
+  vec3 rel = fallVel - camVel;
+  vec3 a = p;
+  vec3 b = p - rel * shutter;
+  vec3 va = enuToView * a;
+  vec3 vb = enuToView * b;
+  float near = 0.3;
+  if (va.z > -near && vb.z > -near) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  if (va.z > -near) va = mix(vb, va, (vb.z + near) / (vb.z - va.z));
+  if (vb.z > -near) vb = mix(va, vb, (va.z + near) / (va.z - vb.z));
+  vec4 ca = projMat * vec4(va, 1.0);
+  vec4 cb = projMat * vec4(vb, 1.0);
+  vec2 sa = ca.xy / ca.w * 0.5 * resolution;
+  vec2 sb = cb.xy / cb.w * 0.5 * resolution;
+  float z = -0.5 * (va.z + vb.z);
+  // projected drop diameter (px) and defocus blur diameter (px)
+  float focalPx = projMat[1][1] * resolution.y * 0.5;
+  float sizePx = dropSize * focalPx / z;
+  float coc = cocK * abs(1.0 / focusDist - 1.0 / z);
+  // Visibility floor for sub-pixel drops, defined relative to the frame (a
+  // fixed fraction of the image height) rather than in pixels — otherwise a
+  // drop's share of the image falls with resolution² and rain that reads in
+  // the viewport all but vanishes in a 4K render.
+  float floorPx = mix(0.45, 0.7, downpour) * resolution.y / 540.0;
+  float w = isSnow > 0.5 ? max(max(sizePx, coc), max(1.0, floorPx))
+    : max(max(sizePx, 0.85), min(coc * 0.45, max(sizePx, 1.8 * floorPx)));
+  vec2 d = sb - sa;
+  float len = length(d);
+  // At fast shutter speeds the finite drop and its unresolved track still
+  // have a narrow elongated footprint. Cap the extra length at subpixel scale.
+  vec2 dir = len > 1e-3 ? d / len : vec2(0.0, -1.0);
+  if (isSnow < 0.5) {
+    float extension = max(0.0, 2.2 * max(0.8, floorPx) - len);
+    sb += dir * extension;
+    len += extension;
+  }
+  vec2 nrm = vec2(-dir.y, dir.x);
+  // quad: position.x along the streak (-1..1), position.y across
+  float u = position.x * 0.5 + 0.5;
+  vec2 s = mix(sa, sb, u) + dir * position.x * w * 0.5 + nrm * position.y * w * 0.5;
+  float zz = mix(ca.w, cb.w, u);
+  gl_Position = vec4(s / (0.5 * resolution) * zz, mix(ca.z, cb.z, u), zz);
+  vLocal = vec2(position.x * (len + w) / w, position.y);
+  vRound = (len + w) / w;
+  vDepth = mix(-va.z, -vb.z, u);
+  // energy conservation: the drop's own area spread over the drawn area
+  float own = max(sizePx, floorPx);
+  vAlpha = clamp((own * own) / (w * (len + w)) * (isSnow > 0.5 ? 1.0 : 0.9), 0.0, 1.0);
+  // A raindrop whose motion during the exposure isn't resolved is a few-pixel
+  // speck, and a field of bright specks reads as snow. On real footage those
+  // distant drops merge into the grey rain haze; only resolved streaks show.
+  if (isSnow < 0.5) vAlpha *= smoothstep(1.6, 4.0, len / w);
+  // distance fade inside the box so the wrap is never visible
+  float rad = length(p / (boxSize * 0.5));
+  vAlpha *= 1.0 - smoothstep(0.7, 1.0, rad);
+}
+`
+
+const frag = /* glsl */ `
+#include <packing>
+uniform sampler2D depthBuffer;
+uniform float cameraNear;
+uniform float cameraFar;
+uniform vec2 resolution;
+uniform vec3 tint;
+uniform float isSnow;
+varying vec2 vLocal;
+varying float vAlpha;
+varying float vDepth;
+varying float vRound;
+void main() {
+  vec2 uv = gl_FragCoord.xy / resolution;
+  float d = texture2D(depthBuffer, uv).r;
+  float sceneZ = d >= 0.99999 ? 1e9 : -perspectiveDepthToViewZ(d, cameraNear, cameraFar);
+  if (vDepth > sceneZ) discard;
+  // capsule-shaped streak with soft edges
+  float ax = max(abs(vLocal.x) - (vRound - 1.0), 0.0);
+  float r = length(vec2(ax, vLocal.y));
+  float a = (1.0 - smoothstep(0.55, 1.0, r)) * vAlpha;
+  if (a < 0.002) discard;
+  gl_FragColor = vec4(tint * a, a);
+}
+`
+
+const compFrag = /* glsl */ `
+uniform sampler2D inputBuffer;
+uniform sampler2D particles;
+uniform vec2 texel;
+uniform float isSnow;
+uniform float brightness;
+varying vec2 vUv;
+vec3 tap(vec2 uv) { return texture2D(inputBuffer, clamp(uv, 0.001, 0.999)).rgb; }
+void main() {
+  vec3 col = texture2D(inputBuffer, vUv).rgb;
+  vec4 p = texture2D(particles, vUv);
+  if (p.a <= 0.0) { gl_FragColor = vec4(col, 1.0); return; }
+  // radiance a drop refracts / a flake reflects: the wide surroundings
+  // (mostly the sky above), not the pixel behind it
+  vec3 env = vec3(0.0);
+  for (int i = 0; i < 6; i++) {
+    float a = float(i) * 1.047;
+    env += tap(vUv + vec2(cos(a), sin(a)) * 0.08);
+  }
+  env = env / 6.0 * 0.5 + (tap(vec2(0.3, 0.92)) + tap(vec2(0.7, 0.92)) + tap(vec2(0.5, 0.97))) / 3.0 * 0.5;
+  float L = dot(env, vec3(0.2126, 0.7152, 0.0722));
+  // drops act as tiny wide-angle lenses: they show the bright sky dome
+  vec3 sky = (tap(vec2(0.3, 0.92)) + tap(vec2(0.7, 0.92)) + tap(vec2(0.5, 0.97))) / 3.0;
+  vec3 lit = isSnow > 0.5 ? vec3(max(L, dot(sky, vec3(0.2126, 0.7152, 0.0722)))) * 1.2 : mix(col, max(env, sky), 0.65);
+  vec3 dropCol = lit * brightness * (p.rgb / max(p.a, 1e-4));
+  gl_FragColor = vec4(mix(col, dropCol, clamp(p.a, 0.0, 1.0)), 1.0);
+}
+`
+
+const fsVert = /* glsl */ `
+varying vec2 vUv;
+void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 1.0, 1.0); }
+`
+
+import { HalfFloatType, LinearFilter, WebGLRenderTarget as RT } from 'three'
+
+export interface PrecipParams {
+  rain: number // 0..1
+  snow: number // 0..1
+  wind: Vector3 // ENU m/s
+  camVel: Vector3 // ENU m/s
+  camLocal: Vector3 // anchored ENU position
+  enuBasis: Matrix3 // ENU → world (ECEF) rotation
+  shutter: number // seconds
+  time: number
+  focusDist: number
+  cocK: number
+}
+
+export class PrecipPass extends Pass {
+  params: PrecipParams
+  viewCamera: Camera
+  private particleTarget: RT
+  private mat: ShaderMaterial
+  private comp: ShaderMaterial
+  private pScene = new Scene()
+  private pCam = new OrthographicCamera()
+  private mesh: Mesh
+  private _viewRot = new Matrix3()
+  private _m4 = new Matrix4()
+
+  constructor(camera: Camera) {
+    super('PrecipPass')
+    this.viewCamera = camera
+    this.needsDepthTexture = true
+    this.needsSwap = true
+    this.params = {
+      rain: 0, snow: 0, wind: new Vector3(), camVel: new Vector3(), camLocal: new Vector3(), enuBasis: new Matrix3(),
+      shutter: 1 / 48, time: 0, focusDist: 1000, cocK: 0,
+    }
+    this.particleTarget = new RT(1, 1, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
+    const g = new InstancedBufferGeometry()
+    const quad = new PlaneGeometry(2, 2)
+    g.index = quad.index
+    g.setAttribute('position', quad.getAttribute('position'))
+    const seeds = new Float32Array(COUNT * 4)
+    for (let i = 0; i < COUNT * 4; i++) seeds[i] = Math.random()
+    g.setAttribute('seed', new InstancedBufferAttribute(seeds, 4))
+    g.instanceCount = COUNT
+    this.mat = new ShaderMaterial({
+      vertexShader: vert, fragmentShader: frag, depthTest: false, depthWrite: false, transparent: true,
+      blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor,
+      uniforms: {
+        boxSize: new Uniform(new Vector3(40, 40, 30)), layerOffset: new Uniform(new Vector3()), downpour: new Uniform(0),
+        camLocal: new Uniform(new Vector3()), fallVel: new Uniform(new Vector3()),
+        camVel: new Uniform(new Vector3()), time: new Uniform(0), shutter: new Uniform(1 / 48), enuToView: new Uniform(new Matrix3()),
+        projMat: new Uniform(new Matrix4()), resolution: new Uniform(new Vector2(1, 1)), density: new Uniform(0), dropSize: new Uniform(0.002),
+        cocK: new Uniform(0), focusDist: new Uniform(1000), isSnow: new Uniform(0), depthBuffer: new Uniform(null),
+        cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), tint: new Uniform(new Vector3(1, 1, 1)),
+      },
+    })
+    this.mesh = new Mesh(g, this.mat)
+    this.mesh.frustumCulled = false
+    this.pScene.add(this.mesh)
+    this.comp = new ShaderMaterial({
+      vertexShader: fsVert, fragmentShader: compFrag, depthTest: false, depthWrite: false, blending: NoBlending,
+      uniforms: { inputBuffer: new Uniform(null), particles: new Uniform(this.particleTarget.texture), texel: new Uniform(new Vector2()), isSnow: new Uniform(0), brightness: new Uniform(1) },
+    })
+    this.fullscreenMaterial = this.comp
+  }
+
+  override setDepthTexture(depthTexture: Texture, _packing: DepthPackingStrategies = BasicDepthPacking): void {
+    this.mat.uniforms.depthBuffer.value = depthTexture
+  }
+
+  override setSize(width: number, height: number): void {
+    this.particleTarget.setSize(width, height)
+    this.mat.uniforms.resolution.value.set(width, height)
+    this.comp.uniforms.texel.value.set(1 / width, 1 / height)
+  }
+
+  override render(renderer: WebGLRenderer, inputBuffer: WebGLRenderTarget, outputBuffer: WebGLRenderTarget): void {
+    const p = this.params
+    const snow = p.snow > p.rain
+    const amount = Math.max(p.rain, p.snow)
+    const cam = this.viewCamera as PerspectiveCamera
+    const u = this.mat.uniforms
+    // rain: 6.5 m/s terminal velocity, 2 mm drops; snow: 1 m/s, 6 mm flakes
+    const fall = snow ? 1.0 : 6.5
+    ;(u.fallVel.value as Vector3).set(p.wind.x, p.wind.y, -fall)
+    ;(u.camVel.value as Vector3).copy(p.camVel)
+    ;(u.camLocal.value as Vector3).copy(p.camLocal)
+    u.time.value = p.time
+    u.shutter.value = p.shutter
+    // drop-size spectrum shifts larger with intensity (drizzle ~1 mm, downpour 3–5 mm)
+    u.dropSize.value = snow ? 0.006 : 0.0012 + 0.0018 * amount
+    u.isSnow.value = snow ? 1 : 0
+    u.downpour.value = snow ? 0 : Math.max(0, (amount - 0.6) / 0.4) ** 2
+    u.cocK.value = p.cocK
+    u.focusDist.value = Math.max(p.focusDist, 0.3)
+    u.cameraNear.value = cam.near
+    u.cameraFar.value = cam.far
+    ;(u.projMat.value as Matrix4).copy(cam.projectionMatrix)
+    // ENU → view rotation = view rotation * ENU basis
+    this._m4.copy(cam.matrixWorldInverse)
+    this._viewRot.setFromMatrix4(this._m4)
+    ;(u.enuToView.value as Matrix3).copy(this._viewRot).multiply(p.enuBasis)
+
+    renderer.setRenderTarget(this.particleTarget)
+    renderer.setClearColor(0x000000, 0)
+    renderer.clear(true, false, false)
+    if (amount > 0.001) {
+      const ac = renderer.autoClear
+      renderer.autoClear = false
+      // Nested boxes around the camera: a dense near layer (the big streaks
+      // right in front of the lens), the mid layer, and a large sparse far
+      // layer that reads as sheets of rain. Heavy rain fills the near layers
+      // much faster than light rain, as real drop-size spectra do.
+      const layers = snow
+        ? [{ box: [14, 14, 11], d: Math.min(1, amount * 1.2) }, { box: [34, 34, 26], d: Math.min(1, amount * 0.8) }, { box: [90, 90, 50], d: Math.min(1, amount * amount * 0.9) }]
+        : [{ box: [12, 12, 10], d: Math.min(1, amount * amount * 1.1) }, { box: [36, 36, 28], d: Math.min(1, amount * 1.2) }, { box: [110, 110, 60], d: Math.min(1, Math.pow(amount, 1.5)) }]
+      for (const [i, L] of layers.entries()) {
+        if (L.d <= 0.002) continue
+        ;(u.layerOffset.value as Vector3).set(i * 0.37, i * 0.61, i * 0.23)
+        ;(u.boxSize.value as Vector3).set(L.box[0], L.box[1], L.box[2])
+        u.density.value = L.d
+        renderer.render(this.pScene, this.pCam)
+      }
+      renderer.autoClear = ac
+    }
+    const cu = this.comp.uniforms
+    cu.inputBuffer.value = inputBuffer.texture
+    cu.isSnow.value = snow ? 1 : 0
+    this.fullscreenMaterial = this.comp
+    renderer.setRenderTarget(this.renderToScreen ? null : outputBuffer)
+    renderer.render(this.scene, this.camera)
+  }
+
+  override dispose(): void {
+    super.dispose()
+    this.particleTarget.dispose()
+    this.mat.dispose()
+    this.comp.dispose()
+    this.mesh.geometry.dispose()
+  }
+}

@@ -1,0 +1,522 @@
+import { useFrame, useThree } from '@react-three/fiber'
+import { EffectComposer } from '@react-three/postprocessing'
+import { AerialPerspective, LightingMask } from '@takram/three-atmosphere/r3f'
+import type { CloudsEffect } from '@takram/three-clouds'
+import { Clouds } from '@takram/three-clouds/r3f'
+import { EffectMaterial, NormalPass, type EffectComposer as EffectComposerImpl } from 'postprocessing'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FC, type RefObject } from 'react'
+import { HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Vector3, Vector4, type PerspectiveCamera, type WebGLRenderTarget } from 'three'
+
+import { CameraPass } from './CameraPass'
+import { DofPass } from './DofPass'
+import { GlarePass } from './GlarePass'
+import { PrecipPass } from './PrecipPass'
+import { PreExposureEffect, preExposureFor } from './PreExposure'
+import { CityLightsEffect, cityNet } from './CityLights'
+import { K_CAL } from '../lib/exposure'
+import { SkyTrafficPass, skyTraffic } from './SkyTrafficPass'
+import { coatingFor, computePSF, dirtTexture, ghostTint } from '../lib/optics'
+import { MeterPass } from './MeterPass'
+import { LIGHTING_MASK_LAYER } from './World'
+import { getState, useStore } from '../state/store'
+import { runtime } from '../state/runtime'
+import { RESOLUTIONS, getBody } from '../lib/bodies'
+import { getLens, hexToRgb } from '../lib/lenses'
+import { CURVE_INDEX, LOG_FORMATS, rec709To, whiteBalanceGains } from '../lib/color'
+import { ecefToGeo, enu } from '../lib/geo'
+import { stableGround } from '../lib/stableGround'
+
+export interface PassRefs {
+  dof: DofPass
+  glare: GlarePass
+  camera: CameraPass
+  meter: MeterPass
+  clouds: CloudsEffect | null
+}
+
+const _sunV = new Vector3()
+const _sunP = new Vector4()
+
+export const passRefs: { current: PassRefs | null } = { current: null }
+
+const CLOUD_TYPES: Record<string, { altitude: number; height: number; density: number }[]> = {
+  cumulus: [{ altitude: 750, height: 650, density: 0.2 }, { altitude: 1000, height: 1200, density: 0.2 }, { altitude: 7500, height: 500, density: 0.003 }],
+  stratus: [{ altitude: 500, height: 400, density: 0.35 }, { altitude: 900, height: 500, density: 0.3 }, { altitude: 7500, height: 500, density: 0.002 }],
+  cumulonimbus: [{ altitude: 700, height: 1500, density: 0.3 }, { altitude: 1200, height: 5500, density: 0.25 }, { altitude: 8500, height: 900, density: 0.004 }],
+  cirrus: [{ altitude: 750, height: 650, density: 0.0 }, { altitude: 1000, height: 1200, density: 0.0 }, { altitude: 7000, height: 900, density: 0.006 }],
+}
+
+export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection }) => {
+  const camera = useThree(s => s.camera) as PerspectiveCamera
+  const exporting = useStore(s => s.ui.exporting)
+  const previewMode = useStore(s => (s.ui.exporting ? 'final' : s.ui.previewMode))
+  const cloudsQuality = exporting ? 'ultra' : 'high'
+  const debugView = previewMode === 'unlit' || previewMode === 'normals' || previewMode === 'depth' || previewMode === 'wire'
+  const showClouds = previewMode === 'final'
+  const scene = useThree(s => s.scene)
+  const cloudType = useStore(s => s.project.cloudType)
+  const [clouds, setClouds] = useState<CloudsEffect | null>(null)
+  const composerRef = useRef<EffectComposerImpl>(null)
+
+  const dof = useMemo(() => new DofPass(camera), [camera])
+  const camPass = useMemo(() => new CameraPass(), [])
+  const glare = useMemo(() => new GlarePass(), [])
+  const preExpose = useMemo(() => new PreExposureEffect(), [])
+  const cityLights = useMemo(() => new CityLightsEffect(), [])
+  const cameraEnu = useMemo(() => new Matrix4(), [])
+  useEffect(() => () => cityLights.dispose(), [cityLights])
+  const precip = useMemo(() => new PrecipPass(camera), [camera])
+  const skyPass = useMemo(() => new SkyTrafficPass(camera), [camera])
+  const precipState = useMemo(() => ({ prevT: 0, anchor: new Vector3(), has: false, prev: new Vector3(), vel: new Vector3(), clock: 0, local: new Vector3(), basis: new Matrix3(), inv: new Matrix3() }), [])
+  const opticsKey = useRef('')
+  const fogState = useRef<{ ground: number | null }>({ ground: null })
+  const meter = useMemo(() => {
+    const m = new MeterPass()
+    m.onMeter = (lum, rgb) => { runtime.meteredLum = lum; updateAutoWB(rgb) } // MeterPass removes the pre-exposure
+    return m
+  }, [])
+
+  useEffect(() => {
+    passRefs.current = { dof, glare, camera: camPass, meter, clouds }
+  }, [dof, glare, camPass, meter, clouds])
+
+  // focus picking reads the rendered depth, so it sees everything drawn
+  const gl = useThree(s => s.gl)
+  useEffect(() => {
+    runtime.pickDistance = (x, y) => dof.distanceAt(gl, x, y)
+    return () => { runtime.pickDistance = () => null }
+  }, [dof, gl])
+
+  // half-float normals for the atmosphere's post-process lighting
+  useLayoutEffect(() => {
+    const composer = composerRef.current
+    if (composer == null) return
+    runtime.composer = composer
+    const normalPass = composer.passes.find(p => p instanceof NormalPass) as (NormalPass & { renderTarget: WebGLRenderTarget }) | undefined
+    if (normalPass != null) normalPass.renderTarget.texture.type = HalfFloatType
+  }, [])
+
+  // cloud layer configuration from the weather settings
+  useEffect(() => {
+    if (clouds == null) return
+    const cfg = CLOUD_TYPES[cloudType] ?? CLOUD_TYPES.cumulus
+    cfg.forEach((c, i) => {
+      const layer = clouds.cloudLayers[i]
+      layer.altitude = c.altitude
+      layer.height = c.height
+      layer.densityScale = c.density
+    })
+  }, [clouds, cloudType])
+
+  const gamut = useMemo(() => new Matrix3(), [])
+
+  // debug views swap every surface's material
+  const overrides = useMemo(() => ({
+    normals: new MeshNormalMaterial({ flatShading: true }),
+    wire: new MeshBasicMaterial({ color: 0x8fb3d9, wireframe: true }),
+    depth: new ShaderMaterial({
+      vertexShader: 'varying float vDist; void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vDist = -mv.z; gl_Position = projectionMatrix * mv; }',
+      fragmentShader: 'varying float vDist; void main(){ float t = clamp((log2(max(vDist,1.0)) - 5.0) / 9.0, 0.0, 1.0); float b = fract(log2(max(vDist,1.0)) * 2.0); vec3 c = mix(mix(vec3(1.0,0.85,0.45), vec3(0.85,0.25,0.35), smoothstep(0.0,0.5,t)), vec3(0.08,0.1,0.35), smoothstep(0.5,1.0,t)) * (0.85 + 0.15 * b); gl_FragColor = vec4(pow(c, vec3(2.2)), 1.0); }',
+    }),
+  }), [])
+  useEffect(() => {
+    scene.overrideMaterial = previewMode === 'normals' ? overrides.normals : previewMode === 'wire' ? overrides.wire : previewMode === 'depth' ? overrides.depth : null
+    return () => { scene.overrideMaterial = null }
+  }, [scene, previewMode, overrides])
+
+  useFrame((_st, delta) => {
+    const composer = composerRef.current
+    if (composer != null) {
+      if (runtime.composer !== composer) {
+        runtime.composer = composer
+        const np = composer.passes.find(p => p instanceof NormalPass) as (NormalPass & { renderTarget: WebGLRenderTarget }) | undefined
+        if (np != null && np.renderTarget.texture.type !== HalfFloatType) { np.renderTarget.texture.type = HalfFloatType; np.renderTarget.dispose() }
+      }
+      // effects must follow the near/far planes we set every frame
+      composer.passes.forEach(pass => {
+        if (pass.fullscreenMaterial instanceof EffectMaterial) pass.fullscreenMaterial.adoptCameraSettings(camera)
+      })
+    }
+    const { project } = getState()
+    const v = runtime.values
+    const lens = getLens(project.lensId, project.customLenses)
+    const body = getBody(project.bodyId)
+    const ex = runtime.exposure
+    const t = runtime.exportMode ? runtime.exportTime : getState().ui.time
+    // pre-exposure for this frame: everything below is in pre-exposed units
+    runtime.preExposure = debugView ? 1 : preExposureFor(ex?.scale ?? 10)
+    preExpose.gain = runtime.preExposure
+    {
+      // artificial light at night
+      const np = composer?.passes.find(ps => ps instanceof NormalPass) as (NormalPass & { renderTarget: WebGLRenderTarget }) | undefined
+      const { east, north, up } = enu(camera.position)
+      cameraEnu.makeBasis(east, north, up).setPosition(camera.position)
+      const visM = 80000 * Math.pow(1 - Math.min(0.97, v.haze ?? 0), 2) * (1 - 0.95 * (v.fog ?? 0)) * (1 - 0.7 * (v.rain ?? 0)) * (1 - 0.8 * (v.snow ?? 0)) + 800
+      if (runtime.gl != null) cityLights.sync({
+        renderer: runtime.gl, camera, cameraEnu, normalBuffer: np?.renderTarget.texture ?? null, agl: runtime.agl,
+        urban: cityNet.urban, strength: project.cityLights ?? 1, sunElevationDeg: runtime.sunElevation,
+        hourLocal: v.timeOfDay ?? 12, visibilityM: visM, cdUnits: 1.44 / K_CAL, seed: project.trafficSeed,
+      })
+    }
+    meter.gain = runtime.preExposure
+
+    // --- clouds: weather & deterministic wind drift -------------------------
+    if (clouds != null) {
+      // Full-resolution clouds, no temporal upscaling. Upscaling marches one
+      // pixel in 16 per frame and fills the rest from reprojected history,
+      // which smears the sky over every silhouette as a dotted halo when the
+      // camera moves or shakes (worst on skylines at dusk). Half resolution
+      // leaves a thick bright rim from the bilinear upsample. (A preset may
+      // reset these, so they are enforced every frame.)
+      if (clouds.temporalUpscale) clouds.temporalUpscale = false
+      if (clouds.resolutionScale !== 1) clouds.resolutionScale = 1
+      clouds.coverage = v.coverage ?? 0.3
+      clouds.localWeatherVelocity.set(0, 0)
+      clouds.shapeVelocity.set(0, 0, 0)
+      clouds.shapeDetailVelocity.set(0, 0, 0)
+      // Real-world drift: clouds move with the wind at their altitude
+      // (≈ 4–24 m/s), converted to the clouds' texture spaces (shape repeat
+      // 3e-4 /m, detail 6e-3 /m, weather tile 100 km). cloudSpeed is a
+      // timelapse multiplier (1 = real time).
+      const vCloud = (4 + (v.wind ?? 0.3) * 20) * (v.cloudSpeed ?? 1)
+      const dist = t * vCloud
+      const { east } = enu(camera.position)
+      clouds.localWeatherOffset.set(-dist * 1e-5, 0)
+      clouds.shapeOffset.copy(east).multiplyScalar(-dist * 3e-4)
+      clouds.shapeDetailOffset.copy(east).multiplyScalar(-dist * 1.15 * 6e-3)
+      const unif = (clouds as unknown as { clouds: { hazeDensityScale: number } }).clouds
+      if (unif != null) unif.hazeDensityScale = 3e-5 * (0.2 + (v.haze ?? 0) * 8 + (v.fog ?? 0) * 30 + ((v.rain ?? 0) * 4 + (v.rain ?? 0) ** 2 * 5) + (v.snow ?? 0) * 10)
+      // ground fog in the spare 4th layer, sitting on the terrain under us
+      const fog = v.fog ?? 0
+      const fogLayer = clouds.cloudLayers[3]
+      // on the terrain, fixed in the world: the live AGL reading jumps with
+      // every roof and tree, and the fog deck used to jump with it
+      const cg = ecefToGeo(camera.position)
+      const gTarget = stableGround(cg.lon, cg.lat, cg.alt, runtime.agl, !runtime.exportMode) ?? cg.alt - Math.max(0, runtime.agl)
+      const fs = fogState.current
+      // glide to a new cell's ground instead of stepping (export: per frame)
+      const step = runtime.exportMode ? 1 / Math.max(1, project.fps) : Math.min(0.1, delta)
+      fs.ground = fs.ground == null || Math.abs(fs.ground - gTarget) > 300 ? gTarget : fs.ground + (gTarget - fs.ground) * Math.min(1, step * 0.7)
+      fogLayer.channel = 'a'
+      fogLayer.altitude = Math.max(-100, fs.ground - 30)
+      fogLayer.height = 60 + fog * 260
+      fogLayer.densityScale = fog * 0.06
+      fogLayer.shapeAmount = 0.4
+      fogLayer.shapeDetailAmount = 0.6
+      fogLayer.coverageFilterWidth = 1
+      fogLayer.shadow = false
+    }
+
+    // --- lens blur ------------------------------------------------------------
+    const p = dof.params
+    p.focalMm = runtime.focalEff
+    p.fNumber = ex?.N ?? v.tstop
+    p.focusM = runtime.autoFocus
+    p.tilt = lens.tiltMax != null ? Math.max(-lens.tiltMax, Math.min(lens.tiltMax, v.lensTilt ?? 0)) * Math.PI / 180 : 0
+    p.tiltAxis = (v.tsRotate ?? 0) * Math.PI / 180
+    p.sensorWmm = runtime.sensorUsedW
+    p.blades = lens.irisBlades
+    // stopping down closes the blades into their straight-edged polygon, and the
+    // smaller iris is no longer clipped by the rear element (cat-eye shrinks)
+    const stopsDown = Math.log2(Math.max(p.fNumber, lens.tStopMin) / lens.tStopMin) * 2
+    p.bladeCurve = lens.bladeCurvature * Math.max(0.15, 1 - stopsDown * 0.28)
+    p.bladeRotation = 0.35 + lens.irisBlades * 0.13
+    p.squeeze = lens.squeeze
+    p.catEye = lens.catEye * Math.max(0, 1 - stopsDown * 0.4)
+    p.fringe = Math.min(1, lens.chromaticAberration * 1.6)
+    // highlights well above the scene's average are scattered as real aperture sprites
+    p.highlightThreshold = Math.max(runtime.meteredLum, 1e-7) * 8 * runtime.preExposure
+    p.bokehEdge = lens.bokehEdge
+    p.onion = lens.onionRings
+    p.edgeSoft = lens.edgeSoftness * 2 * (lens.tStopMin / Math.max(p.fNumber, lens.tStopMin))
+    // Export: each motion-blur sub-frame gathers with a rotated sample pattern,
+    // so their noise averages out across the shutter: a total of ~384 samples
+    // costs 48 per sub-frame at 8 sub-frames instead of 256.
+    const S = runtime.exportSubframes
+    p.quality = runtime.exportMode ? (S > 1 ? Math.max(48, Math.min(256, Math.round(384 / S))) : 256) : previewMode === 'fast' ? 32 : 96
+    const jit = (runtime as unknown as { jitter?: [number, number] }).jitter
+    p.spin = runtime.exportMode && S > 1 && jit != null ? [(jit[0] + 0.5) * 2 * Math.PI, jit[1] + 0.5] : [0, 0.5]
+    // renders the exporter throws away (tile settling, warm-up) skip the lens
+    // blur and glare: neither carries state between frames
+    const warm = runtime.exportMode && runtime.exportWarm
+    // the chase view shows the aircraft, not the shot: no lens blur there
+    dof.enabled = !debugView && !warm && !(getState().ui.viewMode === 'chase' && !runtime.exportMode)
+
+    // --- camera body / flare / output -----------------------------------------
+    const c = camPass.params
+    c.exposure = (ex?.scale ?? 10) / runtime.preExposure
+    const wb = project.wbAuto ? autoWB() : whiteBalanceGains(v.kelvin ?? 5600, project.tint)
+    c.wbGains.set(wb[0], wb[1], wb[2])
+    c.distortion = lens.distortion
+    c.mumps = lens.mumps
+    c.ca = lens.chromaticAberration * (1.4 - lens.sharpness * 0.6)
+    c.vignette = lens.vignette * Math.min(1, 1.6 * lens.tStopMin / Math.max(p.fNumber, lens.tStopMin) + 0.25)
+    c.lensContrast = lens.contrast
+    c.halation = lens.halation
+    // Airy disc radius in output pixels: 1.22 λ N over the photosite pitch
+    const outW = composer?.inputBuffer?.width ?? 1920
+    c.diffBlur = (1.22 * 0.00055 * p.fNumber) / (body.sensorWidth / outW)
+    // rolling shutter: angle swept during readout, as a fraction of the FOV
+    const readout = (body.readout ?? 0) / 1000
+    const hf = Math.max(runtime.fovH, 1e-3)
+    const vf = hf / camera.aspect
+    c.rsSkew.set(runtime.angVel.yaw * readout / hf, -runtime.angVel.pitch * readout / vf)
+
+    // --- glare: diffraction PSF, coating ghosts, streaks, dirt ----------------
+    const g = glare.params
+    const stopKey = `${lens.id}|${Math.round(p.fNumber * 2) / 2}|${lens.irisBlades}|${lens.bladeCurvature}|${lens.starburst}|${lens.veilingGlare}`
+    if (stopKey !== opticsKey.current) {
+      opticsKey.current = stopKey
+      const psf = computePSF(lens, p.fNumber)
+      g.psf = psf.texture
+      g.psfDensity = psf.density
+      g.psfSize = psf.size
+      const coat = coatingFor(lens)
+      for (let i = 0; i < g.ghostTints.length; i++) {
+        const t = ghostTint(coat.type, coat.lambda0, i)
+        // blend toward the lens's signature colour so presets keep identity
+        const sig = hexToRgb(lens.coatingColor)
+        const m = Math.max(t[0], t[1], t[2], 1e-9)
+        const lum = (t[0] + t[1] + t[2]) / 3
+        g.ghostTints[i].set(
+          lum * (0.6 * t[0] / m + 0.4 * sig[0]),
+          lum * (0.6 * t[1] / m + 0.4 * sig[1]),
+          lum * (0.6 * t[2] / m + 0.4 * sig[2]),
+        )
+      }
+    }
+    g.exposure = (ex?.scale ?? 10) / runtime.preExposure
+    const fl = lens.flareIntensity
+    g.glare = 0.005 * (0.4 + lens.starburst * 1.2 + lens.veilingGlare) * project.glare
+    g.spriteFull = 0.5 + lens.starburst * 0.6
+    g.squeeze = lens.squeeze
+    g.ghostCount = Math.round(lens.ghostCount)
+    g.ghostGain = 44 * lens.ghostIntensity * fl
+    g.blades = lens.irisBlades
+    g.bladeCurve = lens.bladeCurvature
+    g.streak = lens.streakIntensity * fl * 0.004
+    g.streakLength = Math.min(2, lens.streakLength * 2.2)
+    g.streakColor.fromArray(hexToRgb(lens.streakColor))
+    // near-field scatter: a few % of the energy for a good modern lens (more
+    // for vintage, low-contrast glass). Thousands of clipped headlights made
+    // the old 7% read as fog around every road.
+    g.halo = 0.01 + project.bloom * 0.045 + lens.veilingGlare * 0.05 + Math.max(0, -lens.contrast) * 0.05
+    g.dirt = project.dirt === 'clean' ? null : dirtTexture(project.dirt)
+    g.dirtAmount = project.dirtAmount * 0.72
+    {
+      // Defocus of dust on the front element. A speck x mm in front of the
+      // entrance pupil spreads over the pupil (f/N), seen against a frame
+      // that is x·H/f tall at that distance: radius ≈ f² / (2·N·x·H).
+      // So dust shows on wide lenses stopped down and vanishes on long lenses
+      // wide open. Focusing closer shrinks it a little (1 - x/s).
+      const f = runtime.focalEff
+      const x = 15 + 0.6 * f // mm, pupil sits deeper in longer lenses
+      const H = body.sensorHeight
+      const near = Math.max(0, 1 - (x / 1000) / Math.max(0.05, p.focusM))
+      g.dirtBlur = Math.min(0.16, Math.max(0.0015, (f * f) / (2 * Math.max(0.7, p.fNumber) * x * H) * near))
+    }
+    // sun position for the dirt (lights dust even from outside the frame)
+    {
+      const sd = sunDirection.current
+      g.sunAmt = 0
+      g.sunUv.set(0.5, 50) // far off-screen unless the sun is ahead
+      g.sunRadius = Math.tan(0.00465) / (2 * Math.tan(camera.fov * Math.PI / 360))
+      g.sunVeil = 0
+      g.sunGhost.set(0, 0, 0)
+      if (sd != null) {
+        _sunV.copy(sd).transformDirection(camera.matrixWorldInverse)
+        const up = enu(camera.position).up
+        const elev = sd.dot(up)
+        if (_sunV.z < -0.05 && elev > -0.02) {
+          _sunP.set(_sunV.x, _sunV.y, _sunV.z, 0).applyMatrix4(camera.projectionMatrix)
+          const w = Math.max(1e-4, _sunP.w)
+          g.sunUv.set(_sunP.x / w * 0.5 + 0.5, _sunP.y / w * 0.5 + 0.5)
+          // dimmer through clouds/haze and near the horizon
+          const cov = v.coverage ?? 0
+          g.sunAmt = 4 * Math.min(1, elev * 8 + 0.15) * (1 - 0.85 * cov * cov) * (1 - 0.6 * (v.haze ?? 0)) * (1 - 0.9 * (v.fog ?? 0))
+          g.sunTint.set(1, 0.92 + 0.08 * Math.min(1, elev * 4), 0.78 + 0.2 * Math.min(1, elev * 4))
+          // How far the sun sits outside the frame (deg). The front element still
+          // takes in light from beyond the field of view, cut off by the hood and
+          // barrel over several degrees, so a sun just out of shot still flares.
+          const hf = Math.max(runtime.fovH, 1e-3), vf = 2 * Math.atan(Math.tan(hf / 2) / camera.aspect)
+          const ax = Math.abs(Math.atan2(_sunV.x, -_sunV.z)) - hf / 2
+          const ay = Math.abs(Math.atan2(_sunV.y, -_sunV.z)) - vf / 2
+          const outDeg = Math.max(ax, ay) * 180 / Math.PI
+          const accept = outDeg <= 0 ? 1 : Math.exp(-outDeg / (4 + 6 * Math.min(1, hf / 1.4)))
+          g.sunVeil = lens.veilingGlare * fl * 0.12 * (g.sunAmt / 4) * accept
+          // Once the disc has left the frame, it stops lighting pyramid cells, so
+          // feed it to the ghosts directly. Energy matches an in-frame sun: a fully
+          // covered level-2 cell reads ~57k after HDR restore.
+          const leave = Math.min(1, Math.max(0, (outDeg + 0.27) / 0.54))
+          if (leave > 0) {
+            const l2w = Math.max(1, Math.round(glare.size[0] / 16)), l2h = Math.max(1, Math.round(glare.size[1] / 16))
+            const cellSr = (hf / l2w) * (vf / l2h)
+            const sunSr = Math.PI * (0.00465 ** 2)
+            const e = 57000 * (sunSr / cellSr) * (g.sunAmt / 4) * accept * leave
+            g.sunGhost.set(g.sunTint.x * e, g.sunTint.y * e, g.sunTint.z * e)
+          }
+        }
+      }
+    }
+    g.dispersion = 0.015 + lens.chromaticAberration * 0.05
+    g.cloudShadow = clouds?.atmosphereShadow ?? null
+    camera.getWorldPosition(g.cameraPos)
+    g.veil = lens.veilingGlare * 0.02 * fl
+    g.enabled = !debugView
+    glare.enabled = !debugView && !(runtime.exportMode && runtime.exportWarm)
+
+    c.rain = v.rain ?? 0
+    c.snow = v.snow ?? 0
+    c.wind = v.wind ?? 0
+    c.time = t
+    c.medium = body.medium ?? 0
+    // tape camcorders and ENG cameras are 60i: 480 visible lines in two fields
+    c.fieldLines = c.medium === 2 || c.medium === 3 ? 480 : 0
+    const iso = ex?.iso ?? 100
+    c.grain = project.grain * body.noise * Math.sqrt(iso / body.baseISO) * 0.6
+    c.sharpen = project.sharpen * (0.5 + lens.sharpness * 0.5)
+    c.dynamicRange = body.dynamicRange
+    c.transform = project.displayTransform === 'agx' ? 0 : project.displayTransform === 'aces' ? 1 : 2
+    const fmt = LOG_FORMATS.find(f => f.id === project.logFormat) ?? LOG_FORMATS[0]
+    c.curve = CURVE_INDEX[fmt.curve]
+    const m = rec709To(fmt.gamut)
+    gamut.set(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8])
+    c.gamut = gamut
+    if (!runtime.exportMode) c.mode = project.monitor === 'log' ? 1 : 0
+
+    // --- precipitation: 3D particles around the camera -----------------------------
+    {
+      const ps = precipState
+      const pp = precip.params
+      if (!ps.has || camera.position.distanceTo(ps.anchor) > 4000) {
+        ps.anchor.copy(camera.position)
+        const { east, north, up } = enu(ps.anchor)
+        ps.basis.set(east.x, north.x, up.x, east.y, north.y, up.y, east.z, north.z, up.z)
+        ps.inv.copy(ps.basis).transpose()
+        ps.has = false
+      }
+      ps.local.copy(camera.position).sub(ps.anchor).applyMatrix3(ps.inv)
+      // Camera velocity for streak length. In export, motion-blur sub-frames
+      // are shutter/N apart, so use the real shot-time difference (a fixed
+      // 1/fps step made the velocity, and so the streaks, wildly too long).
+      const stepDt = runtime.exportMode ? t - ps.prevT : Math.min(Math.max(delta, 1e-4), 0.1)
+      if (ps.has && stepDt > 1e-5) {
+        const inst = ps.local.clone().sub(ps.prev).divideScalar(stepDt)
+        if (inst.length() < 200) ps.vel.lerp(inst, runtime.exportMode ? 1 : 0.25)
+      } else if (!ps.has) ps.vel.set(0, 0, 0)
+      if (!runtime.exportMode || stepDt > 1e-5 || !ps.has) ps.prev.copy(ps.local)
+      ps.prevT = t
+      ps.has = true
+      if (!runtime.exportMode) ps.clock += stepDt
+      pp.rain = debugView ? 0 : v.rain ?? 0
+      pp.snow = debugView ? 0 : v.snow ?? 0
+      const windMs = (1.5 + (v.wind ?? 0.3) * 12.5) * (pp.snow > pp.rain ? 1 : 0.7)
+      pp.wind.set(windMs, windMs * 0.25, 0)
+      pp.camVel.copy(ps.vel)
+      pp.camLocal.copy(ps.local)
+      pp.enuBasis.copy(ps.basis)
+      // in export each motion-blur sub-frame covers its own slice of the shutter
+      // (sub-frames are spread over the shutter at spacing t/(n-1); segments
+      // slightly overlap so the summed streak is continuous, not beaded)
+      const nSub = runtime.exportMode ? Math.max(1, runtime.exportSubframes) : 1
+      pp.shutter = (ex?.t ?? 1 / 48) * (nSub > 1 ? 1.2 / (nSub - 1) : 1)
+      pp.time = runtime.exportMode ? t : ps.clock
+      pp.focusDist = runtime.autoFocus
+      const fM = runtime.focalEff / 1000
+      pp.cocK = (fM * fM / Math.max(p.fNumber, 0.5)) / (p.sensorWmm / 1000) * (composer?.inputBuffer?.width ?? 1920)
+      precip.enabled = pp.rain > 0.001 || pp.snow > 0.001
+    }
+    c.raw = debugView
+    const cd = body.codec
+    c.codec.on = project.codecSim && cd != null && !debugView
+    if (cd != null) {
+      c.codec.comp = cd.compression
+      c.codec.nr = cd.nr
+      c.codec.sharp = cd.oversharpen
+      c.codec.c420 = cd.chroma420
+      c.codec.punch = cd.punch
+      // macroblocks are 8 px at the camera's native resolution (toy cams ~720p)
+      const outW2 = composer?.inputBuffer?.width ?? 1920
+      const native = cd.compression > 0.7 ? 1280 : cd.compression > 0.4 ? 1920 : 3840
+      c.codec.block = Math.max(4, Math.round(8 * outW2 / native))
+    }
+    const overlay = getState().ui.overlay
+    camPass.materialB.uniforms.focusBuffer.value = dof.focusBuffer
+    camPass.peakOutputWidth = (RESOLUTIONS.find(r => r.id === project.resolutionId) ?? RESOLUTIONS[0]).w
+    c.overlay = runtime.exportMode || debugView ? 0 : overlay === 'falsecolor' ? 1 : overlay === 'zebra' ? 2 : overlay === 'peaking' && dof.enabled ? 3 : 0
+
+    const sd = sunDirection.current
+    meter.interval = runtime.exportMode ? 1 : 4
+    meter.sync = runtime.exportMode
+    if (sd != null) skyTraffic.sunView.copy(sd).transformDirection(camera.matrixWorldInverse)
+    skyPass.enabled = !debugView && (skyTraffic.nLights > 0 || skyTraffic.nTrail > 0)
+    if (sd != null) {
+      const { up } = enu(camera.position)
+      runtime.sunElevation = Math.asin(Math.max(-1, Math.min(1, sd.dot(up)))) * 180 / Math.PI
+      // Below the camera's true horizon the Earth hides the sun, but the sky
+      // shader still draws its disc wherever no tile covers a below-horizon
+      // pixel (gaps between buildings, unloaded tiles, the tileset's edge). At
+      // full solar radiance, times the night pre-exposure, that flooded the
+      // glare, the halo and the meter at dusk. Hide it once it has set.
+      const ae = composerRef.current?.passes.flatMap(ps => (ps as unknown as { effects?: { name: string }[] }).effects ?? []).find(e => e.name === 'AerialPerspectiveEffect') as { sun: boolean; sunAngularRadius: number; uniforms: Map<string, { value: number }> } | undefined
+      if (ae != null) {
+        // takram bug: the effect's constructor fills cosSunAngularRadius with
+        // the radius itself (0.0047) instead of its cosine (0.99999), so every
+        // sky pixel within ~90° of the sun runs the sun-disc branch. Its
+        // antialiasing uses screen derivatives, which break beside pixels that
+        // returned early (cloud cores, geometry), so cloud edges and the
+        // horizon got speckled with the full solar radiance. The setter
+        // computes the cosine.
+        const cosU = ae.uniforms.get('cosSunAngularRadius')
+        if (cosU != null && cosU.value < 0.99) ae.sunAngularRadius = ae.sunAngularRadius
+        const h = Math.max(0, runtime.values.alt ?? runtime.agl)
+        const dipDeg = Math.acos(6371000 / (6371000 + h)) * 180 / Math.PI
+        const show = runtime.sunElevation > -(dipDeg + 0.5)
+        if (ae.sun !== show) ae.sun = show
+      }
+    }
+  })
+
+  return (
+    <EffectComposer ref={composerRef} multisampling={0} enableNormalPass frameBufferType={HalfFloatType}>
+      <>
+        <LightingMask selectionLayer={LIGHTING_MASK_LAYER} />
+        {showClouds && <Clouds
+          ref={setClouds}
+          qualityPreset={cloudsQuality}
+          localWeatherTexture="/assets/clouds/local_weather.png"
+          shapeTexture="/assets/clouds/shape.bin"
+          shapeDetailTexture="/assets/clouds/shape_detail.bin"
+          turbulenceTexture="/assets/clouds/turbulence.png"
+          stbnTexture="/assets/core/stbn.bin"
+          shadow-farScale={0.25}
+          haze
+        />}
+        {!debugView && <AerialPerspective sky sunLight skyLight correctGeometricError albedoScale={2 / Math.PI} stbnTexture="/assets/core/stbn.bin" />}
+        {!debugView && <primitive object={cityLights} />}
+        <primitive object={preExpose} />
+        <primitive object={skyPass} />
+        {/* meter the scene itself, before rain, lens blur and glare */}
+        <primitive object={meter} />
+        <primitive object={precip} />
+        <primitive object={dof} />
+        <primitive object={glare} />
+        <primitive object={camPass} />
+      </>
+    </EffectComposer>
+  )
+}
+
+// Grey-world auto white balance from the meter's colour average.
+const awb = new Vector3(1, 1, 1)
+function autoWB(): [number, number, number] {
+  return [awb.x, awb.y, awb.z]
+}
+export function updateAutoWB(rgb: [number, number, number]): void {
+  const l = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+  if (l <= 0) return
+  // only partially neutralise: real AWB keeps some warmth/coolness
+  const target = new Vector3(l / Math.max(rgb[0], 1e-6), l / Math.max(rgb[1], 1e-6), l / Math.max(rgb[2], 1e-6))
+  target.lerp(new Vector3(1, 1, 1), 0.4)
+  awb.lerp(target, 0.1)
+}

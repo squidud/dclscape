@@ -1,0 +1,149 @@
+use std::path::PathBuf;
+use tauri::Manager;
+mod capture;
+
+/// The webview's localStorage is not a reliable place for app state: WebView2
+/// batches and rate-limits its writes, so state written shortly before the app
+/// closes (or an installer replaces it) can be lost. The frontend mirrors its
+/// localStorage into this file and restores it on startup.
+fn state_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+  Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("state.json"))
+}
+
+#[tauri::command]
+fn load_state(app: tauri::AppHandle) -> Result<Option<String>, String> {
+  match std::fs::read_to_string(state_path(&app)?) {
+    Ok(text) => Ok(Some(text)),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(e) => Err(e.to_string()),
+  }
+}
+
+#[tauri::command]
+fn save_state(app: tauri::AppHandle, text: String) -> Result<(), String> {
+  let path = state_path(&app)?;
+  if let Some(dir) = path.parent() {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+  }
+  // write then rename, so a crash mid-write never leaves a torn file
+  let tmp = path.with_extension("json.tmp");
+  std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+  std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+/// Write raw bytes to an absolute path chosen by the user in a native dialog.
+/// The body is sent as raw bytes (no JSON) so 4K frames stay fast; the path
+/// travels in a header.
+#[tauri::command]
+fn write_file(request: tauri::ipc::Request) -> Result<(), String> {
+  let path = request
+    .headers()
+    .get("x-path")
+    .and_then(|v| v.to_str().ok())
+    .map(|s| percent_decode(s))
+    .ok_or("missing x-path header")?;
+  let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+    return Err("expected raw body".into());
+  };
+  let p = PathBuf::from(path);
+  if let Some(parent) = p.parent() {
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+  }
+  // write then rename, so a crash or full disk mid-write never leaves a torn
+  // file in place of the user's existing one (Save overwrites project files)
+  let mut tmp = p.clone().into_os_string();
+  tmp.push(".part");
+  let tmp = PathBuf::from(tmp);
+  std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+  std::fs::rename(&tmp, &p).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })
+}
+
+/// Read a file the user picked in a native Open dialog (project files), as raw bytes.
+#[tauri::command]
+fn read_file(path: String) -> Result<tauri::ipc::Response, String> {
+  std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+}
+
+fn percent_decode(s: &str) -> String {
+  let bytes = s.as_bytes();
+  let mut out = Vec::with_capacity(bytes.len());
+  let mut i = 0;
+  while i < bytes.len() {
+    if bytes[i] == b'%' && i + 2 < bytes.len() {
+      if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+        out.push(v);
+        i += 3;
+        continue;
+      }
+    }
+    out.push(bytes[i]);
+    i += 1;
+  }
+  String::from_utf8_lossy(&out).into_owned()
+}
+
+/// WebView2's page (renderer) process can die on its own, e.g. the 2026-12-07
+/// STATUS_ACCESS_VIOLATION inside msedge.dll. The window then stays open but
+/// blank, with nothing to bring it back. Reload the page when that happens; the
+/// app restores its state from state.json on load. At most 3 reloads a minute,
+/// so a page that crashes straight away can't loop forever.
+#[cfg(windows)]
+fn reload_on_renderer_crash(window: &tauri::WebviewWindow) {
+  use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+  };
+  use webview2_com::ProcessFailedEventHandler;
+  let result = window.with_webview(|wv| unsafe {
+    let Ok(core) = wv.controller().CoreWebView2() else { return };
+    let mut recent: Vec<std::time::Instant> = Vec::new();
+    let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
+      let (Some(sender), Some(args)) = (sender, args) else { return Ok(()) };
+      let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+      args.ProcessFailedKind(&mut kind)?;
+      if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+        return Ok(());
+      }
+      let now = std::time::Instant::now();
+      recent.retain(|t| now.duration_since(*t).as_secs() < 60);
+      if recent.len() >= 3 {
+        log::error!("webview page crashed again; not reloading (3 reloads in the last minute)");
+        return Ok(());
+      }
+      recent.push(now);
+      log::error!("webview page process exited (kind {}); reloading", kind.0);
+      sender.Reload()
+    }));
+    let mut token = 0i64;
+    if let Err(e) = core.add_ProcessFailed(&handler, &mut token) {
+      log::error!("could not watch for webview crashes: {e}");
+    }
+  });
+  if let Err(e) = result {
+    log::error!("could not reach the webview: {e}");
+  }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+  tauri::Builder::default()
+    .plugin(tauri_plugin_dialog::init())
+    .manage(capture::CaptureJobs::default())
+    .invoke_handler(tauri::generate_handler![write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder])
+    .setup(|app| {
+      capture::init_tools_dir(app.handle());
+      #[cfg(windows)]
+      for w in app.webview_windows().values() {
+        reload_on_renderer_crash(w);
+      }
+      if cfg!(debug_assertions) {
+        app.handle().plugin(
+          tauri_plugin_log::Builder::default()
+            .level(log::LevelFilter::Info)
+            .build(),
+        )?;
+      }
+      Ok(())
+    })
+    .run(tauri::generate_context!())
+    .expect("error while building tauri application");
+}

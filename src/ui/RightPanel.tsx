@@ -1,0 +1,496 @@
+import { useEffect, useState, type FC } from 'react'
+
+import { getState, useStore, type ExposureMode, type FocusMode } from '../state/store'
+import { runtime } from '../state/runtime'
+import { BODIES, FRAME_RATES, RESOLUTIONS, SHUTTER_ANGLES, getBody } from '../lib/bodies'
+import { getLens } from '../lib/lenses'
+import { RIGS, getRig } from '../sim/rigs'
+import { LOG_FORMATS } from '../lib/color'
+import { formatShutter } from '../lib/exposure'
+import { geoToECEF, readPose } from '../lib/geo'
+import { dofLimits, fmtDist } from '../lib/optics'
+import { Vector3 } from 'three'
+import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
+import { LensThumb } from './LensModel'
+import { SPECIES } from '../sim/traffic'
+import { groundStatus } from '../render/GroundTraffic'
+
+export function useRuntime(): typeof runtime {
+  const [, force] = useState(0)
+  useEffect(() => {
+    const l = (): void => force(x => x + 1)
+    runtime.listeners.add(l)
+    return () => { runtime.listeners.delete(l) }
+  }, [])
+  return runtime
+}
+
+const POSE_IDS = ['lon', 'lat', 'alt', 'heading', 'pitch', 'roll'] as const
+
+/** Times of camera-pose keys, sorted and de-duplicated. */
+export function cameraKeyTimes(): number[] {
+  const { project } = getState()
+  const eps = 0.5 / project.fps
+  const ts = [...POSE_IDS, 'tLon', 'tLat', 'tAlt'].flatMap(id => (project.tracks[id] ?? []).map(k => k.t)).sort((a, b) => a - b)
+  return ts.filter((t, i) => i === 0 || t - ts[i - 1] > eps)
+}
+
+/** Move the playhead to the previous/next camera key. */
+export function jumpToKey(dir: -1 | 1): void {
+  const st = getState()
+  const eps = 0.5 / st.project.fps
+  const ts = cameraKeyTimes()
+  const t = dir > 0 ? ts.find(k => k > st.ui.time + eps) : [...ts].reverse().find(k => k < st.ui.time - eps)
+  if (t != null) st.setUI({ time: t, playing: false })
+}
+
+/**
+ * Key the camera pose at the playhead. If the playhead sits on an existing
+ * camera key (within a frame) that key is updated in place — keeping its time
+ * and easing — so "move the camera, press K" edits a key. One undo step.
+ */
+export function keyCameraPose(): void {
+  const st = getState()
+  const rig = runtime.rig
+  if (rig == null) return
+  const pose = readPose(rig)
+  const eps = 0.55 / st.project.fps
+  const onKey = cameraKeyTimes().find(k => Math.abs(k - st.ui.time) < eps)
+  const t = onKey ?? st.ui.time
+  const entries: { param: string; v: number }[] = POSE_IDS.map(id => ({ param: id, v: pose[id] }))
+  if (st.project.aimMode === 'target') (['tLon', 'tLat', 'tAlt'] as const).forEach(id => entries.push({ param: id, v: runtime.values[id] }))
+  st.addKeys(entries, t, eps)
+  if (onKey != null && onKey !== st.ui.time) st.setUI({ time: onKey })
+  runtime.poseOffKey = false
+  st.setUI({ status: onKey != null ? `Key updated @ ${t.toFixed(2)}s` : `Camera keyed @ ${t.toFixed(2)}s` })
+}
+
+const ExposureReadout: FC = () => {
+  const rt = useRuntime()
+  const ex = rt.exposure
+  if (ex == null) return null
+  const meter = Math.max(-3, Math.min(3, ex.meter))
+  return (
+    <div className="readout">
+      <div className="readout-row">
+        <span><small>T</small>{ex.N.toFixed(1)}</span>
+        <span><small>SHUTTER</small>{formatShutter(ex.t)} <em>({ex.shutterAngle.toFixed(0)}°)</em></span>
+        <span><small>ISO</small>{Math.round(ex.iso)}</span>
+        <span><small>ND</small>{ex.nd.toFixed(1)}</span>
+      </div>
+      <div className="meter">
+        {[-3, -2, -1, 0, 1, 2, 3].map(i => <i key={i} style={{ left: `${((i + 3) / 6) * 100}%` }}>{i === 0 ? '0' : i > 0 ? `+${i}` : i}</i>)}
+        <b style={{ left: `${((meter + 3) / 6) * 100}%` }} />
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Turning the aperture ring takes control of the aperture: Auto → Av,
+ * Tv → M (keeping the shutter), so the program never overrides it.
+ */
+function takeAperture(): void {
+  const st = getState()
+  if (st.ui.playing && (st.ui.autoKey || st.project.tracks.tstop?.length)) st.setUI({ playing: false })
+  const m = st.project.exposureMode
+  if (m === 'auto') { st.set(() => ({ exposureMode: 'aperture' }), false); st.setUI({ status: 'Aperture priority — you set the T-stop, the camera sets the shutter' }) }
+  else if (m === 'shutter') { st.set(() => ({ exposureMode: 'manual' }), false); st.setUI({ status: 'Manual exposure — T-stop and shutter are yours' }) }
+}
+
+/** Pull focus (MF) to the target subject's current distance. */
+function focusOnSubject(): void {
+  const st = getState()
+  const cam = runtime.camera ?? runtime.rig
+  if (cam == null) return
+  const v = runtime.values
+  const d = cam.position.distanceTo(geoToECEF(v.tLon ?? st.project.subject.lon, v.tLat ?? st.project.subject.lat, v.tAlt ?? st.project.subject.alt, new Vector3()))
+  if (st.project.focusMode !== 'manual') st.set(() => ({ focusMode: 'manual' }), false)
+  st.setValue('focus', d)
+  st.setUI({ status: `Focused on subject · ${fmtDist(d)}` })
+}
+
+/** Where the sharp zone sits, on a log distance scale (0.3 m … 10 km). */
+const DofBar: FC = () => {
+  const p = useStore(s => s.project)
+  const rt = useRuntime()
+  const body = getBody(p.bodyId)
+  const d = dofLimits(rt.focalEff, rt.exposure?.N ?? p.values.tstop, rt.autoFocus, body.sensorWidth, body.sensorHeight)
+  const lo = Math.log(0.3), hi = Math.log(10000)
+  const x = (m: number): number => Math.max(0, Math.min(1, (Math.log(Math.max(m, 0.3)) - lo) / (hi - lo))) * 100
+  const far = isFinite(d.far) ? d.far : 1e9
+  return (
+    <div className="dof-bar" title={`Hyperfocal ${fmtDist(d.hyper)} — focus there and everything from ${fmtDist(d.hyper / 2)} to ∞ is sharp`}>
+      <div className="dof-track">
+        <div className="dof-zone" style={{ left: `${x(d.near)}%`, width: `${x(far) - x(d.near)}%` }} />
+        <div className="dof-focus" style={{ left: `${x(rt.autoFocus)}%` }} />
+        <div className="dof-hyper" style={{ left: `${x(d.hyper)}%` }} />
+      </div>
+      <div className="dof-scale"><span>0.3 m</span><span>3 m</span><span>30 m</span><span>300 m</span><span>∞</span></div>
+      <p className="hint">Sharp from <b>{fmtDist(d.near)}</b> to <b>{fmtDist(d.far)}</b> · hyperfocal {fmtDist(d.hyper)}{d.hyper < 30 ? ' — small sensor: almost everything is sharp, so focus pulls barely show. Use a longer lens, a bigger sensor or a wider aperture for visible depth of field.' : ''}</p>
+    </div>
+  )
+}
+
+const CameraTab: FC = () => {
+  const ui = useStore(s => s.ui)
+  const p = useStore(s => s.project)
+  const set = useStore(s => s.set)
+  const body = getBody(p.bodyId)
+  const lens = getLens(p.lensId, p.customLenses)
+  const rt = useRuntime()
+  const zoom = lens.focalMax > lens.focalMin
+  return (
+    <>
+      <Section title="Body">
+        <Row label="Camera">
+          <Select value={p.bodyId} onChange={id => {
+            const b = getBody(id)
+            set(pr => ({ bodyId: id, lensId: b.defaultLens, rigId: b.defaultRig ?? pr.rigId, values: { ...pr.values, focal: getLens(b.defaultLens, pr.customLenses).focalMin, iso: b.baseISO } }))
+          }} options={BODIES.map(b => ({ value: b.id, label: b.name }))} />
+        </Row>
+        <p className="hint">{body.sensorWidth}×{body.sensorHeight} mm · {body.dynamicRange} stops · base ISO {body.baseISO}</p>
+      </Section>
+      <Section title="Exposure">
+        <Segmented value={p.exposureMode} onChange={m => set(() => ({ exposureMode: m as ExposureMode }))} options={[
+          { value: 'auto', label: 'Auto', title: 'Program auto: aperture, ISO and shutter chosen for you' },
+          { value: 'aperture', label: 'Av', title: 'Aperture priority' },
+          { value: 'shutter', label: 'Tv', title: 'Shutter priority' },
+          { value: 'manual', label: 'M', title: 'Full manual' },
+        ]} />
+        <ExposureReadout />
+        <ParamRow id="tstop" min={lens.tStopMin} max={Math.max(lens.tStopMax, lens.tStopMin + 0.01)} log step={0.1} format={v => `T${v.toFixed(1)}`} disabled={lens.tStopMax <= lens.tStopMin} hint={lens.tStopMax <= lens.tStopMin ? `Fixed-aperture lens (T${lens.tStopMin})` : undefined} onEdit={takeAperture} />
+        <Row label="Shutter angle">
+          <Select value={String(p.shutterAngle)} onChange={a => set(() => ({ shutterAngle: parseFloat(a) }))} options={SHUTTER_ANGLES.map(a => ({ value: String(a), label: `${a}° (${formatShutter(a / 360 / p.fps)})` }))} />
+        </Row>
+        <ParamRow id="iso" min={body.baseISO / 2} max={body.maxISO} log step={1} format={v => `${Math.round(v)}`} disabled={p.exposureMode === 'auto'} />
+        <ParamRow id="nd" step={0.1} />
+        <ParamRow id="evComp" step={0.1} disabled={p.exposureMode === 'manual'} />
+      </Section>
+      <Section title="White Balance">
+        <Row label="Auto WB"><Toggle value={p.wbAuto} onChange={b => set(() => ({ wbAuto: b }))} /></Row>
+        <ParamRow id="kelvin" step={50} format={v => `${Math.round(v)}K`} disabled={p.wbAuto} />
+        <Row label="Tint"><Slider value={p.tint} min={-1} max={1} step={0.01} onChange={t => set(() => ({ tint: t }), false)} /></Row>
+      </Section>
+      <Section title="Lens & Focus">
+        <ParamRow id="focal" label={zoom ? 'Zoom' : 'Focal (prime)'} min={lens.focalMin} max={Math.max(lens.focalMax, lens.focalMin + 0.1)} step={0.1} log format={v => `${v.toFixed(1)}mm`} disabled={!zoom} />
+        <Segmented value={p.focusMode} onChange={m => set(() => ({ focusMode: m as FocusMode }))} options={[
+          { value: 'auto', label: 'AF', title: 'Continuous autofocus on the AF point (centre, or wherever you click with the Focus tool)' },
+          { value: 'target', label: 'Track', title: 'Focus follows the target subject (or whatever is in front of it)' },
+          { value: 'manual', label: 'MF', title: 'Manual focus distance (keyframeable pulls)' },
+          { value: 'infinity', label: '∞' },
+        ]} />
+        <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => (v >= 1000 ? `${(v / 1000).toFixed(2)}km` : `${v.toFixed(1)}m`)} hint="Turning the focus ring switches to manual focus. Press F (or the Focus tool) and click the view to focus on a point; Ctrl+click works any time." onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
+        <div className="btn-row">
+          <button className={ui.focusPick ? 'on' : ''} onClick={() => getState().setUI({ focusPick: !ui.focusPick })}>{ui.focusPick ? 'Click the view…' : 'Pick focus (F)'}</button>
+          <button onClick={() => focusOnSubject()} title="Pull focus to the target subject">Focus on subject</button>
+          {p.focusMode === 'auto' && (p.afPoint[0] !== 0 || p.afPoint[1] !== 0) && <button onClick={() => set(() => ({ afPoint: [0, 0] }), false)}>Centre AF</button>}
+        </div>
+        <DofBar />
+        <p className="hint">Focused at {rt.autoFocus >= 1000 ? `${(rt.autoFocus / 1000).toFixed(2)} km` : `${rt.autoFocus.toFixed(1)} m`} · HFOV {(rt.fovH * 180 / Math.PI).toFixed(1)}°{rt.sensorCrop ? ' · lens image circle smaller than sensor: cropping' : ''}</p>
+      </Section>
+      <Section title="Camera Position">
+        <Segmented value={p.aimMode} onChange={m => {
+          // switching aim mode keeps the current view
+          if (m === 'free' && runtime.rig != null) {
+            const pose = readPose(runtime.rig)
+            set(pr => ({ aimMode: 'free', values: { ...pr.values, heading: pose.heading, pitch: pose.pitch } }))
+          } else set(() => ({ aimMode: m as 'free' | 'target' }))
+        }} options={[{ value: 'free', label: 'Free Look' }, { value: 'target', label: 'Look at Target' }]} />
+        <ParamRow id="lon" step={0.000001} format={v => v.toFixed(5) + '°'} />
+        <ParamRow id="lat" step={0.000001} format={v => v.toFixed(5) + '°'} />
+        <ParamRow id="alt" min={-100} max={9000} step={0.5} format={v => `${v.toFixed(0)} m`} />
+        {p.aimMode === 'free' ? (
+          <>
+            <ParamRow id="heading" min={-180} max={180} step={0.1} />
+            <ParamRow id="pitch" step={0.1} fine={0.12} hint="Drag to trim, hold Shift for smaller steps, or type an exact angle." />
+          </>
+        ) : (
+          <>
+            <ParamRow id="tLon" step={0.000001} format={v => v.toFixed(5) + '°'} />
+            <ParamRow id="tLat" step={0.000001} format={v => v.toFixed(5) + '°'} />
+            <ParamRow id="tAlt" min={-100} max={9000} step={0.5} format={v => `${v.toFixed(0)} m`} />
+          </>
+        )}
+        <ParamRow id="roll" step={0.1} fine={0.08} hint="Drag to trim, hold Shift for smaller steps, or type an exact angle." />
+        <div className="btnrow">
+          <button className="primary" onClick={keyCameraPose}>◆ Key Camera</button>
+        </div>
+        <p className="hint">AGL {rt.agl.toFixed(0)} m · Drag to orbit/pan, scroll to zoom, Alt+click to set the subject.</p>
+      </Section>
+    </>
+  )
+}
+
+const LensTab: FC = () => {
+  const p = useStore(s => s.project)
+  const set = useStore(s => s.set)
+  const setUI = useStore(s => s.setUI)
+  const lens = getLens(p.lensId, p.customLenses)
+  return (
+    <>
+      <div className="lens-hero" onClick={() => setUI({ lensEditor: true })}>
+        <LensThumb spec={lens} size={300} />
+        <div className="lens-hero-text">
+          <b>{lens.name}</b>
+          <span>{lens.maker} · {lens.kind === 'anamorphic' ? `${lens.squeeze}x anamorphic` : lens.kind} · T{lens.tStopMin}</span>
+        </div>
+      </div>
+      <div className="btnrow">
+        <button className="primary" onClick={() => setUI({ lensEditor: true })}>Lens Library & Editor</button>
+      </div>
+      <Section title="Quick Adjust">
+        <ParamRow id="focal" min={lens.focalMin} max={Math.max(lens.focalMax, lens.focalMin + 0.1)} step={0.1} log format={v => `${v.toFixed(1)}mm`} disabled={lens.focalMax <= lens.focalMin} />
+        <ParamRow id="tstop" min={lens.tStopMin} max={Math.max(lens.tStopMax, lens.tStopMin + 0.01)} log step={0.1} format={v => `T${v.toFixed(1)}`} disabled={lens.tStopMax <= lens.tStopMin} hint={lens.tStopMax <= lens.tStopMin ? `Fixed-aperture lens (T${lens.tStopMin})` : undefined} onEdit={takeAperture} />
+        <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => (v >= 1000 ? `${(v / 1000).toFixed(2)}km` : `${v.toFixed(1)}m`)} hint="Turning the focus ring switches to manual focus. Ctrl+click the view to focus on a point." onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
+      </Section>
+      {(lens.tiltMax != null || lens.shiftMax != null) && (
+        <Section title="Tilt & Shift">
+          {lens.tiltMax != null && <ParamRow id="lensTilt" min={-lens.tiltMax} max={lens.tiltMax} step={0.05} format={v => `${v >= 0 ? '+' : ''}${v.toFixed(2)}°`} hint="Tilts the plane of focus (Scheimpflug). Forward tilt lays it along the ground; reverse tilt on an aerial gives the miniature look. Focus distance sets where it crosses the centre of frame." />}
+          {lens.shiftMax != null && <ParamRow id="lensShift" min={-lens.shiftMax} max={lens.shiftMax} step={0.1} format={v => `${v >= 0 ? '+' : ''}${v.toFixed(1)}mm`} hint="Rise (+) or fall (−) moves the frame without tilting the camera, so verticals stay straight." />}
+          <ParamRow id="tsRotate" min={-180} max={180} step={1} format={v => `${Math.round(v)}°`} hint="Rotates the tilt and shift axes: 0° tilts and shifts vertically, 90° sideways." />
+        </Section>
+      )}
+      <Section title="Glare & Front Element">
+        <Row label="Diffraction glare" hint="Starburst and halo computed from the FFT of this lens's iris at the current stop"><Slider value={p.glare} min={0} max={3} onChange={v => set(() => ({ glare: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
+        <Row label="Scatter halo" hint="Wide veiling glow from internal scattering"><Slider value={p.bloom} min={0} max={2} onChange={v => set(() => ({ bloom: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
+        <Row label="Lens dirt">
+          <Select value={p.dirt} onChange={d => set(() => ({ dirt: d as typeof p.dirt }))} options={[
+            { value: 'clean', label: 'Clean' }, { value: 'light', label: 'Light dust' }, { value: 'dusty', label: 'Dusty' },
+            { value: 'smudged', label: 'Smudged' }, { value: 'fingerprint', label: 'Fingerprint' }, { value: 'droplets', label: 'Water droplets' },
+          ]} />
+        </Row>
+        <Row label="Dirt strength"><Slider value={p.dirtAmount} min={0} max={2} onChange={v => set(() => ({ dirtAmount: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
+        <p className="hint">Bright light reveals front-element scatter. Focus and aperture change how softly the marks appear.</p>
+      </Section>
+    </>
+  )
+}
+
+const PlatformControls: FC = () => {
+  const p = useStore(s => s.project)
+  const set = useStore(s => s.set)
+  const rig = getRig(p.rigId)
+  return (
+      <Section title="Platform & Motion">
+        <Row label="Platform" hint="What carries the camera. Sets top speeds, how stable the gimbal is and the character of the shake."><Select value={p.rigId} onChange={rigId => set(() => ({ rigId }))} options={RIGS.map(r => ({ value: r.id, label: r.name }))} /></Row>
+        <p className="hint mono">
+          {rig.speeds[1]} m/s normal · {rig.speeds[2]} m/s sport · {rig.stabilisation >= 0.9 ? '3-axis gimbal' : rig.stabilisation > 0.3 ? 'partial stabilisation' : 'hard-mounted camera'}{rig.uptilt > 0 ? ` · ${rig.uptilt}° uptilt` : ''}
+        </p>
+        <ParamRow id="shake" label="Mount motion" step={0.01} format={v => `${Math.round(v * 100)}%`} />
+        <details className="advanced-motion"><summary>Fine-tune the shake</summary>
+        <Row label="Drift" hint="Slow float: position-hold wander, wind sway, breathing (scales with Wind)"><Slider value={p.shakeMix.drift} min={0} max={2} onChange={v => set(pr => ({ shakeMix: { ...pr.shakeMix, drift: v } }), false)} /></Row>
+        <Row label="Wobble" hint="Mid-frequency corrections: gimbal settling, prop wash, operator hands"><Slider value={p.shakeMix.sway} min={0} max={2} onChange={v => set(pr => ({ shakeMix: { ...pr.shakeMix, sway: v } }), false)} /></Row>
+        <Row label="Vibration" hint="Prop buzz, or the rotor's 2-per-rev shudder on helicopters"><Slider value={p.shakeMix.buzz} min={0} max={3} onChange={v => set(pr => ({ shakeMix: { ...pr.shakeMix, buzz: v } }), false)} /></Row>
+        <Row label="Variation"><div className="btnrow tight"><span className="mono">{p.shakeSeed}</span><button onClick={() => set(pr => ({ shakeSeed: pr.shakeSeed + 1 }))}>Re-roll</button></div></Row>
+        </details>
+      </Section>
+  )
+}
+
+const MotionTab: FC = () => {
+  const p = useStore(s => s.project)
+  const set = useStore(s => s.set)
+  const ui = useStore(s => s.ui)
+  const setUI = useStore(s => s.setUI)
+  return (
+    <>
+      <Section title="Flying">
+        <div className="btnrow">
+          <button className={ui.viewMode === 'fpv' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'fpv' })}>First person</button>
+          <button className={ui.viewMode === 'chase' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'chase' })}>Chase</button>
+          <button className={ui.viewMode === 'orbit' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'orbit' })}>Orbit set-up</button>
+        </div>
+        <p className="hint">W/S forward and back · A/D strafe · Q/E descend and climb. Click the view to mouse-look. Hold Shift for 8× Sport speed. Use 1/2/3 for Cine, Normal, and Sport.</p>
+        <Row label="Fly speed" hint="Navigation multiplier on speed, climb and descent. Mouse wheel (Ctrl+wheel with a zoom lens, where the wheel zooms) or [ ] while flying.">
+          <Slider value={p.flySpeed ?? 1} min={0.1} max={20} log step={0.01} format={x => `×${x < 1 ? x.toFixed(2) : x.toFixed(1)}`} onChange={x => set(() => ({ flySpeed: x }), false)} />
+        </Row>
+        <Row label="Record flight" hint="Plays the timeline and records what you fly as keyframes (R)">
+          <button className={ui.recording ? 'danger' : ''} disabled={ui.viewMode === 'orbit'} onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }))}>{ui.recording ? '■ Stop' : '● Record'}</button>
+        </Row>
+        <Row label="Auto-key" hint="Record finished camera moves and slider changes as keyframes at the playhead"><Toggle value={ui.autoKey} onChange={b => setUI({ autoKey: b })} /></Row>
+      </Section>
+      <PlatformControls />
+    </>
+  )
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+function dayLabel(d: number, y: number): string {
+  const date = new Date(Date.UTC(y, 0, d))
+  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]}`
+}
+
+const EnvironmentTab: FC = () => {
+  const p = useStore(s => s.project)
+  const set = useStore(s => s.set)
+  const rt = useRuntime()
+  return (
+    <>
+      <Section title="Sun & Sky">
+        <ParamRow id="timeOfDay" label="Local solar time" step={0.01} fine={0.01} hint="Drag: 100 px = 1 hour, hold Shift for 5x finer, arrow keys nudge, or type a time." format={v => `${String(Math.floor(v)).padStart(2, '0')}:${String(Math.floor((v % 1) * 60)).padStart(2, '0')}`} />
+        <Row label="Date"><Slider value={p.dayOfYear} min={1} max={365} step={1} format={d => dayLabel(d, p.year)} onChange={d => set(() => ({ dayOfYear: d }), false)} /></Row>
+        <Row label="Year"><input type="number" value={p.year} onChange={e => set(() => ({ year: parseInt(e.target.value) || 2026 }))} /></Row>
+        <Row label="Stars & moon"><Toggle value={p.stars} onChange={b => set(() => ({ stars: b }))} /></Row>
+        <Row label="City lights" hint="Street lights from the real road network, lit windows and urban sky glow after dark. 100% is physically based; density follows how built-up the area is."><Slider value={p.cityLights ?? 1} min={0} max={2} onChange={x => set(() => ({ cityLights: x }), false)} format={x => `${Math.round(x * 100)}%`} /></Row>
+        <p className="hint">Sun elevation {rt.sunElevation.toFixed(1)}° — physically based sky (Bruneton precomputed scattering), sun & moon positions from real ephemeris.</p>
+      </Section>
+      <Section title="Clouds">
+        <Row label="Cloud type">
+          <Select value={p.cloudType} onChange={c => set(() => ({ cloudType: c as typeof p.cloudType }))} options={[
+            { value: 'cumulus', label: 'Fair-weather cumulus' },
+            { value: 'stratus', label: 'Stratus / overcast deck' },
+            { value: 'cumulonimbus', label: 'Towering storm cells' },
+            { value: 'cirrus', label: 'High cirrus only' },
+          ]} />
+        </Row>
+        <ParamRow id="coverage" step={0.01} format={v => `${Math.round(v * 100)}%`} />
+        <ParamRow id="cloudSpeed" label="Drift speed" min={0.1} max={120} log step={0.1} format={v => (v <= 1.01 && v >= 0.99 ? 'Real time' : `${v.toFixed(v < 10 ? 1 : 0)}× timelapse`)} hint="1× = clouds move at real wind speed. Raise it for timelapse skies." />
+        <p className="hint">Volumetric ray-marched clouds with shadows on the terrain and light shafts.</p>
+      </Section>
+      <SkyLifeSection />
+      <GroundTrafficSection />
+      <Section title="Atmosphere & Precipitation">
+        <ParamRow id="haze" step={0.01} format={v => `${Math.round(v * 100)}%`} />
+        <ParamRow id="fog" step={0.01} format={v => `${Math.round(v * 100)}%`} />
+        <ParamRow id="rain" step={0.01} format={v => `${Math.round(v * 100)}%`} />
+        <ParamRow id="snow" step={0.01} format={v => `${Math.round(v * 100)}%`} />
+        <ParamRow id="wind" step={0.01} format={v => `${Math.round(v * 100)}%`} />
+      </Section>
+    </>
+  )
+}
+
+const OutputTab: FC = () => {
+  const p = useStore(s => s.project)
+  const set = useStore(s => s.set)
+  const setUI = useStore(s => s.setUI)
+  const fmt = LOG_FORMATS.find(f => f.id === p.logFormat) ?? LOG_FORMATS[0]
+  return (
+    <>
+      <Section title="Format">
+        <Row label="Resolution"><Select value={p.resolutionId} onChange={r => set(() => ({ resolutionId: r }))} options={RESOLUTIONS.map(r => ({ value: r.id, label: r.name }))} /></Row>
+        <Row label="Frame rate"><Select value={String(p.fps)} onChange={f => set(() => ({ fps: parseFloat(f) }))} options={FRAME_RATES.map(f => ({ value: String(f), label: `${f} fps` }))} /></Row>
+        <Row label="Duration"><Slider value={p.duration} min={1} max={120} step={0.5} format={v => `${v.toFixed(1)} s`} onChange={d => set(() => ({ duration: d }), false)} /></Row>
+      </Section>
+      <Section title="Colour Pipeline">
+        <Row label="Monitor">
+          <Segmented value={p.monitor} onChange={m => set(() => ({ monitor: m as 'display' | 'log' }))} options={[{ value: 'display', label: 'Rec.709 View' }, { value: 'log', label: 'Log' }]} />
+        </Row>
+        <Row label="View transform">
+          <Select value={p.displayTransform} onChange={d => set(() => ({ displayTransform: d as typeof p.displayTransform }))} options={[
+            { value: 'agx', label: 'AgX (natural, filmic)' }, { value: 'aces', label: 'ACES Filmic (punchy)' }, { value: 'filmic-soft', label: 'Soft Filmic (low-con)' },
+          ]} />
+        </Row>
+        <Row label="Log format"><Select value={p.logFormat} onChange={f => set(() => ({ logFormat: f }))} options={LOG_FORMATS.map(f => ({ value: f.id, label: f.name }))} /></Row>
+        <p className="hint">{fmt.note}</p>
+      </Section>
+      <Section title="Image">
+        {getBody(p.bodyId).codec != null && (
+          <Row label="In-camera codec" hint={`Simulate this camera's processing and delivery codec (${getBody(p.bodyId).codec?.name}): noise reduction, 4:2:0 chroma, macroblocking, oversharpening, 8-bit banding, punchy auto tone`}>
+            <Toggle value={p.codecSim} onChange={b => set(() => ({ codecSim: b }))} label={getBody(p.bodyId).codec?.name} />
+          </Row>
+        )}
+        <Row label="Sensor grain"><Slider value={p.grain} min={0} max={2} onChange={v => set(() => ({ grain: v }), false)} /></Row>
+        <Row label="Sharpening"><Slider value={p.sharpen} min={0} max={1} onChange={v => set(() => ({ sharpen: v }), false)} /></Row>
+        <Row label="Frame guides"><Select value={p.showGuides} onChange={g => set(() => ({ showGuides: g as typeof p.showGuides }))} options={[{ value: 'none', label: 'None' }, { value: 'thirds', label: 'Rule of thirds' }, { value: 'center', label: 'Centre cross' }, { value: 'safe', label: 'Title/action safe' }]} /></Row>
+        <Row label="Burn map credit"><Toggle value={p.burnAttribution} onChange={b => set(() => ({ burnAttribution: b }))} /></Row>
+        {!p.burnAttribution && <CreditCopy />}
+      </Section>
+      <div className="btnrow"><button className="primary big" onClick={() => setUI({ exportOpen: true })}>Render & Export…</button></div>
+    </>
+  )
+}
+
+export const RightPanel: FC = () => {
+  const tab = useStore(s => s.ui.rightTab)
+  const setUI = useStore(s => s.setUI)
+  const tabs = [['camera', 'Camera'], ['lens', 'Lens'], ['motion', 'Flight'], ['environment', 'Simulation'], ['output', 'Output']] as const
+  return (
+    <aside className="panel right">
+      <nav className="tabs">
+        {tabs.map(([id, label]) => <button key={id} className={tab === id ? 'on' : ''} onClick={() => setUI({ rightTab: id })}>{label}</button>)}
+      </nav>
+      <div className="panel-scroll">
+        {tab === 'camera' && <CameraTab />}
+        {tab === 'lens' && <LensTab />}
+        {tab === 'motion' && <MotionTab />}
+        {tab === 'environment' && <EnvironmentTab />}
+        {tab === 'output' && <OutputTab />}
+      </div>
+    </aside>
+  )
+}
+
+const GroundTrafficSection: FC = () => {
+  const [, tick] = useState(0)
+  useEffect(() => { const id = setInterval(() => tick(x => x + 1), 1000); return () => clearInterval(id) }, [])
+  const pct = (v: number): string => (v < 0.01 ? 'None' : `${Math.round(v * 100)}%`)
+  const st = groundStatus
+  return (
+    <Section title="Road & Rail Traffic">
+      <ParamRow id="cars" label="Road traffic" format={pct} />
+      <ParamRow id="transit" label="Transit" format={pct} hint="Metro, light rail, trams and commuter trains, stopping at real stations" />
+      <ParamRow id="freight" label="Freight trains" format={pct} hint="Long-distance freight on main lines without passenger stops: how often one is passing" />
+      <ParamRow id="groundSpeed" label="Sim speed" min={0.1} max={120} log step={0.1} format={v => (v <= 1.01 && v >= 0.99 ? 'Real time' : `${v.toFixed(v < 10 ? 1 : 0)}×`)} hint="Speeds up cars, buses and trains for timelapses (keyframe it for speed ramps). Motion blur follows the sped-up motion." />
+      {st.state !== 'off' && (
+        <p className={`hint${st.state === 'error' ? ' warn' : ''}`}>
+          {st.message}
+          {st.state === 'ready' && ` · ${st.cars} vehicles, ${st.trains} trains in view range`}
+        </p>
+      )}
+      <p className="hint">Roads, lanes, speed limits, tracks and stations come from OpenStreetMap for about 3 km around the shot, and reload when you move to a new area. Densities are sliders, not timetables. Head-, tail- and brake lights and train headlights use real intensities, so they glow at dusk and night. Reshuffle above also reshuffles vehicles and trains.</p>
+    </Section>
+  )
+}
+
+const SkyLifeSection: FC = () => {
+  const species = useStore(s => s.project.birdSpecies)
+  const contrails = useStore(s => s.project.contrails)
+  const seed = useStore(s => s.project.trafficSeed)
+  const set = useStore(s => s.set)
+  return (
+    <Section title="Birds & Air Traffic">
+      <ParamRow id="birds" label="Birds" format={v => (v < 0.01 ? 'None' : `${Math.round(v * 100)}%`)} />
+      <Row label="Species">
+        <Select value={species} onChange={v => set(() => ({ birdSpecies: v }))} options={[{ value: 'auto', label: 'Mixed (by area)' }, ...SPECIES.map(s => ({ value: s.id, label: s.name }))]} />
+      </Row>
+      <ParamRow id="aircraft" label="Air traffic" format={v => (v < 0.01 ? 'None' : `${Math.round(v * 100)}%`)} />
+      <ParamRow id="airSpeed" label="Sim speed" min={0.1} max={120} log step={0.1} format={v => (v <= 1.01 && v >= 0.99 ? 'Real time' : `${v.toFixed(v < 10 ? 1 : 0)}×`)} hint="Speeds up birds and aircraft for timelapses (keyframe it for speed ramps)." />
+      <Row label="Contrails"><Toggle value={contrails} onChange={v => set(() => ({ contrails: v }))} /></Row>
+      <Row label="Variation">
+        <div className="btnrow tight"><span className="mono">#{seed}</span><button onClick={() => set(p => ({ trafficSeed: p.trafficSeed + 1 }))}>Reshuffle</button></div>
+      </Row>
+      <p className="hint">Flocks fly with each species' real wingspan, wingbeat and flight style. Airliners cruise at 9.5–12 km with spreading contrails; approach traffic, light aircraft and helicopters fly lower. Nav lights, strobes, beacons and landing lights use real candela values, so they bloom and starburst at dusk and night.</p>
+    </Section>
+  )
+}
+
+// Every map/data provider seen this session (tile attributions change as the
+// camera moves), so the credit covers the whole shot, not just this frame.
+const seenCredits = new Set<string>()
+function collectCredits(): string[] {
+  const parts = [runtime.attribution, runtime.osmCredit].join(';').split(/[;·]/).map(t => t.trim()).filter(t => t !== '')
+  for (const t of parts) seenCredits.add(t)
+  return [...seenCredits]
+}
+
+/** Copy-and-paste attribution for end credits, shown when the burned-in credit is off. */
+const CreditCopy: FC = () => {
+  const [list, setList] = useState<string[]>(() => collectCredits())
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    const id = window.setInterval(() => setList(collectCredits()), 1000)
+    return () => window.clearInterval(id)
+  }, [])
+  const text = list.length === 0 ? '' : `Map data: ${list.join('; ')}`
+  return (
+    <div className="credit-copy">
+      <p className="hint">Google, Cesium and OpenStreetMap require their credit to be shown. With the burned-in line off, put this in your end credits or description:</p>
+      <textarea readOnly rows={3} value={text === '' ? 'Credits appear once map tiles have loaded.' : text} onFocus={e => e.currentTarget.select()} style={{ width: '100%', resize: 'vertical', fontSize: 11 }} />
+      <div className="btnrow">
+        <button disabled={text === ''} onClick={() => { void navigator.clipboard.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500) }) }}>{copied ? 'Copied' : 'Copy credits'}</button>
+      </div>
+    </div>
+  )
+}

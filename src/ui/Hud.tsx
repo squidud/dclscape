@@ -1,0 +1,159 @@
+import type { FC } from 'react'
+import { Raycaster, Vector2 } from 'three'
+
+import { getState, useStore } from '../state/store'
+import { runtime } from '../state/runtime'
+import { getLens } from '../lib/lenses'
+import { getBody } from '../lib/bodies'
+import { dofLimits, fmtDist } from '../lib/optics'
+import { formatShutter } from '../lib/exposure'
+import { ecefToGeo } from '../lib/geo'
+import { formatTimecode } from '../lib/timeline'
+import { useRuntime } from './RightPanel'
+import { getRig } from '../sim/rigs'
+import { placeSplatAt } from './LeftPanel'
+import { groundStatus } from '../render/GroundTraffic'
+
+const raycaster = new Raycaster()
+
+// Alt+click picks the subject (target) on the terrain/buildings.
+// Ctrl+click focuses the lens on the clicked point (manual focus).
+// With the focus tool on (F), a plain click focuses: in AF it moves the AF
+// point (tap-to-focus, AF keeps tracking that spot), otherwise it pulls focus
+// to the clicked distance.
+export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
+  const st0 = getState()
+  if (st0.ui.placeSplat && e.button === 0 && runtime.tiles != null) {
+    const rect = e.currentTarget.getBoundingClientRect()
+    raycaster.setFromCamera(new Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), runtime.camera ?? runtime.rig!)
+    const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]
+    e.stopPropagation(); e.preventDefault()
+    if (hit != null) placeSplatAt(hit.point)
+    return
+  }
+  const tool = st0.ui.focusPick && e.button === 0 && !e.altKey && !e.ctrlKey
+  if ((!e.altKey && !e.ctrlKey && !tool) || runtime.rig == null) return
+  const rect = e.currentTarget.getBoundingClientRect()
+  const ndc = new Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1)
+  if (tool && st0.project.focusMode === 'auto') {
+    e.stopPropagation(); e.preventDefault()
+    st0.set(() => ({ afPoint: [Math.max(-0.95, Math.min(0.95, ndc.x)), Math.max(-0.95, Math.min(0.95, ndc.y))] }), false)
+    st0.setUI({ status: 'AF point moved — autofocus now tracks that spot' })
+    return
+  }
+  if ((e.ctrlKey && !e.altKey) || tool) {
+    // focus on whatever is drawn under the cursor (birds, aircraft, cars,
+    // splats as well as the tiles), falling back to a tile raycast
+    let d = runtime.pickDistance(ndc.x, ndc.y)
+    if (d == null && runtime.tiles != null) {
+      raycaster.setFromCamera(ndc, runtime.camera ?? runtime.rig)
+      d = raycaster.intersectObject(runtime.tiles.group, true)[0]?.distance ?? null
+    }
+    if (d == null || !Number.isFinite(d)) { if (tool) e.stopPropagation(); return }
+    e.stopPropagation()
+    if (tool) e.preventDefault()
+    const st = getState()
+    if (st.project.focusMode !== 'manual') st.set(() => ({ focusMode: 'manual' }), false)
+    st.setValue('focus', d)
+    st.setUI({ status: `Focused at ${d >= 1000 ? (d / 1000).toFixed(2) + ' km' : d.toFixed(1) + ' m'}` })
+    return
+  }
+  if (runtime.tiles == null) return
+  raycaster.setFromCamera(ndc, runtime.camera ?? runtime.rig)
+  const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]
+  if (hit == null) return
+  e.stopPropagation()
+  const g = ecefToGeo(hit.point)
+  const st = getState()
+  st.set(p => ({ subject: { lon: g.lon, lat: g.lat, alt: g.alt }, values: { ...p.values, tLon: g.lon, tLat: g.lat, tAlt: g.alt } }))
+  st.setUI({ status: `Subject set · ${g.alt.toFixed(0)} m` })
+}
+
+export const Hud: FC = () => {
+  const rt = useRuntime()
+  const p = useStore(s => s.project)
+  const ui = useStore(s => s.ui)
+  const lens = getLens(p.lensId, p.customLenses)
+  const ex = rt.exposure
+  const body = getBody(p.bodyId)
+  const dof = dofLimits(rt.focalEff, ex?.N ?? p.values.tstop, rt.autoFocus, body.sensorWidth, body.sensorHeight)
+  const af = p.afPoint ?? [0, 0]
+  const needsKey = (p.source.type === 'google' && p.source.googleKey === '') || (p.source.type === 'ion' && p.source.ionToken === '') || (p.source.type === 'url' && p.source.url === '')
+  return (
+    <div className="hud">
+      <div className="hud-tl">
+        <span className="rec">{ui.playing ? '● PLAY' : ui.exporting ? '● REC' : '❚❚ STBY'}</span>
+        <span>{formatTimecode(ui.time, p.fps)}</span>
+        <span>{p.fps} fps</span>
+      </div>
+      <div className="hud-tr">
+        <span>{lens.name}</span>
+        <span>{rt.focalEff.toFixed(1)}mm</span>
+        {ex != null && <><span>T{ex.N.toFixed(1)}</span><span>{formatShutter(ex.t)}</span><span>ISO {Math.round(ex.iso)}</span>{ex.nd > 0 && <span>ND{ex.nd.toFixed(1)}</span>}</>}
+        <span>{p.wbAuto ? 'AWB' : `${Math.round(rt.values.kelvin ?? 5600)}K`}</span>
+        {p.monitor === 'log' && <span className="log-badge">LOG</span>}
+      </div>
+      <div className="hud-bl">
+        <span>ALT {(rt.values.alt ?? 0).toFixed(0)} m</span>
+        <span>AGL {rt.agl.toFixed(0)} m</span>
+        <span className={ui.focusPick ? 'focus-on' : ''}>{p.focusMode === 'auto' ? 'AF' : p.focusMode === 'target' ? 'TRK' : p.focusMode === 'manual' ? 'MF' : '∞'} {fmtDist(rt.autoFocus)}</span>
+        <span title="Depth of field: everything between these distances is acceptably sharp">DOF {fmtDist(dof.near)}–{fmtDist(dof.far)}</span>
+        <span>SUN {rt.sunElevation.toFixed(0)}°</span>
+        {ui.viewMode !== 'orbit' && <span className="pilot">{ui.viewMode === 'fpv' ? 'FPV' : 'CHASE'} · {getRig(p.rigId).name}{(p.flySpeed ?? 1) !== 1 ? ` · ×${(p.flySpeed ?? 1).toFixed((p.flySpeed ?? 1) < 1 ? 2 : 1)} speed` : ''}</span>}
+        {ui.recording && <span className="autokey">● REC FLIGHT</span>}
+        {ui.autoKey && <span className="autokey">AUTO-KEY</span>}
+      </div>
+      {(rt.attribution !== '' || rt.osmCredit !== '') && <div className="hud-attr">{[rt.attribution, rt.osmCredit].filter(s => s !== '').join(' · ')}</div>}
+      {ui.viewMode !== 'orbit' && !ui.pointerLocked && !ui.playing && <div className="hud-fly-hint">Click to fly · Esc to release</div>}
+      {ui.viewMode === 'fpv' && <div className="hud-reticle" />}
+      {p.focusMode === 'auto' && !ui.playing && !ui.exporting && <div className={`af-box${ui.focusPick ? ' live' : ''}`} style={{ left: `${(af[0] * 0.5 + 0.5) * 100}%`, top: `${(0.5 - af[1] * 0.5) * 100}%` }} />}
+      {ui.placeSplat && <div className="focus-tool-hint">Click the map to place the splat · Esc to cancel</div>}
+      {ui.focusPick && !ui.placeSplat && <div className="focus-tool-hint">Focus tool · click to {p.focusMode === 'auto' ? 'move the AF point' : 'pull focus to a point'} · F or Esc to exit</div>}
+      {p.showGuides === 'thirds' && <div className="guide thirds" />}
+      {p.showGuides === 'center' && <div className="guide center" />}
+      {p.showGuides === 'safe' && <div className="guide safe"><div /></div>}
+      {!needsKey && !ui.exporting && <GroundLoad />}
+      {ui.tilesProgress < 1 && !needsKey && <div className="tiles-progress"><div style={{ width: `${ui.tilesProgress * 100}%` }} /></div>}
+      {needsKey && (
+        <div className="hud-empty">
+          <h2>Connect a world source</h2>
+          <p>Paste a Google Maps Platform key (Map Tiles API enabled) in <b>Source</b> on the left to stream photorealistic 3D cities and terrain — or load your own 3D Tiles or Gaussian splat.</p>
+          <button className="primary" onClick={() => getState().setUI({ leftTab: 'source' })}>Open Source panel</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Status chip for the OpenStreetMap layer that drives traffic and city lights:
+ * fetching an area can take up to a minute on the free servers, and road heights
+ * are then sampled from the tiles over a few seconds. Without this the scene just
+ * looks empty or dark for a while.
+ */
+const GroundLoad: FC = () => {
+  const g = groundStatus
+  const hFrac = g.hTotal > 0 ? g.hDone / g.hTotal : 1
+  let label: string, detail = '', frac: number | null = null, err = false
+  if (g.state === 'error') {
+    label = 'Roads & city lights unavailable'
+    const why = g.errorKind === 'busy' ? 'OpenStreetMap servers overloaded' : g.errorKind === 'rate' ? 'OpenStreetMap rate limit' : g.errorKind === 'offline' ? 'no connection to OpenStreetMap' : 'OpenStreetMap request failed'
+    const mins = g.retryAt != null ? Math.max(0, Math.ceil((g.retryAt - Date.now()) / 60000)) : 1
+    detail = `${why} · retrying ${mins <= 1 ? 'within a minute' : `in ${mins} min`}`
+    err = true
+  }
+  else if (g.state === 'loading') { label = 'Loading roads & city lights'; detail = 'OpenStreetMap · up to a minute' }
+  else if (g.pending) { label = 'New area · roads & city lights'; detail = 'fetching shortly' }
+  else if (g.state === 'ready' && hFrac < 0.97 && g.hDone === 0) { label = 'Roads loaded'; detail = 'waiting for 3D tiles to place traffic' }
+  else if (g.state === 'ready' && hFrac < 0.97) { label = 'Fitting traffic to terrain'; frac = hFrac }
+  else return null
+  return (
+    <div className={`hud-load${err ? ' err' : ''}`} title={g.message}>
+      {!err && <i className="spin" />}
+      <span className="lbl">{label}</span>
+      {frac != null
+        ? <><span className="bar"><span style={{ width: `${(frac * 100).toFixed(0)}%` }} /></span><span className="pct">{(frac * 100).toFixed(0)}%</span></>
+        : <span className="det">{detail}</span>}
+    </div>
+  )
+}

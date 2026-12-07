@@ -1,0 +1,396 @@
+import { create } from 'zustand'
+import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware'
+
+// The project autosave used to serialize and rewrite the whole project to
+// localStorage on almost every change (every frame while flying). Coalesce
+// writes: stringify and store at most every 400 ms, and always flush when the
+// page hides or closes.
+function throttledStorage<S>(): PersistStorage<S> {
+  const pending = new Map<string, StorageValue<S>>()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const flush = (): void => {
+    timer = null
+    for (const [k, v] of pending) { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* quota: keep the last good copy */ } }
+    pending.clear()
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush() })
+  }
+  return {
+    getItem: k => {
+      const hit = pending.get(k)
+      if (hit != null) return hit
+      const text = localStorage.getItem(k)
+      return text == null ? null : JSON.parse(text) as StorageValue<S>
+    },
+    setItem: (k, v) => { pending.set(k, v); if (timer == null) timer = setTimeout(flush, 400) },
+    removeItem: k => { pending.delete(k); localStorage.removeItem(k) },
+  }
+}
+
+import type { LensSpec } from '../lib/lenses'
+import type { Interp, Keyframe, ParamValues, Tracks } from '../lib/timeline'
+import { sortKeys, upsertKey, newKeyId } from '../lib/timeline'
+import { LOCATIONS } from '../lib/locations'
+import { LEGACY_SHAKE_TO_RIG } from '../sim/rigs'
+import type { ExportOptions } from '../render/exporter'
+
+export type SourceType = 'google' | 'ion' | 'url' | 'splat'
+export type ExposureMode = 'auto' | 'aperture' | 'shutter' | 'manual'
+export type FocusMode = 'auto' | 'manual' | 'target' | 'infinity'
+export type AimMode = 'free' | 'target'
+export type LightingModel = 'physical' | 'baked'
+export type MonitorMode = 'display' | 'log'
+export type DisplayTransform = 'agx' | 'aces' | 'filmic-soft'
+export type DirtPreset = 'clean' | 'light' | 'dusty' | 'smudged' | 'fingerprint' | 'droplets'
+export type PreviewMode = 'final' | 'fast' | 'unlit' | 'normals' | 'depth' | 'wire'
+export type Overlay = 'none' | 'falsecolor' | 'zebra' | 'peaking'
+export type ViewMode = 'fpv' | 'chase' | 'orbit'
+export interface SearchArea { name: string; lon: number; lat: number; rings: [number, number][][] }
+
+export interface SplatPlacement {
+  url: string
+  captureId?: string
+  opacity?: number
+  registration?: [number, number, number, number]
+  feather?: number
+  colorGain?: [number, number, number]
+  captureMetadata?: { location: string; mediaCount: number; trainer: string; registeredViews?: number; iterations?: number }
+  name: string
+  lon: number
+  lat: number
+  alt: number
+  heading: number
+  scale: number
+  flipY: boolean
+  /** extra rotation about the local east (tilt) and north (roll) axes, degrees */
+  tilt?: number
+  roll?: number
+}
+
+export interface Project {
+  name: string
+  exportSettings?: Omit<ExportOptions, 'directory' | 'outputName'>
+  source: { type: SourceType; googleKey: string; ionToken: string; ionAsset: string; url: string; splat: SplatPlacement | null; showTilesWithSplat: boolean }
+  locationName: string
+  subject: { lon: number; lat: number; alt: number }
+  bodyId: string
+  lensId: string
+  customLenses: LensSpec[]
+  exposureMode: ExposureMode
+  shutterAngle: number
+  wbAuto: boolean
+  tint: number
+  focusMode: FocusMode
+  aimMode: AimMode
+  presetClearance: boolean
+  shakeId: string
+  shakeMix: { drift: number; sway: number; buzz: number }
+  shakeSeed: number
+  dayOfYear: number
+  year: number
+  stars: boolean
+  cloudType: 'cumulus' | 'stratus' | 'cumulonimbus' | 'cirrus'
+  lighting: LightingModel
+  displayTransform: DisplayTransform
+  monitor: MonitorMode
+  logFormat: string
+  bloom: number // lens scatter (veiling halo)
+  dirt: DirtPreset
+  dirtAmount: number
+  glare: number // diffraction glare strength multiplier
+  /** artificial light at night (street lights, windows, sky glow): 0 off, 1 physical */
+  cityLights?: number
+  grain: number
+  sharpen: number
+  // base (un-keyed) values of every animatable parameter
+  values: ParamValues
+  tracks: Tracks
+  duration: number
+  fps: number
+  resolutionId: string
+  showGuides: 'none' | 'thirds' | 'center' | 'safe'
+  burnAttribution: boolean
+  rigId: string
+  /** simulate the body's in-camera processing & codec (consumer cameras) */
+  codecSim: boolean
+  searchArea: SearchArea | null
+  showOutline: boolean
+  birdSpecies: string
+  contrails: boolean
+  trafficSeed: number
+  /** navigation speed multiplier while flying (not physical) */
+  flySpeed: number
+  /** autofocus point in NDC (-1..1), set by tapping the view */
+  afPoint: [number, number]
+}
+
+export const DEFAULT_VALUES: ParamValues = {
+  lon: LOCATIONS[0].pose.lon, lat: LOCATIONS[0].pose.lat, alt: LOCATIONS[0].pose.alt,
+  heading: LOCATIONS[0].pose.heading, pitch: LOCATIONS[0].pose.pitch, roll: 0,
+  tLon: LOCATIONS[0].subject.lon, tLat: LOCATIONS[0].subject.lat, tAlt: LOCATIONS[0].subject.alt,
+  focal: 12.3, tstop: 2.8, focus: 1000, lensTilt: 0, lensShift: 0, tsRotate: 0, evComp: 0, iso: 100, nd: 0, kelvin: 5600,
+  timeOfDay: 16.5, coverage: 0.3, haze: 0.15, fog: 0, rain: 0, snow: 0, wind: 0.3, shake: 1, cloudSpeed: 1, groundSpeed: 1, airSpeed: 1, birds: 0.35, aircraft: 0.5, cars: 0.5, transit: 0.6, freight: 0.5,
+}
+
+export const defaultProject = (): Project => ({
+  name: 'Untitled Shot',
+  source: { type: 'google', googleKey: '', ionToken: '', ionAsset: '2275207', url: '', splat: null, showTilesWithSplat: true },
+  locationName: LOCATIONS[0].name,
+  subject: { ...LOCATIONS[0].subject },
+  bodyId: 'pro-drone',
+  lensId: 'drone-43-24',
+  customLenses: [],
+  exposureMode: 'auto',
+  shutterAngle: 180,
+  wbAuto: false,
+  tint: 0,
+  focusMode: 'auto',
+  aimMode: 'free',
+  presetClearance: false,
+  shakeId: 'drone-pro',
+  shakeMix: { drift: 1, sway: 1, buzz: 1 },
+  shakeSeed: 7,
+  dayOfYear: 172,
+  year: 2026,
+  stars: true,
+  cloudType: 'cumulus',
+  lighting: 'physical',
+  displayTransform: 'agx',
+  monitor: 'display',
+  logFormat: 'slog3',
+  bloom: 0.5,
+  dirt: 'light',
+  dirtAmount: 0.5,
+  glare: 1,
+  cityLights: 1,
+  grain: 0.5,
+  sharpen: 0.3,
+  values: { ...DEFAULT_VALUES },
+  tracks: {},
+  duration: 10,
+  fps: 24,
+  resolutionId: 'uhd',
+  showGuides: 'none',
+  burnAttribution: true,
+  rigId: 'gimbal-pro',
+  codecSim: true,
+  searchArea: null,
+  showOutline: true,
+  birdSpecies: 'auto',
+  contrails: true,
+  trafficSeed: 1,
+  flySpeed: 1,
+  afPoint: [0, 0],
+})
+
+export type RightTab = 'camera' | 'lens' | 'motion' | 'environment' | 'output'
+export type LeftTab = 'presets' | 'locations' | 'source' | 'splats'
+
+export interface ShotEntry {
+  id: string
+  time: number
+  project: Project
+}
+
+export interface Production {
+  id: string
+  name: string
+  active: string
+  shots: ShotEntry[]
+  captures?: SplatPlacement[]
+}
+
+interface UIState {
+  time: number
+  playing: boolean
+  loop: boolean
+  selectedKeys: string[] // `${param}:${keyId}`
+  selectedParam: string | null
+  timelineView: 'dopesheet' | 'curves' | 'path'
+  rightTab: RightTab
+  leftTab: LeftTab
+  lensEditor: boolean
+  exportOpen: boolean
+  helpOpen: boolean
+  pilot: boolean // WASD fly mode
+  autoKey: boolean
+  status: string
+  tilesProgress: number
+  exporting: boolean
+  previewMode: PreviewMode
+  overlay: Overlay
+  previewScale: number // 0.35..1 render scale while editing
+  viewMode: ViewMode
+  recording: boolean // flight recording into keyframes
+  pointerLocked: boolean
+  /** click-to-focus tool active */
+  focusPick: boolean
+  /** export dialog opens on the still-image tab */
+  exportStill: boolean
+  /** next click in the view places the splat */
+  placeSplat: boolean
+}
+
+interface Store {
+  project: Project
+  production: Production | null
+  savedSignature: string | null
+  /** the project file on disk that Save (Ctrl+S) writes to; null until saved or opened from a file (desktop app only) */
+  filePath: string | null
+  ui: UIState
+  past: Project[]
+  future: Project[]
+  set: (fn: (p: Project) => Partial<Project>, history?: boolean) => void
+  setValue: (id: string, v: number, history?: boolean) => void
+  setUI: (patch: Partial<UIState>) => void
+  undo: () => void
+  redo: () => void
+  addKey: (param: string, t: number, v: number, interp?: Interp) => void
+  /** several keys in one undo step; `eps` = how close an existing key must be to be replaced */
+  addKeys: (entries: { param: string; v: number }[], t: number, eps?: number) => void
+  removeKeys: (refs: string[]) => void
+  moveKeys: (refs: string[], dt: number) => void
+  setKey: (param: string, keyId: string, patch: Partial<Keyframe>) => void
+  clearTrack: (param: string) => void
+  replaceTracks: (tracks: Tracks, history?: boolean) => void
+  loadProject: (p: Project) => void
+}
+
+const MAX_HISTORY = 120
+
+export const useStore = create<Store>()(
+  persist(
+    (set, get) => {
+      const commit = (next: Project, history = true): void => {
+        const { project, past } = get()
+        if (history) set({ project: next, past: [...past.slice(-MAX_HISTORY), project], future: [] })
+        else set({ project: next })
+      }
+      return {
+        project: defaultProject(),
+        production: null,
+        savedSignature: null,
+        filePath: null,
+        ui: {
+          time: 0, playing: false, loop: true, selectedKeys: [], selectedParam: null, timelineView: 'dopesheet',
+          rightTab: 'camera', leftTab: 'presets', lensEditor: false, exportOpen: false, helpOpen: false,
+          pilot: false, autoKey: false, status: '', tilesProgress: 1, exporting: false,
+          previewMode: 'final', overlay: 'none', previewScale: 1, viewMode: 'orbit', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false,
+        },
+        past: [],
+        future: [],
+        set: (fn, history = true) => commit({ ...get().project, ...fn(get().project) }, history),
+        setValue: (id, v, history = true) => {
+          const { project, ui } = get()
+          // With auto-key on, or when the param already animates, write a key.
+          if (ui.autoKey || (project.tracks[id]?.length ?? 0) > 0) {
+            commit({ ...project, values: { ...project.values, [id]: v }, tracks: { ...project.tracks, [id]: upsertKey(project.tracks[id], ui.time, v) } }, history)
+          } else {
+            commit({ ...project, values: { ...project.values, [id]: v } }, history)
+          }
+        },
+        setUI: patch => set({ ui: { ...get().ui, ...patch } }),
+        undo: () => {
+          const { past, project, future } = get()
+          if (past.length === 0) return
+          set({ project: past[past.length - 1], past: past.slice(0, -1), future: [project, ...future] })
+        },
+        redo: () => {
+          const { past, project, future } = get()
+          if (future.length === 0) return
+          set({ project: future[0], future: future.slice(1), past: [...past, project] })
+        },
+        addKey: (param, t, v, interp = 'smooth') => {
+          const p = get().project
+          commit({ ...p, tracks: { ...p.tracks, [param]: upsertKey(p.tracks[param], t, v, interp) } })
+        },
+        addKeys: (entries, t, eps) => {
+          const p = get().project
+          const tracks: Tracks = { ...p.tracks }
+          for (const { param, v } of entries) {
+            const list = tracks[param] ?? []
+            // replace the nearest key within eps (keeps its time and easing)
+            let best = -1, bd = Infinity
+            list.forEach((k, i) => { const d = Math.abs(k.t - t); if (d < bd) { bd = d; best = i } })
+            if (best >= 0 && bd <= (eps ?? 1 / 120)) tracks[param] = list.map((k, i) => (i === best ? { ...k, v } : k))
+            else tracks[param] = upsertKey(list, t, v)
+          }
+          commit({ ...p, tracks })
+        },
+        removeKeys: refs => {
+          const p = get().project
+          const tracks: Tracks = { ...p.tracks }
+          for (const ref of refs) {
+            const [param, id] = ref.split(':')
+            tracks[param] = (tracks[param] ?? []).filter(k => k.id !== id)
+            if (tracks[param].length === 0) delete tracks[param]
+          }
+          commit({ ...p, tracks })
+          set({ ui: { ...get().ui, selectedKeys: [] } })
+        },
+        moveKeys: (refs, dt) => {
+          const p = get().project
+          const tracks: Tracks = { ...p.tracks }
+          const byParam = new Map<string, Set<string>>()
+          refs.forEach(r => {
+            const [param, id] = r.split(':')
+            if (!byParam.has(param)) byParam.set(param, new Set())
+            byParam.get(param)!.add(id)
+          })
+          byParam.forEach((ids, param) => {
+            tracks[param] = sortKeys((tracks[param] ?? []).map(k => (ids.has(k.id) ? { ...k, t: Math.max(0, k.t + dt) } : k)))
+          })
+          commit({ ...p, tracks }, false)
+        },
+        setKey: (param, keyId, patch) => {
+          const p = get().project
+          commit({ ...p, tracks: { ...p.tracks, [param]: sortKeys((p.tracks[param] ?? []).map(k => (k.id === keyId ? { ...k, ...patch } : k))) } })
+        },
+        clearTrack: param => {
+          const p = get().project
+          const tracks = { ...p.tracks }
+          delete tracks[param]
+          commit({ ...p, tracks })
+        },
+        replaceTracks: (tracks, history = true) => {
+          const p = get().project
+          // re-id to keep keys unique
+          const fresh: Tracks = {}
+          for (const [k, v] of Object.entries(tracks)) fresh[k] = sortKeys(v.map(x => ({ ...x, id: newKeyId() })))
+          commit({ ...p, tracks: fresh }, history)
+        },
+        loadProject: proj => {
+          commit({ ...defaultProject(), ...proj, values: { ...DEFAULT_VALUES, ...proj.values } })
+        },
+      }
+    },
+    {
+      // dev: ?sandbox keeps a throwaway project in its own storage slot so
+      // testing never touches the real one
+      name: import.meta.env.DEV && new URLSearchParams(location.search).has('sandbox') ? 'dclscape-sandbox' : 'dclscape-project',
+      version: 1,
+      storage: throttledStorage(),
+      partialize: s => ({
+        project: s.project, production: s.production, savedSignature: s.savedSignature, filePath: s.filePath,
+        playhead: s.ui.time,
+      }),
+      merge: (persisted, current) => {
+        const recovery = persisted as { project?: Partial<Project>; production?: Production; savedSignature?: string; filePath?: string | null; playhead?: number } | undefined
+        const p = recovery?.project
+        if (p == null) return current
+        const project = { ...defaultProject(), ...p, values: { ...DEFAULT_VALUES, ...(p.values ?? {}) } }
+        if (p.rigId == null && p.shakeId != null) project.rigId = LEGACY_SHAKE_TO_RIG[p.shakeId] ?? 'gimbal-pro'
+        // object URLs don't survive reloads
+        if (project.source.splat?.url.startsWith('blob:') === true) project.source = { ...project.source, splat: null, type: project.source.type === 'splat' ? 'google' : project.source.type }
+        return {
+          ...current, project, production: recovery?.production ?? null, savedSignature: recovery?.savedSignature ?? null, filePath: recovery?.filePath ?? null,
+          ui: { ...current.ui, time: Math.min(project.duration, recovery?.playhead ?? 0) },
+        }
+      },
+    },
+  ),
+)
+
+export const getState = useStore.getState

@@ -1,0 +1,147 @@
+import { useEffect, useRef, useState, type FC } from 'react'
+
+import { useStore } from '../state/store'
+import { RESOLUTIONS } from '../lib/bodies'
+import { LOG_FORMATS } from '../lib/color'
+import { formatTimecode } from '../lib/timeline'
+import { canEncodeH264, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
+import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
+
+export const FORMATS: { value: ExportFormat; label: string; desc: string }[] = [
+  { value: 'mp4', label: 'MP4 · H.264 · Rec.709', desc: 'Graded-looking delivery file. 8-bit, view transform applied, no watermark.' },
+  { value: 'png16-log', label: 'PNG 16-bit · Camera Log', desc: 'Full-latitude log sequence for grading (S-Log3, LogC3, V-Log, Apple Log, ACEScct).' },
+  { value: 'exr', label: 'OpenEXR half · Scene Linear', desc: 'Linear-light Rec.709 EXR sequence for VFX/compositing and ACES pipelines.' },
+  { value: 'mp4-log', label: 'MP4 · H.264 · Log proxy', desc: 'Log-encoded 8-bit MP4: quick proxy for testing LUTs (use 16-bit PNG for finals).' },
+  { value: 'png8', label: 'PNG 8-bit · Rec.709', desc: 'Display-referred image sequence.' },
+]
+
+export const STILL_FORMATS: { value: ExportFormat; label: string; desc: string }[] = [
+  { value: 'png8', label: 'PNG 8-bit · Rec.709', desc: 'Lossless display-referred still, as the viewport looks.' },
+  { value: 'jpg', label: 'JPEG · Rec.709', desc: 'Small, shareable still (quality 95).' },
+  { value: 'png16-log', label: 'PNG 16-bit · Camera Log', desc: 'Full-latitude log still for grading.' },
+  { value: 'exr', label: 'OpenEXR half · Scene Linear', desc: 'Linear-light still for compositing, matte painting and plates.' },
+]
+
+const QUALITY = {
+  draft: { motionSamples: 1, tileQuality: 6, warmup: 1, label: 'Draft' },
+  high: { motionSamples: 8, tileQuality: 3, warmup: 2, label: 'High' },
+  ultra: { motionSamples: 16, tileQuality: 1.5, warmup: 3, label: 'Ultra' },
+}
+
+export const ExportDialog: FC = () => {
+  const p = useStore(s => s.project)
+  const set = useStore(s => s.set)
+  const setUI = useStore(s => s.setUI)
+  const playhead = useStore(s => s.ui.time)
+  const [still, setStill] = useState(() => useStore.getState().ui.exportStill)
+  const saved = p.exportSettings?.still === still ? p.exportSettings : undefined
+  const [stillAt, setStillAt] = useState(saved?.start ?? playhead)
+  const [format, setFormat] = useState<ExportFormat>(saved?.format ?? (still ? 'png8' : 'mp4'))
+  const [range, setRange] = useState<[number, number]>([saved?.start ?? 0, saved?.end ?? p.duration])
+  const [quality, setQuality] = useState<keyof typeof QUALITY>(() => (Object.keys(QUALITY) as (keyof typeof QUALITY)[]).find(q => QUALITY[q].tileQuality === saved?.tileQuality) ?? 'high')
+  const [samples, setSamples] = useState(saved?.motionSamples ?? QUALITY.high.motionSamples)
+  const [waitTiles, setWaitTiles] = useState(saved?.waitForTiles ?? true)
+  const [progress, setProgress] = useState<ExportProgress | null>(null)
+  const [preview, setPreview] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState(false)
+  const [h264, setH264] = useState(true)
+  const abortRef = useRef<AbortController | null>(null)
+  const res = RESOLUTIONS.find(r => r.id === p.resolutionId) ?? RESOLUTIONS[0]
+  const frames = Math.round((range[1] - range[0]) * p.fps)
+  const fmt = LOG_FORMATS.find(f => f.id === p.logFormat) ?? LOG_FORMATS[0]
+
+  useEffect(() => { void canEncodeH264(res.w, res.h).then(setH264) }, [res.w, res.h])
+  const settings: ProjectExportSettings = {
+    format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, motionSamples: samples, waitForTiles: waitTiles,
+    tileQuality: QUALITY[quality].tileQuality, warmup: QUALITY[quality].warmup,
+  }
+
+  const start = async (): Promise<void> => {
+    setError(null)
+    setDone(false)
+    const ac = new AbortController()
+    abortRef.current = ac
+    setProgress({ frame: 0, total: still ? 1 : frames, stage: 'Preparing', eta: 0 })
+    try {
+      set(() => ({ exportSettings: settings }), false)
+      await runExport(settings, pr => { setProgress(pr); if (pr.preview != null) setPreview(pr.preview) }, ac.signal)
+      setDone(true)
+    } catch (e) {
+      const err = e as Error
+      setError(err.name === 'AbortError' ? 'Export cancelled.' : err.message)
+    } finally {
+      abortRef.current = null
+      setProgress(null)
+    }
+  }
+
+  const running = progress != null
+  const isMp4 = format === 'mp4' || format === 'mp4-log'
+  return (
+    <div className="modal-bg">
+      <div className="modal export">
+        <header>
+          <h2>Render & Export</h2>
+          {!running && <Segmented value={still ? 'still' : 'video'} onChange={m => { const s = m === 'still'; setStill(s); setFormat(s ? 'png8' : 'mp4') }} options={[{ value: 'video', label: 'Video / sequence' }, { value: 'still', label: 'Still image' }]} />}
+          <div className="spacer" />
+          {!running && <button onClick={() => setUI({ exportOpen: false })}>Close</button>}
+        </header>
+        {!running ? (
+          <div className="export-body">
+            <Section title="Format">
+              <div className="format-list">
+                {(still ? STILL_FORMATS : FORMATS).map(f => (
+                  <button key={f.value} className={`format ${format === f.value ? 'on' : ''}`} onClick={() => setFormat(f.value)} disabled={(f.value === 'mp4' || f.value === 'mp4-log') && !h264}>
+                    <b>{f.label}</b><span>{f.desc}</span>
+                  </button>
+                ))}
+              </div>
+              {(format === 'png16-log' || format === 'mp4-log') && (
+                <Row label="Log curve"><Select value={p.logFormat} onChange={v => set(() => ({ logFormat: v }))} options={LOG_FORMATS.filter(l => l.curve !== 'linear').map(l => ({ value: l.id, label: l.name }))} /></Row>
+              )}
+              {(format === 'png16-log' || format === 'mp4-log') && <p className="hint">{fmt.note}</p>}
+              {!h264 && <p className="hint warn">This browser can't encode H.264 at {res.w}×{res.h}. Use an image sequence or a lower resolution.</p>}
+            </Section>
+            {still ? (
+            <Section title="Frame & Size">
+              <Row label="Frame"><Slider value={stillAt} min={0} max={p.duration} step={1 / p.fps} format={v => formatTimecode(v, p.fps)} onChange={setStillAt} /></Row>
+              <div className="btn-row"><button onClick={() => setStillAt(playhead)}>Use playhead ({formatTimecode(playhead, p.fps)})</button></div>
+              <Row label="Resolution"><Select value={p.resolutionId} onChange={r => set(() => ({ resolutionId: r }))} options={RESOLUTIONS.map(r => ({ value: r.id, label: r.name }))} /></Row>
+              <p className="hint">Renders exactly this frame — same exposure, focus and weather as the paused viewport, at full detail and with real shutter blur.</p>
+            </Section>
+            ) : (
+            <Section title="Range & Size">
+              <Row label="In"><Slider value={range[0]} min={0} max={p.duration} step={1 / p.fps} format={v => formatTimecode(v, p.fps)} onChange={v => setRange([Math.min(v, range[1] - 1 / p.fps), range[1]])} /></Row>
+              <Row label="Out"><Slider value={range[1]} min={0} max={p.duration} step={1 / p.fps} format={v => formatTimecode(v, p.fps)} onChange={v => setRange([range[0], Math.max(v, range[0] + 1 / p.fps)])} /></Row>
+              <Row label="Resolution"><Select value={p.resolutionId} onChange={r => set(() => ({ resolutionId: r }))} options={RESOLUTIONS.map(r => ({ value: r.id, label: r.name }))} /></Row>
+              <p className="hint">{frames} frames · {p.fps} fps · {(frames / p.fps).toFixed(1)} s</p>
+            </Section>
+            )}
+            <Section title="Quality">
+              <Segmented value={quality} onChange={q => { const next = q as keyof typeof QUALITY; setQuality(next); setSamples(QUALITY[next].motionSamples) }} options={Object.entries(QUALITY).map(([k, v]) => ({ value: k, label: v.label }))} />
+              <Row label="Motion blur samples" hint={`Sub-frames across the ${p.shutterAngle}° shutter; also anti-aliases`}><Slider value={samples} min={1} max={32} step={1} onChange={setSamples} /></Row>
+              <Row label="Wait for full detail"><Toggle value={waitTiles} onChange={setWaitTiles} /></Row>
+              <p className="hint">Every frame streams map tiles to full detail, warms the volumetric clouds, then accumulates {samples} sub-frame{samples > 1 ? 's' : ''} in linear light for real {p.shutterAngle}° motion blur.</p>
+            </Section>
+            {error != null && <p className="hint warn">{error}</p>}
+            {done && <p className="ok">{still ? 'Still saved.' : 'Export complete.'}</p>}
+            <div className="btnrow">
+              <button onClick={() => { set(() => ({ exportSettings: settings })); setUI({ status: 'Render settings saved for this shot', exportOpen: false }) }}>Save shot settings</button>
+              <button className="primary big" onClick={() => void start()}>{still ? 'Render still' : isMp4 ? 'Render MP4' : 'Choose folder & render'}</button>
+            </div>
+          </div>
+        ) : (
+          <div className="export-progress">
+            {preview != null && <img src={preview} alt="" />}
+            <div className="bar"><div style={{ width: `${(progress.frame / Math.max(1, progress.total)) * 100}%` }} /></div>
+            <p>{progress.stage} · frame {progress.frame} / {progress.total}{progress.eta > 0 ? ` · ~${Math.ceil(progress.eta / 60)} min left` : ''}</p>
+            <button className="danger" onClick={() => abortRef.current?.abort()}>Cancel</button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+type ProjectExportSettings = Omit<ExportOptions, 'directory' | 'outputName'>

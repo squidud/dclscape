@@ -1,0 +1,97 @@
+import { useRef, useState, type FC } from 'react'
+import { canEncodeH264, pickDirectory, runExport, type ExportFormat, type ExportProgress } from '../render/exporter'
+import { RESOLUTIONS } from '../lib/bodies'
+import { FORMATS, STILL_FORMATS } from './ExportDialog'
+import { currentProduction, selectShot } from '../state/production'
+import { getState, type ShotEntry } from '../state/store'
+import { Section } from './controls'
+
+type JobState = { label: string; failed?: boolean }
+/** short name for a format, e.g. "MP4 · H.264" or "PNG 8-bit" */
+const formatName = (f: ExportFormat): string => {
+  const label = [...FORMATS, ...STILL_FORMATS].find(x => x.value === f)?.label ?? f
+  return label.split(' · ').slice(0, 2).join(' · ')
+}
+const slug = (name: string): string => name.trim().replace(/[^\w-]+/g, '_') || 'Shot'
+
+export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (running: boolean) => void }> = ({ shots, locked, onRunning }) => {
+  const [selected, setSelected] = useState<string[]>([])
+  const [statuses, setStatuses] = useState<Record<string, JobState>>({})
+  const [error, setError] = useState('')
+  const [running, setRunning] = useState(false)
+  const abort = useRef<AbortController | null>(null)
+  const directory = useRef<FileSystemDirectoryHandle | null>(null)
+  const update = (id: string, status: JobState): void => setStatuses(prev => ({ ...prev, [id]: status }))
+
+  async function render(ids: string[], retry = false): Promise<void> {
+    if (abort.current != null || ids.length === 0) return
+    const initial = currentProduction()
+    const controller = new AbortController()
+    abort.current = controller
+    setRunning(true)
+    onRunning(true)
+    setError('')
+    try {
+      const output = retry && directory.current != null ? directory.current : await pickDirectory()
+      directory.current = output
+      for (const [index, shot] of initial.shots.entries()) {
+        if (controller.signal.aborted) break
+        if (!ids.includes(shot.id)) continue
+        try {
+          selectShot(shot.id)
+          // Allow React and the viewport to adopt the next shot before taking over the render loop.
+          await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+          if (controller.signal.aborted) break
+          const project = getState().project
+          // shots never opened in Export get the Export dialog's own default: an MP4
+          // (or a PNG sequence where this machine can't encode H.264 at that size)
+          let options = project.exportSettings
+          if (options == null) {
+            const res = RESOLUTIONS.find(r => r.id === project.resolutionId) ?? RESOLUTIONS[0]
+            const format: ExportFormat = await canEncodeH264(res.w, res.h) ? 'mp4' : 'png8'
+            options = { format, start: 0, end: project.duration, still: false, motionSamples: 8, waitForTiles: true, tileQuality: 3, warmup: 2 }
+          }
+          const start = Math.max(0, Math.min(options.still ? project.duration : Math.max(0, project.duration - 1 / project.fps), options.start))
+          const end = options.still ? start : Math.min(project.duration, Math.max(start + 1 / project.fps, options.end))
+          const progress = (p: ExportProgress): void => update(shot.id, { label: `${p.stage} · ${p.frame}/${p.total}` })
+          update(shot.id, { label: 'Preparing' })
+          await runExport({ ...options, start, end, directory: output, outputName: `${String(index + 1).padStart(2, '0')}_${slug(project.name)}` }, progress, controller.signal)
+          update(shot.id, { label: 'Rendered' })
+        } catch (e) {
+          const cancelled = controller.signal.aborted
+          update(shot.id, { label: cancelled ? 'Cancelled' : String((e as Error)?.message ?? e), failed: !cancelled })
+        }
+      }
+    } catch (e) {
+      if ((e as Error)?.name !== 'AbortError') setError(String(e))
+    } finally {
+      selectShot(initial.active)
+      abort.current = null
+      setRunning(false)
+      onRunning(false)
+    }
+  }
+
+  const queued = shots.filter(s => selected.includes(s.id)).map(s => s.id)
+  const failed = shots.filter(s => statuses[s.id]?.failed).map(s => s.id)
+  return (
+    <Section title="Batch Render" collapsed>
+      {shots.map(shot => <div key={shot.id} className="queue-row">
+        <label><input type="checkbox" disabled={locked || running} checked={selected.includes(shot.id)}
+          onChange={e => setSelected(prev => e.target.checked ? [...prev, shot.id] : prev.filter(id => id !== shot.id))} /> {shot.project.name}</label>
+        <span className={statuses[shot.id]?.failed ? 'warn' : 'muted'}
+          title={shot.project.exportSettings == null ? 'Default render settings. To change the format or range, open this shot and use Export → Save shot settings.' : 'Saved with Export → Save shot settings'}>
+          {statuses[shot.id]?.label ?? (shot.project.exportSettings == null ? 'MP4 · default' : `${formatName(shot.project.exportSettings.format)}${shot.project.exportSettings.still ? ' · still' : ''}`)}
+        </span>
+      </div>)}
+      <p className="hint">Each shot renders with the settings saved from its Export dialog (Save shot settings). Shots without saved settings render as MP4.</p>
+      <div className="btn-row">
+        {running ? <button onClick={() => abort.current?.abort()}>Cancel queue</button> : <>
+          <button disabled={locked || queued.length === 0} onClick={() => void render(queued)}>Choose folder & render</button>
+          {failed.length > 0 && <button disabled={locked} onClick={() => void render(failed, true)}>Retry failed shots</button>}
+        </>}
+      </div>
+      {error && <p className="hint warn" role="alert">{error}</p>}
+    </Section>
+  )
+}

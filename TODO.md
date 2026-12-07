@@ -1,0 +1,136 @@
+# DCLScape backlog
+
+This is the one shared to-do list for every AI agent working on this repo. Read it before you start and update it before you stop.
+
+**Rules**
+- This list holds **open work only**. When an item is done and checked in the running app, delete it. Don't tick it, and don't keep a done section. If it's built but unchecked, keep it and add "(built, not verified)".
+- Put new findings and anything you leave unfinished here, one line each, specific enough for a fresh agent to act on.
+- Several agents edit this repo at once, and it isn't a git repo. Put your current work under **In progress** with the date, and check file modification times before editing something another agent may have touched.
+- Test at `http://localhost:5178/?sandbox` (its own storage). Never change the user's live project, and never put API keys or tokens in files or chat.
+- In the desktop app, localStorage is mirrored to `%LOCALAPPDATA%\com.dclscape.app\state.json` (src/lib/durableStorage.ts), because WebView2 lost unflushed localStorage on quit or reinstall. Keep it.
+- Ship to the desktop: bump the version in package.json, src-tauri/tauri.conf.json and src-tauri/Cargo.toml. Then run `npx tauri build --bundles nsis` and run `src-tauri/target/release/bundle/nsis/*-setup.exe /S`, which installs to `%LOCALAPPDATA%\DCLScape`, where the desktop shortcut points. Close the app gracefully first, not with a force-kill.
+- Icon source: `src-tauri/app-icon.svg`. Regenerate the icons with `npx tauri icon src-tauri/app-icon.svg` and copy the SVG to `public/favicon.svg`.
+
+## In progress
+
+_(nothing)_. Installed desktop build: 0.4.9.
+
+## Since 0.4.9 (not shipped yet)
+
+- [ ] Project files like a desktop app (src/state/projectFile.ts). The user's complaint: Save made a new JSON every time; Ctrl+S did nothing. Now:
+  - Save (Ctrl+S) overwrites the project's file. Its path is persisted in the store (`filePath`), so this holds across restarts. Only the first save asks where to save.
+  - Save As (Ctrl+Shift+S), Open (Ctrl+O, native dialog plus the Rust `read_file`), New (Ctrl+N).
+  - Open, New, Recent and closing the window ask Save / Don't Save / Cancel when there are unsaved changes.
+  - The window title shows the file name, with `*` when unsaved. The Recent list stores file paths; old text entries still open.
+  - `write_file` now writes `.part` and then renames, so a failed save can't truncate the existing project.
+  - Portable `.dclscape` archives open as a copy: Save asks for a new .json file.
+  - New capabilities: dialog:allow-message, core:window:allow-set-title, core:window:allow-destroy.
+  - Browser sandbox: shortcuts, title and the unsaved-changes prompt checked. Desktop dialogs, overwrite and the close prompt still need checking in the built app (built, not verified).
+
+- [ ] OpenStreetMap requests (2026-12-07). overpass-api.de was answering "at capacity" (HTTP 502) for everyone, and the app retried every 60 s forever, hitting both servers each time. Changes:
+  - ground.ts `fetchNetwork` sorts errors into OsmError kinds (busy, rate, offline, other) and reads Retry-After.
+  - A server that reports busy or rate-limited rests at least 2 minutes, and the other server is asked first.
+  - The cache is keyed by area centre (v2), and any saved area within 1 km is reused; old v1 entries are still read.
+  - GroundTraffic backs off 1, 2, 4… up to 15 minutes, or longer if a server asks.
+  - The HUD chip says which kind of error it is and when it will retry.
+  - Checked in the sandbox with a mocked fetch: busy servers skipped, nearby and old cache hits with zero requests, Retry-After honoured. The HUD wording hasn't been seen on screen (built, not verified).
+
+## 0.4.9 fixes
+
+- [ ] Renderer crash, 2026-12-07 09:03, STATUS_ACCESS_VIOLATION, in the installed 0.4.8 app.
+  - The fault is inside WebView2's own msedge.dll (runtime 158.0.4370.61): a read from 0xffffffffffffffff on the renderer main thread.
+  - The dump is at %LOCALAPPDATA%\com.dclscape.app\EBWebView\Crashpad
+eports!e958ca-….dmp.
+  - The app window survived, but the page died; nothing reloads it.
+  - Added in lib.rs: `reload_on_renderer_crash` hooks ProcessFailed and reloads on RENDER_PROCESS_EXITED, at most 3 times a minute (webview2-com 0.39 / windows 0.62, Windows only). Verified in the installed 0.4.9: ending the renderer process brought a new one up and the window kept responding.
+  - Still open: why it crashed (GPU or memory pressure?). The PC also logged GPU hang (LiveKernelEvent 141) and bugcheck 124 reports at 08:34–08:40.
+- [ ] Building window lights jumped mid-shot (user's Miami dusk shot, 14–16 s). Two causes fixed in CityLights.ts:
+  - The window pattern was anchored to the camera's ECEF position mod 65,536 m, so every window jumped when the camera crossed one of those boundaries. It is now anchored to map ENU plus `patOff`, an offset to a fixed 0.1° geographic cell. It stays put across network reloads too.
+  - Window rows now count in absolute ellipsoidal height, not from the ground grid. Ground-grid refinements (more road heights sampled) ease in over about 1 s (`easeGround`) instead of snapping.
+  - Shader compiles in the sandbox. Not visually checked: it needs real tiles. Check the user's shot at 14–16 s (built, not verified).
+- [ ] Flight path pane (FlightPath.tsx):
+  - camera marker with a time label; the flown part of the path drawn solid
+  - OSM roads, rail and stations drawn behind the path (from `cityNet.net`, polled every 1 s); Target marker; scale bar; minimum 160 m span
+  - The user didn't want a separate time bar there: the playhead is instead a marker on the timeline ruler above (`.ruler-head`, shown in every view). Seen in the sandbox with real roads loaded (built, not verified by the user).
+- [ ] Dusk "staircase" lines over water/flat ground: the cause was DofPass, not the atmosphere. Where a 16 px tile's near-blur radius crossed 0.75 px, the near-field gather switched on (colour, α≈0.66) next to transparent black; the bilinear upsample of that non-premultiplied buffer darkened every such tile edge by ~15%. Unlit has no DoF, hence "absent in Unlit". Fixed in DofPass.ts: near field stored premultiplied (composite does `col*(1−a)+near`) and each source's coverage ramps in with its own CoC (smoothstep 0.75–2 px). Sandbox (dusk, flat test plane, 12.3 mm T2.8 focus 156 m): 280 seam pixels → 0; strong near blur (CoC −18 px) unchanged (0.04% mean diff). Check the user's Miami dusk shot in the desktop build (built, not verified).
+- [ ] atmospherePatch.ts also patches the raw GetSkyRadianceToPoint (KEEP/OVERRIDE): for ground-hitting rays below 2–5 km camera altitude, in-scatter = S(camera)·(1−T(d))/(1−T(ground)) instead of S(cam)−T·S(point). Removes concentric haze rings on flat water at dusk (sandbox: ~10k ring-edge pixels without it, 0 with it). After changing atmospherePatch.ts, delete node_modules/.vite and restart the dev server. Check it in the desktop build (built, not verified).
+
+## 0.4.8 fixes
+
+- [ ] Splats from photos: "Choose photos or video…" was hidden until an address was searched and picked. The panel (Splats tab → Create Splat from Photos) now always shows the picker; the scan goes at the current subject unless "Change…" picks another place. It lists which scan tools are installed (COLMAP, OpenSplat/Brush, FFmpeg) and has "Open tools folder" (…/com.dclscape.app/tools; unzipped releases there are found up to 4 folders deep, no PATH needed). COLMAP 4.2.1 CUDA and Brush 0.3.0 are in the real tools folder: the user copied them out of Claude's MSIX virtual copy on 2026-12-07 (298 files). Agents can't place files there from Claude's shell. Consider an in-app "Install tools" button that downloads them from the app itself. FFmpeg is on PATH. CLI options checked against both. Still needed: a first real scan from the user's photos. COLMAP runs feature extraction and matching with use_gpu 0 (CPU); consider enabling the GPU now that the CUDA build is here.
+- [ ] Batch Render labelled shots without saved export settings "PNG sequence" and rendered them as 8-bit PNG frames, unlike the Export dialog (MP4). Unsaved shots now render as MP4 (PNG if H.264 can't encode that size), labelled "MP4 · default" with a hint; saved ones show their format name.
+
+## 0.4.7 fixes (verified in the sandbox, check in the user's shots)
+
+- [ ] Staircase of dark dashes over water (worse in rain/overcast, seen everywhere at a low angle): Google tiles hang ~1 m vertical "skirts" from every tile and mesh edge, and water patches meet with plumb risers. Their normals are horizontal, so the atmosphere's sun lighting shaded them like walls. World.tsx `fixSkirtNormals` gives short plumb faces (free-hanging < 3 m, or any riser < 1.5 m) and UV-degenerate faces the surface normal. Port view: 468 dark-line pixels down to 5; ship hull and towers unchanged. Low garden walls (< 1.5 m) now shade like the ground beside them; watch for that.
+- [ ] Skyline "ghosting" (dotted orange halo around towers at dusk): takram clouds' temporal upscale (1 of 16 pixels per frame, then reprojection). Clouds now render at full resolution without temporal upscaling (Effects.tsx). Check fps with heavy cloud on the user's GPU.
+- [ ] Skyline and port unlit at night: the built-up factor was one number for the whole network, taken at its centre (0.05 at the port). CityLights now builds a local urban density grid (`urbanGrid`, 96 cells over ±3 km) and uses the 90th percentile beyond the map. Glass towers were also masked as water; the water mask now needs a near-flat surface. Distant windows are mottled per block instead of a flat glow; window luminance lowered (×8 / ×25). Port container yards stay dark (service roads aren't fetched).
+- [ ] Floating cars and cars rising into the sky: road heights took the first ray hit (ships, cranes, canopy, overpasses). Now the last hit (photogrammetry is a shell), first hit only on bridges. Not checked against the original shot.
+- [ ] HUD loading chip (top centre): "Loading roads & city lights" during the OSM fetch, "New area" while waiting, the error with retry, "Roads loaded · waiting for 3D tiles", then "Fitting traffic to terrain NN%" for road heights within 1.5 km. Height sampling runs at 8 ms/frame until the nearby roads are done, then 3 ms.
+
+## 0.4.6 fixes (verified in the sandbox, check in the user's shots)
+
+- [ ] Speckled "lights" on cloud edges and the horizon in daylight: takram's AerialPerspectiveEffect initialises cosSunAngularRadius to the radius (0.0047), not its cosine, so the sun-disc branch ran for half the sky and broke on screen derivatives. Effects.tsx re-sets `sunAngularRadius` to fix the uniform. Hot pixels went from ~1150 to 0. Check takram upgrades in case they fix it upstream.
+- [ ] Night window lights slid and flickered: they were measured from the camera's live AGL ray. CityLights now uses a world-fixed ground grid built from the sampled road heights (`groundMap`). A 20 m AGL jump changed 80k lit pixels before, 0 after.
+- [ ] Ground fog, birds, aircraft and unsampled road heights used the same live AGL: now `src/lib/stableGround.ts` (first sample per 700 m cell). The fog deck glides to a new cell's ground.
+- [ ] Tile cache raised from 0.3–0.4 GB to 2–3 GB (World.tsx), so tiles behind the camera stay loaded. Check memory on lower-end GPUs (user has an 8 GB RTX 3070).
+- [ ] Autofocus and click/F-key focus now read the rendered depth (`runtime.pickDistance`, DofPass.distanceAt), so birds, aircraft, cars and splats are focusable. Before, the ray only hit tiles and focused behind the bird.
+- [ ] Tilt-shift lenses (17/24/45/90/135, "Tilt-Shift" filter in the library). Values lensTilt, lensShift, tsRotate are keyframable. Shift = off-axis projection, tilt = Scheimpflug focal plane per pixel in the DoF CoC. Not exposed in the lens editor yet; no lens-model graphic for the tilt.
+- [ ] Traffic sim speed: groundSpeed and airSpeed (keyframable, integrated so ramps don't teleport) in the Simulation tab. Check a timelapse export.
+- [ ] The road network now loads around the camera when the subject is more than 2 km away (it used to load midway, where neither could see it).
+
+## Night, dusk and city lights (0.4.5)
+
+- [ ] City lights now work anywhere (src/render/CityLights.ts). Street pools come from OSM roads (`lit` tag; untagged roads only lit in built-up areas), window lights only on walls in the 65 m built-up strip beside roads, water masked out. The OSM network loads at night even with traffic off. Verified in the sandbox: Miami, Paris, Yosemite (dark). Check on the user's real shots and in small towns and suburbs.
+- [ ] Dusk artifacts (staircase over water, bars, blown frame): the root cause was the sun disc drawing below the horizon wherever tiles had gaps. AerialPerspective `sun` is now off below the horizon dip (Effects.tsx). Verified at the Miami port at -8.7°. Check in a Cinema S35 export.
+- [ ] Night metering protects highlights (MeterPass: the 98th-percentile cell sits ≤ ~3 EV over grey below ~3 cd/m²), plus a night key bias in exposure.ts. Miami night went from ISO 25600 to ~3800. Judge it on more scenes.
+- [ ] Grey half-frame veil with headlights: fixed by tent-filtering the glare halo's coarse mips (GlarePass) and a distance-based depth lift for vehicles, so the takram lighting mask doesn't leak tile albedo (GroundTraffic `depthLift`). Verified in the sandbox. Re-check the user's carstest-style shot in an export.
+- [ ] Thin horizontal anamorphic streaks over the water at night (seen with ana-c40). Maybe soften the streak on many small sources.
+- [ ] Stars read as hot pixels at night. Check their brightness and size against the exposure.
+- [ ] Export speed: DoF sample count scales with supersampling, the sample pattern rotates per sub-frame, and DoF and glare are skipped while tiles settle (`runtime.exportWarm`). Run an export to confirm nothing changed visually (built, not verified).
+- [ ] With "Burn map credit" off, the Output tab shows copy-and-paste credits (RightPanel `CreditCopy`). Verified in the sandbox.
+
+## Cameras and lenses
+
+- [ ] Historical looks: check film grain and B&W response, tape dropouts, chroma bleed and head-switching noise in exports. Period lenses (vintage-16-zoom, eng-servo-zoom, camcorder-zoom) and four Look presets exist (built, not verified).
+- [ ] Interlacing: verified in the preview (combing only on motion, clean when static). Still check an exported 29.97 SD clip, where fields are rendered 1/59.94 s apart.
+- [ ] Ask the user which other specific cameras or lenses they want. They said they'd asked for "additional cameras and lenses" beyond the historical ones, maybe in another session.
+- [ ] "Anamorphic" was shown on a camera body. It belongs to lenses only (built, not verified).
+
+## Optics realism
+
+- [ ] Lens dirt: defocus now follows optics (radius ≈ f²/(2·N·x·H), iris-shaped, mip-sampled; GlarePass + Effects). Check its look against real backlit dust (built, not verified).
+- [ ] Lens flares (GlarePass + Effects): ghosts now show dispersion fringes, cat's-eye clipping off-axis, and a mix of sharp, soft and ring ghosts. A sun just outside the frame (up to ~10° beyond it, falling off) still makes ghosts and veiling glare. Sun visibility through clouds comes from the clouds' shadow map at the camera (1x1 GPU probe). Checked at low res in the sandbox; judge it in a full-res export with real tiles, and tune the 57k sun-energy constant if off-frame ghosts look too strong or weak next to in-frame ones (built, not verified).
+- [ ] Focus peaking now judges sharpness in delivery-resolution pixels, not preview pixels (built, not verified).
+- [ ] Rain: the cause was the visibility floor turning distant drops into round specks. Unresolved drops now fade out (PrecipPass), so only real streaks show. Verified in the sandbox at 1/48 and 1/500. Check snow still looks right and rain on real tiles.
+
+## Controls and workflow
+
+- [ ] A/D should strafe, and Shift should fly much faster (built, not verified).
+- [ ] FPV momentum removed: velocity turns with mouse look, and it stops in ~0.3 s at any boost (src/sim/flight.ts). The user found the old drift annoying; don't add inertia back (built, not verified).
+- [ ] The scroll wheel zooms zoom lenses in FPV/chase; with a prime, or with Ctrl held, it sets fly speed (built, not verified).
+- [ ] Tilt and roll sliders are far too sensitive (built, not verified).
+- [ ] Platform, shake amount and shake fine-tuning are now one "Platform & Motion" section in the Flight tab (moved out of Camera). Check the user is happy with it.
+- [ ] Timeline playhead vs keyframes: an 8 px row offset was fixed. Check after resizing and scrolling.
+- [ ] Auto-key while playing, to record a flight (built, not verified).
+- [ ] Location search: queries are normalised ("14e jackson" → "14 e jackson"), house-number matches rank first, and Enter falls back to Nominatim when Photon misses an address (src/ui/LeftPanel.tsx). Watch for other address formats that still fail.
+- [ ] UI: keep polishing the edge-lit glass look and the motion-graphics onboarding.
+
+## Ground traffic and trains
+
+- [ ] Check the rebuilt vehicles and trains (src/render/vehicleModels.ts and GroundTraffic.tsx) close up on real Google tiles, day and night. Only the keyless sandbox has been tested.
+- [ ] Vehicles should sit on the road surface (no floating), and the shadow decals should line up on the tiles.
+- [ ] Performance with about 11k cars at the maximum density setting.
+
+## Splats
+
+- [ ] Final phone-photo and HEIC acceptance test with live 3D tiles. Then review the seam in an exported shot from several angles.
+
+## Releases
+
+- [ ] Build and smoke-test the universal macOS DMG on a Mac.
+
+## Decided against (don't re-propose)
+
+- Splats generated from Google 3D Tiles: Google's terms forbid it, even with attribution.
+- Splats from USGS lidar: legal, but top-down only, so they're worse than the tiles for drone shots.
