@@ -85,6 +85,8 @@ jobs:
       - name: Write the update manifest
         run: |
           set -euo pipefail
+          # multi-path artifacts keep their subfolders (dmg/, macos/); flatten them
+          find out -mindepth 2 -type f -exec mv -t out {} +
           version="$(node -p 'require("./package.json").version')"
           VERSION="$version" REPO="$GITHUB_REPOSITORY" node <<'JS'
           const fs = require('fs')
