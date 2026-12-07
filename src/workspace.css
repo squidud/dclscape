@@ -270,3 +270,11 @@ input:focus, select:focus { border-color: var(--line-2); box-shadow: 0 0 0 2px r
   .tour-orbit-cross { transform: rotate(39deg) scaleY(.55); }
   .tour-orbit-horizon { transform: scaleY(.23); }
 }
+
+/* scan tool install progress */
+.tool-install { display: grid; gap: 5px; margin-top: 8px; color: var(--text-2); }
+.tool-install .bar { height: 2px; background: var(--bg4); overflow: hidden; }
+.tool-install .bar span { display: block; height: 100%; background: var(--text); transition: width .25s; }
+.tool-install .bar span.indeterminate { width: 30% !important; animation: tool-busy 1.2s ease-in-out infinite; }
+@keyframes tool-busy { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) { .tool-install .bar span.indeterminate { animation: none; width: 100% !important; opacity: .4; } }

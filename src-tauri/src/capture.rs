@@ -83,6 +83,10 @@ pub fn init_tools_dir(app: &AppHandle) {
     }
 }
 
+pub(crate) fn tools_dir() -> Option<PathBuf> {
+    TOOLS_DIR.get().cloned()
+}
+
 /// Find `name` in `dir` or its subfolders (release zips nest a version folder and bin/).
 fn find_in(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
     let direct = dir.join(name);
@@ -101,7 +105,7 @@ fn find_in(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
     subdirs.iter().find_map(|d| find_in(d, name, depth - 1))
 }
 
-fn locate_tool(program: &str) -> Option<PathBuf> {
+pub(crate) fn locate_tool(program: &str) -> Option<PathBuf> {
     let name = if cfg!(windows) {
         format!("{program}.exe")
     } else {
@@ -313,7 +317,7 @@ impl Job<'_> {
             command.creation_flags(0x08000000);
         }
         let mut child = command.spawn().map_err(|e| {
-            format!("Could not launch {program}. Install it on PATH or unzip it into the DCLScape tools folder (Splats → Create Splat → Open tools folder). {e}")
+            format!("Could not launch {program}. Use Install scan tools in Splats → Create Splat from Photos. {e}")
         })?;
         loop {
             if self.check().is_err() {

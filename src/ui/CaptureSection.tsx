@@ -36,11 +36,37 @@ export const CaptureSection: FC = () => {
   const [iterations, setIterations] = useState(7000)
   const [tools, setTools] = useState<Tools | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [install, setInstall] = useState<{ message: string; done: number; total: number } | null>(null)
+  const [homebrew, setHomebrew] = useState(true)
   const job = useRef<string | null>(null)
   const live = useRef(true)
   const captures = useStore(s => s.production?.captures)
   const currentSplat = useStore(s => s.project.source.splat)
-  const checkTools = (): void => { void invoke<Tools>('capture_tools').then(t => { if (live.current) setTools(t) }).catch((e: unknown) => { console.warn('capture_tools', e) }) }
+  const checkTools = (): Promise<Tools | null> => {
+    void invoke<boolean>('has_homebrew').then(h => { if (live.current) setHomebrew(h) }).catch(() => {})
+    return invoke<Tools>('capture_tools').then(t => { if (live.current) setTools(t); return t }).catch((e: unknown) => { console.warn('capture_tools', e); return null })
+  }
+  const ready = (t: Tools | null): boolean => t != null && t.colmap && (t.opensplat || t.brush)
+
+  /** Download and install whatever scan tools are missing; true when ready to scan. */
+  async function installTools(): Promise<boolean> {
+    setError('')
+    setInstall({ message: 'Checking what is needed', done: 0, total: 0 })
+    let stop: (() => void) | undefined
+    try {
+      stop = await listen<{ tool: string; message: string; done: number; total: number }>('tools-progress', ({ payload }) => {
+        if (live.current) setInstall({ message: payload.message, done: payload.done, total: payload.total })
+      })
+      await invoke('install_capture_tools')
+      const t = await checkTools()
+      if (!ready(t)) throw new Error('The tools installed, but COLMAP or the splat trainer still isn\'t found. Use Open tools folder to check.')
+      return true
+    } catch (e) {
+      if (live.current) setError(errorText(e))
+      void checkTools()
+      return false
+    } finally { stop?.(); if (live.current) setInstall(null) }
+  }
   useEffect(() => {
     live.current = true
     if (isTauri()) checkTools()
@@ -94,6 +120,11 @@ export const CaptureSection: FC = () => {
 
   async function train(): Promise<void> {
     if (job.current != null) return
+    // missing tools (or FFmpeg for video/HEIC): install them first
+    const wantsFfmpeg = paths.some(p => /\.(mov|mp4|m4v|mkv|webm|heic|heif)$/i.test(p))
+    if (!ready(tools) || (wantsFfmpeg && tools?.ffmpeg !== true)) {
+      if (!await installTools()) return
+    }
     const target = site ?? subjectSite()
     const id = crypto.randomUUID()
     const start = currentProduction()
@@ -154,7 +185,8 @@ export const CaptureSection: FC = () => {
   if (!isTauri()) return null
   const busy = stage !== ''
   const trainer = tools == null ? null : tools.opensplat ? 'OpenSplat' : tools.brush ? 'Brush' : null
-  const toolsReady = tools != null && tools.colmap && trainer != null
+  const toolsReady = ready(tools)
+  const allTools = toolsReady && tools?.ffmpeg === true
   const needsFfmpeg = paths.some(p => /\.(mov|mp4|m4v|mkv|webm|heic|heif)$/i.test(p))
   const where = site ?? subjectSite()
   return (
@@ -163,18 +195,25 @@ export const CaptureSection: FC = () => {
       {tools != null && (
         <div className={toolsReady ? 'hint' : 'hint warn'}>
           <span className="tool-status">Scan tools: <Have ok={tools.colmap}>COLMAP</Have> <Have ok={trainer != null}>{trainer ?? 'Trainer (OpenSplat or Brush)'}</Have> <Have ok={tools.ffmpeg}>{tools.ffmpeg ? 'FFmpeg' : 'FFmpeg (only for video and HEIC)'}</Have></span>
-          {!toolsReady && <>
-            <br />Scanning needs COLMAP and a splat trainer. Download COLMAP (github.com/colmap/colmap/releases, the Windows CUDA zip) and Brush (github.com/ArthurBrussee/brush/releases), then unzip both into the tools folder.
+          {!allTools && install == null && <>
+            <br />{toolsReady ? 'FFmpeg is only needed for video and HEIC photos.' : 'Scanning needs COLMAP and a splat trainer.'} Install scan tools gets everything that's missing{homebrew ? '' : ' (on a Mac, COLMAP and FFmpeg come from Homebrew, so install Homebrew first)'}.
           </>}
+          {install != null && <div className="tool-install" role="status">
+            <span>{install.message}{install.total > 0 ? ` · ${(install.done / 1e6).toFixed(0)} of ${(install.total / 1e6).toFixed(0)} MB` : ''}</span>
+            <div className="bar"><span style={{ width: install.total > 0 ? `${Math.min(100, install.done / install.total * 100)}%` : '100%' }} className={install.total > 0 ? '' : 'indeterminate'} /></div>
+          </div>}
           <div className="btn-row">
+            {!allTools && install == null && !homebrew && <button onClick={() => void invoke('install_homebrew').catch(e => setError(errorText(e)))} title="Opens Terminal with Homebrew's installer; it asks for your Mac password there">Install Homebrew</button>}
+            {!allTools && install == null && <button className="primary" disabled={busy} onClick={() => void installTools()}>Install scan tools</button>}
+            {install != null && <button onClick={() => void invoke('cancel_tool_install').catch(() => {})}>Cancel</button>}
             <button onClick={() => void invoke('open_tools_folder').catch(e => setError(errorText(e)))}>Open tools folder</button>
-            <button onClick={checkTools}>Check again</button>
+            {install == null && <button onClick={() => void checkTools()}>Check again</button>}
           </div>
         </div>
       )}
       <div className="btn-row">
         <button disabled={busy} onClick={() => void chooseMedia()}>Choose photos or video…</button>
-        <button disabled={busy || paths.length === 0 || !toolsReady} title={!toolsReady ? 'Install the scan tools first' : paths.length === 0 ? 'Choose photos or a video first' : ''} onClick={() => void train()}>Create scan</button>
+        <button disabled={busy || install != null || paths.length === 0} title={paths.length === 0 ? 'Choose photos or a video first' : !toolsReady ? 'Installs the scan tools first, then scans' : ''} onClick={() => void train()}>Create scan</button>
       </div>
       {paths.length > 0 && <p className="hint">{paths.length === 1 ? basename(paths[0]) : `${paths.length} files selected`}{needsFfmpeg && tools != null && !tools.ffmpeg ? ' · video/HEIC needs FFmpeg' : ''}</p>}
       <p className="hint">Placed at: {site == null ? 'the current subject' : where.name} · {where.lat.toFixed(5)}, {where.lon.toFixed(5)}{' '}

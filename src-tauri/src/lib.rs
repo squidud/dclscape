@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use tauri::Manager;
 mod capture;
+mod tool_install;
 
 /// The webview's localStorage is not a reliable place for app state: WebView2
 /// batches and rate-limits its writes, so state written shortly before the app
@@ -171,7 +172,8 @@ pub fn run() {
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_process::init())
     .manage(capture::CaptureJobs::default())
-    .invoke_handler(tauri::generate_handler![write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder])
+    .manage(tool_install::ToolInstall::default())
+    .invoke_handler(tauri::generate_handler![write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::cancel_tool_install, tool_install::has_homebrew, tool_install::install_homebrew])
     .setup(|app| {
       capture::init_tools_dir(app.handle());
       #[cfg(windows)]
