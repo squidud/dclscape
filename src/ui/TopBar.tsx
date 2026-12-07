@@ -5,7 +5,7 @@ import { currentProduction, signature } from '../state/production'
 import { loadRecent, newProject, openProject, openRecent, saveProject, windowTitle } from '../state/projectFile'
 import { ProjectsDialog } from './ProjectsDialog'
 import { packProject } from '../lib/projectArchive'
-import { CircleHelp, FolderOpen, Save, ScanLine } from 'lucide-react'
+import { CircleHelp, FolderOpen, MapPin, Save, ScanLine } from 'lucide-react'
 
 export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
   const name = useStore(s => s.project.name)
@@ -60,13 +60,13 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
       </div>
       <div className="menu">
         <button onClick={() => setProjectsOpen(true)}><FolderOpen size={15} /> Project & Shots</button>
-        <button disabled={locked || saving} onClick={() => void save()} title={filePath != null ? `Save to ${filePath} (Ctrl+S)` : 'Save (Ctrl+S) · Save As: Ctrl+Shift+S'}><Save size={14} /> Save{dirty ? ' •' : ''}</button>
+        <button disabled={locked || saving} onClick={() => void save()} title={filePath != null ? `Save to ${filePath} (Ctrl+S)` : 'Save (Ctrl+S) · Save As: Ctrl+Shift+S'}><Save size={14} /> Save{dirty && <i className="dirty-dot" aria-label="unsaved changes" />}</button>
         <span className="sep" />
         <button disabled={!canUndo} onClick={() => getState().undo()} title="Ctrl+Z">Undo</button>
         <button disabled={!canRedo} onClick={() => getState().redo()} title="Ctrl+Shift+Z">Redo</button>
       </div>
       <input className="shot-name" value={name} onChange={e => set(() => ({ name: e.target.value }), false)} />
-      <span className="loc-name">📍 {location}</span>
+      <span className="loc-name"><MapPin size={13} strokeWidth={1.8} />{location}</span>
       <div className="spacer" />
       {status !== '' && <span className="status" onClick={() => getState().setUI({ status: '' })}>{status}</span>}
       <button className="top-tool" onClick={() => getState().setUI({ leftTab: 'splats' })}><ScanLine size={16} /> Splats</button>

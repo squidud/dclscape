@@ -1,3 +1,4 @@
+import { Circle, Square } from 'lucide-react'
 import { useEffect, useState, type FC } from 'react'
 
 import { getState, useStore, type ExposureMode, type FocusMode } from '../state/store'
@@ -306,7 +307,7 @@ const MotionTab: FC = () => {
           <Slider value={p.flySpeed ?? 1} min={0.1} max={20} log step={0.01} format={x => `×${x < 1 ? x.toFixed(2) : x.toFixed(1)}`} onChange={x => set(() => ({ flySpeed: x }), false)} />
         </Row>
         <Row label="Record flight" hint="Plays the timeline and records what you fly as keyframes (R)">
-          <button className={ui.recording ? 'danger' : ''} disabled={ui.viewMode === 'orbit'} onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }))}>{ui.recording ? '■ Stop' : '● Record'}</button>
+          <button className={ui.recording ? 'danger' : ''} disabled={ui.viewMode === 'orbit'} onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }))}>{ui.recording ? <><Square size={10} fill="currentColor" /> Stop</> : <><Circle size={10} fill="currentColor" className="rec-dot" /> Record</>}</button>
         </Row>
         <Row label="Auto-key" hint="Record finished camera moves and slider changes as keyframes at the playhead"><Toggle value={ui.autoKey} onChange={b => setUI({ autoKey: b })} /></Row>
       </Section>

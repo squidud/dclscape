@@ -27,7 +27,6 @@ export interface QuickPreset {
   id: string
   name: string
   category: PresetCategory
-  icon: string // tiny glyph for the card
   description: string
   build: (ctx: PresetContext) => PresetResult
 }
@@ -95,7 +94,7 @@ const pilot = (res: ReturnType<typeof flyMove>, extra: Partial<PresetResult> = {
 
 const PILOT_PRESETS: QuickPreset[] = [
   {
-    id: 'opOrbit', name: 'Operated Orbit', category: 'Pilot', icon: '◠',
+    id: 'opOrbit', name: 'Operated Orbit', category: 'Pilot',
     description: 'A real pilot’s POI arc: the drone eases into a 70° orbit and settles out, the operator keeps the subject framed by hand.',
     build: ctx => {
       const { r, a0, h } = orbitCtx(ctx)
@@ -106,7 +105,7 @@ const PILOT_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'opReveal', name: 'Reveal Over Obstacle', category: 'Pilot', icon: '⌒',
+    id: 'opReveal', name: 'Reveal Over Obstacle', category: 'Pilot',
     description: 'Low, level approach looking ahead; climbs over the foreground and the operator tilts down late to find the subject.',
     build: ctx => {
       const { r, a0 } = orbitCtx(ctx)
@@ -124,7 +123,7 @@ const PILOT_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'opTrack', name: 'Tracking Pass', category: 'Pilot', icon: '⇉',
+    id: 'opTrack', name: 'Tracking Pass', category: 'Pilot',
     description: 'Fly a straight line past the subject at speed; the operator pans to hold it as you go by — big parallax, real pan lag.',
     build: ctx => {
       const { r, a0, h } = orbitCtx(ctx)
@@ -137,7 +136,7 @@ const PILOT_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'opHeli', name: 'Heli Banking Pass', category: 'Pilot', icon: '🚁',
+    id: 'opHeli', name: 'Heli Banking Pass', category: 'Pilot',
     description: 'Helicopter runs in fast on a long lens, banks around the subject and exits; gyro-stabilised mount with a hint of bank in the horizon.',
     build: ctx => {
       const { r, a0 } = orbitCtx(ctx)
@@ -149,7 +148,7 @@ const PILOT_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'opFpvDive', name: 'FPV Building Dive', category: 'Pilot', icon: '⤓',
+    id: 'opFpvDive', name: 'FPV Building Dive', category: 'Pilot',
     description: 'Freestyle line: climb at the subject, crest it, dive down the far side and pull out low and fast. Camera is hard-mounted — horizon banks with the quad.',
     build: ctx => {
       const { r, a0 } = orbitCtx(ctx)
@@ -162,7 +161,7 @@ const PILOT_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'opPullUp', name: 'Low Run & Pull-Up', category: 'Pilot', icon: '⤴',
+    id: 'opPullUp', name: 'Low Run & Pull-Up', category: 'Pilot',
     description: 'Skim in low and fast toward the subject, pull up hard and tilt the gimbal down to hold it as you arrive overhead.',
     build: ctx => {
       const { r, a0 } = orbitCtx(ctx)
@@ -172,7 +171,7 @@ const PILOT_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'opHover', name: 'Hover & Pan', category: 'Pilot', icon: '↔',
+    id: 'opHover', name: 'Hover & Pan', category: 'Pilot',
     description: 'GPS hover with a slow operator pan across the subject: the craft drifts a little, the pan eases in and out.',
     build: ctx => {
       const { r, a0, h } = orbitCtx(ctx)
@@ -191,7 +190,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
   ...PILOT_PRESETS,
   // --- Motion ---------------------------------------------------------------
   {
-    id: 'orbit360', name: 'Orbit 360°', category: 'Motion', icon: '⟳',
+    id: 'orbit360', name: 'Orbit 360°', category: 'Motion',
     description: 'Full circle around the subject at constant height and distance.',
     build: ctx => {
       const d = Math.max(ctx.duration, 16)
@@ -203,7 +202,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'orbitSlow', name: 'Slow Arc', category: 'Motion', icon: '◜',
+    id: 'orbitSlow', name: 'Slow Arc', category: 'Motion',
     description: 'A gentle 45° parallax arc — the classic establishing move.',
     build: ctx => {
       const d = ctx.duration
@@ -215,7 +214,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'pushIn', name: 'Push-In', category: 'Motion', icon: '→',
+    id: 'pushIn', name: 'Push-In', category: 'Motion',
     description: 'Fly straight toward the subject, closing 60% of the distance.',
     build: ctx => {
       const d = ctx.duration
@@ -227,7 +226,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'truck', name: 'Lateral Track', category: 'Motion', icon: '⇆',
+    id: 'truck', name: 'Lateral Track', category: 'Motion',
     description: 'Slide sideways past the subject with locked heading — strong parallax.',
     build: ctx => {
       const d = ctx.duration
@@ -245,7 +244,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'pedestal', name: 'Pedestal Rise', category: 'Motion', icon: '↑',
+    id: 'pedestal', name: 'Pedestal Rise', category: 'Motion',
     description: 'Vertical climb with locked framing: rise over the foreground into the skyline.',
     build: ctx => {
       const d = ctx.duration
@@ -257,7 +256,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'craneTilt', name: 'Crane Up, Tilt Down', category: 'Motion', icon: '⤴',
+    id: 'craneTilt', name: 'Crane Up, Tilt Down', category: 'Motion',
     description: 'Rise while tilting down to keep the subject centred.',
     build: ctx => {
       const d = ctx.duration
@@ -269,7 +268,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'dollyZoom', name: 'Dolly Zoom', category: 'Motion', icon: '⊚',
+    id: 'dollyZoom', name: 'Dolly Zoom', category: 'Motion',
     description: 'Push in while zooming out so the subject holds size and the world warps.',
     build: ctx => {
       const d = ctx.duration
@@ -290,7 +289,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
   },
   // --- Reveal ---------------------------------------------------------------
   {
-    id: 'pullBack', name: 'Pull-Back Reveal', category: 'Reveal', icon: '⇱',
+    id: 'pullBack', name: 'Pull-Back Reveal', category: 'Reveal',
     description: 'Start tight and low on the subject, pull back and up to reveal the landscape.',
     build: ctx => {
       const d = ctx.duration
@@ -302,7 +301,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'dronie', name: 'Dronie', category: 'Reveal', icon: '↖',
+    id: 'dronie', name: 'Dronie', category: 'Reveal',
     description: 'Fly backwards and up and away while locked on the subject.',
     build: ctx => {
       const d = ctx.duration
@@ -314,7 +313,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'tiltUpReveal', name: 'Tilt-Up Reveal', category: 'Reveal', icon: '⤒',
+    id: 'tiltUpReveal', name: 'Tilt-Up Reveal', category: 'Reveal',
     description: 'Start looking at the ground, fly forward and tilt up to reveal the horizon.',
     build: ctx => {
       const d = ctx.duration
@@ -327,7 +326,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'riseOverRidge', name: 'Rise Over Ridge', category: 'Reveal', icon: '⛰',
+    id: 'riseOverRidge', name: 'Rise Over Ridge', category: 'Reveal',
     description: 'Low approach that climbs to clear the foreground and reveal what lies beyond.',
     build: ctx => {
       const d = ctx.duration
@@ -343,7 +342,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
   },
   // --- Aerial classics -----------------------------------------------------
   {
-    id: 'topDownRise', name: "God's-Eye Rise", category: 'Aerial Classic', icon: '◎',
+    id: 'topDownRise', name: "God's-Eye Rise", category: 'Aerial Classic',
     description: 'Straight-down shot ascending above the subject with a slow rotation.',
     build: ctx => {
       const d = ctx.duration
@@ -354,7 +353,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'topDownTrack', name: 'Top-Down Track', category: 'Aerial Classic', icon: '▦',
+    id: 'topDownTrack', name: 'Top-Down Track', category: 'Aerial Classic',
     description: 'Nadir view gliding across the landscape like a map.',
     build: ctx => {
       const d = ctx.duration
@@ -367,7 +366,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'flyover', name: 'Flyover', category: 'Aerial Classic', icon: '✈',
+    id: 'flyover', name: 'Flyover', category: 'Aerial Classic',
     description: 'Pass directly over the subject, tilting down to follow it as you go.',
     build: ctx => {
       const d = ctx.duration
@@ -384,7 +383,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'heliApproach', name: 'Helicopter Approach', category: 'Aerial Classic', icon: '🚁',
+    id: 'heliApproach', name: 'Helicopter Approach', category: 'Aerial Classic',
     description: 'Long-lens approach from far out with a stabilised heli gimbal.',
     build: ctx => {
       const d = Math.max(ctx.duration, 12)
@@ -400,7 +399,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'fpvDive', name: 'FPV Dive', category: 'Aerial Classic', icon: '⤵',
+    id: 'fpvDive', name: 'FPV Dive', category: 'Aerial Classic',
     description: 'Freestyle FPV plunge: steep dive, bank and pull-out at the base.',
     build: ctx => {
       const d = Math.min(ctx.duration, 8)
@@ -418,7 +417,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   {
-    id: 'vertigoTele', name: 'Telephoto Parallax', category: 'Aerial Classic', icon: '⌖',
+    id: 'vertigoTele', name: 'Telephoto Parallax', category: 'Aerial Classic',
     description: 'Long lens from far away, small arc: compressed, monumental parallax.',
     build: ctx => {
       const d = ctx.duration
@@ -434,45 +433,45 @@ export const QUICK_PRESETS: QuickPreset[] = [
     },
   },
   // --- Time & weather ------------------------------------------------------
-  { id: 'goldenHour', name: 'Golden Hour', category: 'Time & Weather', icon: '☀', description: 'Low warm sun about an hour before sunset.', build: () => ({ values: { timeOfDay: 18.6, coverage: 0.25, haze: 0.25, fog: 0, rain: 0, snow: 0 } }) },
-  { id: 'blueHour', name: 'Blue Hour', category: 'Time & Weather', icon: '☾', description: 'Just after sunset: deep blue ambient light.', build: () => ({ values: { timeOfDay: 20.4, coverage: 0.15, haze: 0.2, rain: 0, snow: 0 } }) },
-  { id: 'harshNoon', name: 'Midday Sun', category: 'Time & Weather', icon: '◉', description: 'High contrast overhead sun with fair-weather cumulus.', build: () => ({ values: { timeOfDay: 12.8, coverage: 0.3, haze: 0.1, fog: 0, rain: 0, snow: 0 } }) },
+  { id: 'goldenHour', name: 'Golden Hour', category: 'Time & Weather', description: 'Low warm sun about an hour before sunset.', build: () => ({ values: { timeOfDay: 18.6, coverage: 0.25, haze: 0.25, fog: 0, rain: 0, snow: 0 } }) },
+  { id: 'blueHour', name: 'Blue Hour', category: 'Time & Weather', description: 'Just after sunset: deep blue ambient light.', build: () => ({ values: { timeOfDay: 20.4, coverage: 0.15, haze: 0.2, rain: 0, snow: 0 } }) },
+  { id: 'harshNoon', name: 'Midday Sun', category: 'Time & Weather', description: 'High contrast overhead sun with fair-weather cumulus.', build: () => ({ values: { timeOfDay: 12.8, coverage: 0.3, haze: 0.1, fog: 0, rain: 0, snow: 0 } }) },
   {
-    id: 'sunsetLapse', name: 'Sunset Timelapse', category: 'Time & Weather', icon: '◒',
+    id: 'sunsetLapse', name: 'Sunset Timelapse', category: 'Time & Weather',
     description: 'Sun sets over the shot duration — pair with any motion for a hyperlapse.',
     build: ctx => ({ tracks: { timeOfDay: [k(0, 18.2, 'linear'), k(ctx.duration, 20.6, 'linear')] }, values: { coverage: 0.3 } }),
   },
   {
-    id: 'sunriseLapse', name: 'Sunrise Timelapse', category: 'Time & Weather', icon: '◓',
+    id: 'sunriseLapse', name: 'Sunrise Timelapse', category: 'Time & Weather',
     description: 'From pre-dawn blue to morning light with fog burning off.',
     build: ctx => ({ tracks: { timeOfDay: [k(0, 4.9, 'linear'), k(ctx.duration, 7.4, 'linear')], fog: [k(0, 0.7, 'ease'), k(ctx.duration, 0.05, 'ease')] } }),
   },
   {
-    id: 'stormRoll', name: 'Storm Rolls In', category: 'Time & Weather', icon: '⛈',
+    id: 'stormRoll', name: 'Storm Rolls In', category: 'Time & Weather',
     description: 'Clouds build to overcast with towering cells; rain arrives at the end.',
     build: ctx => ({
       project: { cloudType: 'cumulonimbus' },
       tracks: { coverage: [k(0, 0.25, 'ease'), k(ctx.duration, 0.85, 'ease')], rain: [k(0, 0, 'ease'), k(ctx.duration * 0.6, 0, 'ease'), k(ctx.duration, 0.7, 'ease')], wind: [k(0, 0.3), k(ctx.duration, 0.9)] },
     }),
   },
-  { id: 'overcast', name: 'Overcast', category: 'Time & Weather', icon: '☁', description: 'Flat, soft light under a low stratus deck.', build: () => ({ project: { cloudType: 'stratus' }, values: { coverage: 0.85, haze: 0.35, rain: 0, snow: 0 } }) },
-  { id: 'morningFog', name: 'Morning Fog', category: 'Time & Weather', icon: '≋', description: 'Low sun and ground fog hugging the terrain.', build: () => ({ values: { timeOfDay: 7.2, fog: 0.75, haze: 0.5, coverage: 0.15, rain: 0 } }) },
-  { id: 'snowfall', name: 'Snowfall', category: 'Time & Weather', icon: '❄', description: 'Grey sky with steady falling snow.', build: () => ({ project: { cloudType: 'stratus' }, values: { coverage: 0.9, snow: 0.7, rain: 0, haze: 0.45, kelvin: 6200 } }) },
-  { id: 'rainy', name: 'Rain', category: 'Time & Weather', icon: '☂', description: 'Overcast with steady rain streaks and wet haze.', build: () => ({ project: { cloudType: 'stratus' }, values: { coverage: 0.95, rain: 0.6, snow: 0, haze: 0.5, wind: 0.5 } }) },
-  { id: 'cirrus', name: 'High Cirrus', category: 'Time & Weather', icon: '〰', description: 'Clear lower sky with wispy high-altitude cloud.', build: () => ({ project: { cloudType: 'cirrus' }, values: { coverage: 0.5, haze: 0.1 } }) },
+  { id: 'overcast', name: 'Overcast', category: 'Time & Weather', description: 'Flat, soft light under a low stratus deck.', build: () => ({ project: { cloudType: 'stratus' }, values: { coverage: 0.85, haze: 0.35, rain: 0, snow: 0 } }) },
+  { id: 'morningFog', name: 'Morning Fog', category: 'Time & Weather', description: 'Low sun and ground fog hugging the terrain.', build: () => ({ values: { timeOfDay: 7.2, fog: 0.75, haze: 0.5, coverage: 0.15, rain: 0 } }) },
+  { id: 'snowfall', name: 'Snowfall', category: 'Time & Weather', description: 'Grey sky with steady falling snow.', build: () => ({ project: { cloudType: 'stratus' }, values: { coverage: 0.9, snow: 0.7, rain: 0, haze: 0.45, kelvin: 6200 } }) },
+  { id: 'rainy', name: 'Rain', category: 'Time & Weather', description: 'Overcast with steady rain streaks and wet haze.', build: () => ({ project: { cloudType: 'stratus' }, values: { coverage: 0.95, rain: 0.6, snow: 0, haze: 0.5, wind: 0.5 } }) },
+  { id: 'cirrus', name: 'High Cirrus', category: 'Time & Weather', description: 'Clear lower sky with wispy high-altitude cloud.', build: () => ({ project: { cloudType: 'cirrus' }, values: { coverage: 0.5, haze: 0.1 } }) },
   // --- Looks ----------------------------------------------------------------
-  { id: 'lookFilmNews', name: '1960s B&W News Helicopter', category: 'Look', icon: '◐', description: '16 mm monochrome film, an open-door mount, and a 4:3 frame.', build: () => ({ project: { bodyId: 'film-16-bw', lensId: 'vintage-16-zoom', rigId: 'heli-door', fps: 24, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 1.4, bloom: 0.35 }, values: { focal: 25, iso: 160, shake: 1, tstop: 5.6 } }) },
-  { id: 'lookTape', name: '1980s Composite Tape Camcorder', category: 'Look', icon: '▤', description: 'Soft luma, delayed color, tape noise, and a 4:3 frame.', build: () => ({ project: { bodyId: 'tape-composite', lensId: 'camcorder-zoom', rigId: 'heli-door', fps: 29.97, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 0.25, bloom: 0.25 }, values: { focal: 6, iso: 100, shake: 0.85 } }) },
-  { id: 'lookEng', name: '1990s Interlaced ENG Helicopter', category: 'Look', icon: '▧', description: 'Two exposure fields per frame with a stabilized news helicopter mount.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'eng-servo-zoom', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 0.3, bloom: 0.25 }, values: { focal: 30, iso: 320, shake: 0.75 } }) },
-  { id: 'lookSdHeli', name: '2000s SD Broadcast Helicopter', category: 'Look', icon: '▥', description: 'Gyro-stabilized ball on a news helicopter: long 2/3" servo zoom, interlaced SD, warm broadcast color.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'eng-servo-zoom', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'sd43', displayTransform: 'aces', grain: 0.2, bloom: 0.3 }, values: { focal: 90, iso: 320, shake: 0.5, kelvin: 5200 } }) },
-  { id: 'lookBlockbuster', name: 'Blockbuster Anamorphic', category: 'Look', icon: '▭', description: '2x anamorphic, blue streak flares, 2.39 scope, cine drone.', build: () => ({ project: { bodyId: 'cinema-s35-43', lensId: 'ana-c40', resolutionId: 'scope4k', rigId: 'cine-octo', grain: 0.4, bloom: 0.6 }, values: { focal: 40 } }) },
-  { id: 'lookDoc', name: 'Documentary Drone', category: 'Look', icon: '▣', description: 'Pro drone 4/3, clean and natural, UHD.', build: () => ({ project: { bodyId: 'pro-drone', lensId: 'drone-43-24', resolutionId: 'uhd', rigId: 'gimbal-pro', displayTransform: 'agx', grain: 0.3, bloom: 0.4 }, values: { focal: 12.3 } }) },
-  { id: 'lookVintage', name: '70s Vintage', category: 'Look', icon: '◐', description: 'Low-contrast glass, warm flares, heavy grain, heli door shake.', build: () => ({ project: { bodyId: 'heli-s35', lensId: 'super-speed-25', rigId: 'heli-door', displayTransform: 'filmic-soft', grain: 1.2, bloom: 0.9 }, values: { focal: 25, kelvin: 4800 } }) },
-  { id: 'lookNatGeo', name: 'Wildlife Heli Tele', category: 'Look', icon: '◭', description: 'Long zoom on a stabilised heli gimbal, compressed and calm.', build: () => ({ project: { bodyId: 'heli-ff', lensId: 'optimo-24-290', rigId: 'heli-gimbal', grain: 0.3 }, values: { focal: 200 } }) },
-  { id: 'lookFPV', name: 'Raw FPV', category: 'Look', icon: '◈', description: 'Action-cam fisheye, unstabilised freestyle shake, punchy.', build: () => ({ project: { bodyId: 'fpv-action', lensId: 'fpv-wide', rigId: 'fpv-freestyle', displayTransform: 'aces', grain: 0.6 }, values: { focal: 2.7 } }) },
-  { id: 'lookToy', name: 'Toy Drone', category: 'Look', icon: '◌', description: '100 g toy quad: tiny sensor, fixed-focus plastic lens, starved H.264, wobbly unstabilised camera.', build: () => ({ project: { bodyId: 'toy-drone', lensId: 'toy-fixed', rigId: 'toy-quad', resolutionId: 'hd', exposureMode: 'auto', wbAuto: true, displayTransform: 'aces', grain: 1, sharpen: 0.2 }, values: { focal: 2.1, shake: 1 } }) },
-  { id: 'lookBudget', name: 'Budget Consumer Drone', category: 'Look', icon: '◍', description: 'Entry-level GPS drone: 2-axis gimbal, small sensor, punchy auto colour, 25 Mbps compression.', build: () => ({ project: { bodyId: 'budget-drone', lensId: 'budget-wide', rigId: 'budget-quad', resolutionId: 'hd', exposureMode: 'auto', wbAuto: true, displayTransform: 'aces', grain: 0.8 }, values: { focal: 3.4, shake: 1 } }) },
-  { id: 'lookAmber', name: 'Amber Anamorphic', category: 'Look', icon: '▬', description: '1.8x anamorphic with amber streaks and golden halation.', build: () => ({ project: { bodyId: 'cine-drone', lensId: 'ana-orion-1-8', resolutionId: 'scope4k', rigId: 'cine-octo' }, values: { focal: 32 } }) },
+  { id: 'lookFilmNews', name: '1960s B&W News Helicopter', category: 'Look', description: '16 mm monochrome film, an open-door mount, and a 4:3 frame.', build: () => ({ project: { bodyId: 'film-16-bw', lensId: 'vintage-16-zoom', rigId: 'heli-door', fps: 24, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 1.4, bloom: 0.35 }, values: { focal: 25, iso: 160, shake: 1, tstop: 5.6 } }) },
+  { id: 'lookTape', name: '1980s Composite Tape Camcorder', category: 'Look', description: 'Soft luma, delayed color, tape noise, and a 4:3 frame.', build: () => ({ project: { bodyId: 'tape-composite', lensId: 'camcorder-zoom', rigId: 'heli-door', fps: 29.97, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 0.25, bloom: 0.25 }, values: { focal: 6, iso: 100, shake: 0.85 } }) },
+  { id: 'lookEng', name: '1990s Interlaced ENG Helicopter', category: 'Look', description: 'Two exposure fields per frame with a stabilized news helicopter mount.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'eng-servo-zoom', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 0.3, bloom: 0.25 }, values: { focal: 30, iso: 320, shake: 0.75 } }) },
+  { id: 'lookSdHeli', name: '2000s SD Broadcast Helicopter', category: 'Look', description: 'Gyro-stabilized ball on a news helicopter: long 2/3" servo zoom, interlaced SD, warm broadcast color.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'eng-servo-zoom', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'sd43', displayTransform: 'aces', grain: 0.2, bloom: 0.3 }, values: { focal: 90, iso: 320, shake: 0.5, kelvin: 5200 } }) },
+  { id: 'lookBlockbuster', name: 'Blockbuster Anamorphic', category: 'Look', description: '2x anamorphic, blue streak flares, 2.39 scope, cine drone.', build: () => ({ project: { bodyId: 'cinema-s35-43', lensId: 'ana-c40', resolutionId: 'scope4k', rigId: 'cine-octo', grain: 0.4, bloom: 0.6 }, values: { focal: 40 } }) },
+  { id: 'lookDoc', name: 'Documentary Drone', category: 'Look', description: 'Pro drone 4/3, clean and natural, UHD.', build: () => ({ project: { bodyId: 'pro-drone', lensId: 'drone-43-24', resolutionId: 'uhd', rigId: 'gimbal-pro', displayTransform: 'agx', grain: 0.3, bloom: 0.4 }, values: { focal: 12.3 } }) },
+  { id: 'lookVintage', name: '70s Vintage', category: 'Look', description: 'Low-contrast glass, warm flares, heavy grain, heli door shake.', build: () => ({ project: { bodyId: 'heli-s35', lensId: 'super-speed-25', rigId: 'heli-door', displayTransform: 'filmic-soft', grain: 1.2, bloom: 0.9 }, values: { focal: 25, kelvin: 4800 } }) },
+  { id: 'lookNatGeo', name: 'Wildlife Heli Tele', category: 'Look', description: 'Long zoom on a stabilised heli gimbal, compressed and calm.', build: () => ({ project: { bodyId: 'heli-ff', lensId: 'optimo-24-290', rigId: 'heli-gimbal', grain: 0.3 }, values: { focal: 200 } }) },
+  { id: 'lookFPV', name: 'Raw FPV', category: 'Look', description: 'Action-cam fisheye, unstabilised freestyle shake, punchy.', build: () => ({ project: { bodyId: 'fpv-action', lensId: 'fpv-wide', rigId: 'fpv-freestyle', displayTransform: 'aces', grain: 0.6 }, values: { focal: 2.7 } }) },
+  { id: 'lookToy', name: 'Toy Drone', category: 'Look', description: '100 g toy quad: tiny sensor, fixed-focus plastic lens, starved H.264, wobbly unstabilised camera.', build: () => ({ project: { bodyId: 'toy-drone', lensId: 'toy-fixed', rigId: 'toy-quad', resolutionId: 'hd', exposureMode: 'auto', wbAuto: true, displayTransform: 'aces', grain: 1, sharpen: 0.2 }, values: { focal: 2.1, shake: 1 } }) },
+  { id: 'lookBudget', name: 'Budget Consumer Drone', category: 'Look', description: 'Entry-level GPS drone: 2-axis gimbal, small sensor, punchy auto colour, 25 Mbps compression.', build: () => ({ project: { bodyId: 'budget-drone', lensId: 'budget-wide', rigId: 'budget-quad', resolutionId: 'hd', exposureMode: 'auto', wbAuto: true, displayTransform: 'aces', grain: 0.8 }, values: { focal: 3.4, shake: 1 } }) },
+  { id: 'lookAmber', name: 'Amber Anamorphic', category: 'Look', description: '1.8x anamorphic with amber streaks and golden halation.', build: () => ({ project: { bodyId: 'cine-drone', lensId: 'ana-orion-1-8', resolutionId: 'scope4k', rigId: 'cine-octo' }, values: { focal: 32 } }) },
 ]
 
 export const PRESET_CATEGORIES: PresetCategory[] = ['Pilot', 'Motion', 'Reveal', 'Aerial Classic', 'Time & Weather', 'Look']

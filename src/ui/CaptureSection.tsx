@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type FC } from 'react'
+import { Check, X } from 'lucide-react'
+import { useEffect, useRef, useState, type FC, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -161,7 +162,7 @@ export const CaptureSection: FC = () => {
       <p className="hint">Turn overlapping photos or a walk-around video of a subject into a 3D splat, placed on the map.</p>
       {tools != null && (
         <div className={toolsReady ? 'hint' : 'hint warn'}>
-          Scan tools: COLMAP {tools.colmap ? '✓' : '✗'} · trainer {trainer != null ? `✓ ${trainer}` : '✗ (OpenSplat or Brush)'} · FFmpeg {tools.ffmpeg ? '✓' : '✗ (only for video and HEIC)'}
+          <span className="tool-status">Scan tools: <Have ok={tools.colmap}>COLMAP</Have> <Have ok={trainer != null}>{trainer ?? 'Trainer (OpenSplat or Brush)'}</Have> <Have ok={tools.ffmpeg}>{tools.ffmpeg ? 'FFmpeg' : 'FFmpeg (only for video and HEIC)'}</Have></span>
           {!toolsReady && <>
             <br />Scanning needs COLMAP and a splat trainer. Download COLMAP (github.com/colmap/colmap/releases, the Windows CUDA zip) and Brush (github.com/ArthurBrussee/brush/releases), then unzip both into the tools folder.
           </>}
@@ -203,3 +204,8 @@ export const CaptureSection: FC = () => {
     </Section>
   )
 }
+
+/** One scan tool with an installed / missing mark. */
+const Have: FC<{ ok: boolean; children: ReactNode }> = ({ ok, children }) => (
+  <span className={`have${ok ? ' ok' : ' missing'}`}>{ok ? <Check size={12} strokeWidth={2.2} /> : <X size={12} strokeWidth={2.2} />}{children}</span>
+)

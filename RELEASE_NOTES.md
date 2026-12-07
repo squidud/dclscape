@@ -1,0 +1,3 @@
+- New look: matte graphite panels, IBM Plex type, and a viewport framed like a camera monitor.
+- Every icon is now a line glyph; no more emoji in presets, the timeline or the location bar.
+- The app checks for updates at startup and offers Update, Skip this version or Not now.

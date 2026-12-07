@@ -544,7 +544,7 @@ export const CameraRig: FC = () => {
     const st = getState()
     if (!st.ui.recording) {
       samples.current = []
-      st.setUI({ recording: true, playing: true, status: '● Recording flight — press R again to stop' })
+      st.setUI({ recording: true, playing: true, status: 'Recording flight. Press R again to stop' })
       return
     }
     st.setUI({ recording: false, playing: false })

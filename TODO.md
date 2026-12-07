@@ -13,7 +13,7 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 ## In progress
 
-_(nothing)_. Installed desktop build: 0.5.0 (Windows). 0.5.1 adds the macOS FPV pointer-lock grant (lib.rs `allow_pointer_lock`, confirmed working by the user on a Mac). The repo is now git (branch master, first commit 2026-12-07); pushed to the private GitHub repo https://github.com/squidud/dclscape. Commit your work there; the macOS workflow only runs when started by hand.
+_(nothing)_. Installed desktop build: 0.5.1 (Mac, from the GitHub release). 0.5.2 adds the in-app updater and the "camera body" UI theme. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
 
 ## 0.5.0 fixes
 
@@ -128,7 +128,9 @@ eports!e958ca-….dmp.
 
 ## Releases
 
-- [ ] Smoke-test the universal macOS DMG on a Mac. 0.5.0 is on GitHub releases (https://github.com/squidud/dclscape/releases/tag/v0.5.0: universal DMG + Windows x64 setup.exe), built by `.github/workflows/release.yml` (run by hand; it makes release v<package.json version>). CI checked both architectures, the ad-hoc signature and the DMG image, but nobody has launched the Mac app yet.
+- [ ] Releases: run the **Release** workflow by hand. It builds the DMG and the Windows setup, signs the update bundles with the `TAURI_SIGNING_PRIVATE_KEY` secret (key kept at ~/.tauri/dclscape-updater.key on the user's Mac; losing it means installed copies can no longer verify updates), and publishes `latest.json`. Optional RELEASE_NOTES.md becomes the notes shown in the update notice; rewrite it for each release.
+- [ ] Updater (src/ui/UpdateNotice.tsx): checked end to end on macOS with local test builds (0.5.1 debug app saw a local 0.5.2 manifest, showed Update / Skip this version / Not now, downloaded, verified the signature, replaced itself and relaunched; Skip survived a restart). Not yet tried: Windows NSIS update (installMode passive), and the real GitHub-hosted manifest (first real test is 0.5.3 updating a 0.5.2 install).
+- [ ] UI theme 0.5.2 ("camera body": graphite, IBM Plex, paper-white accent, tally red, monitor corner marks; src/workspace.css is the top layer). All UI emoji/Unicode pictograms were replaced with Lucide icons (presets: src/ui/presetIcons.tsx). Checked in the browser sandbox; the user hasn't reviewed it yet.
 
 ## Decided against (don't re-propose)
 

@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "DCLScape",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "identifier": "com.dclscape.app",
   "build": {
     "frontendDist": "../dist",
@@ -40,6 +40,18 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "shortDescription": "Simulated drone and aerial camera footage over photorealistic 3D worlds"
+    "shortDescription": "Simulated drone and aerial camera footage over photorealistic 3D worlds",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNDNzExMDUxRURGQkNCODcKUldTSHkvdnRVUkJ4UE0zYmtCYUp0Z3pWc1ZNVG9Oa09qSkNiYldOSmtxaW1laUg5TEdMVFV4VEcK",
+      "endpoints": [
+        "https://github.com/squidud/dclscape/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

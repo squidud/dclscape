@@ -168,6 +168,8 @@ fn allow_pointer_lock(window: &tauri::WebviewWindow) {
 pub fn run() {
   tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
+    .plugin(tauri_plugin_updater::Builder::new().build())
+    .plugin(tauri_plugin_process::init())
     .manage(capture::CaptureJobs::default())
     .invoke_handler(tauri::generate_handler![write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder])
     .setup(|app| {

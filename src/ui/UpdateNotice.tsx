@@ -1,0 +1,97 @@
+import { useEffect, useState, type FC } from 'react'
+import { isTauri } from '../lib/native'
+
+/** The version the user chose to skip; survives restarts (localStorage is mirrored to state.json). */
+const SKIP_KEY = 'dclscape.update.skipVersion'
+
+type Update = import('@tauri-apps/plugin-updater').Update
+
+type Phase =
+  | { kind: 'idle' }
+  | { kind: 'available'; update: Update }
+  | { kind: 'downloading'; update: Update; done: number; total: number | null }
+  | { kind: 'restarting'; update: Update }
+  | { kind: 'error'; update: Update; message: string }
+
+const readSkip = (): string | null => { try { return localStorage.getItem(SKIP_KEY) } catch { return null } }
+const writeSkip = (v: string): void => { try { localStorage.setItem(SKIP_KEY, v) } catch { /* storage unavailable: skip only lasts this session */ } }
+
+/**
+ * Checks GitHub releases once at startup (desktop app only). When a newer
+ * version exists and the user hasn't skipped it, shows a small card with
+ * Update, Skip this version, and Not now.
+ */
+export const UpdateNotice: FC = () => {
+  const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
+
+  useEffect(() => {
+    if (!isTauri()) return
+    let cancelled = false
+    // let the scene start loading before touching the network
+    const timer = window.setTimeout(() => {
+      void import('@tauri-apps/plugin-updater')
+        .then(m => m.check())
+        .then(update => {
+          if (cancelled || update == null) return
+          if (readSkip() === update.version) return
+          setPhase({ kind: 'available', update })
+        })
+        .catch(e => console.warn('update check failed', e))
+    }, 4000)
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [])
+
+  if (phase.kind === 'idle') return null
+  const { update } = phase
+
+  const install = async (): Promise<void> => {
+    let done = 0
+    let total: number | null = null
+    setPhase({ kind: 'downloading', update, done, total })
+    try {
+      await update.downloadAndInstall(ev => {
+        if (ev.event === 'Started') total = ev.data.contentLength ?? null
+        else if (ev.event === 'Progress') done += ev.data.chunkLength
+        setPhase({ kind: 'downloading', update, done, total })
+      })
+      setPhase({ kind: 'restarting', update })
+      const { relaunch } = await import('@tauri-apps/plugin-process')
+      await relaunch()
+    } catch (e) {
+      setPhase({ kind: 'error', update, message: String(e) })
+    }
+  }
+
+  const skip = (): void => { writeSkip(update.version); setPhase({ kind: 'idle' }) }
+  const later = (): void => setPhase({ kind: 'idle' })
+  const notes = update.body?.trim() ?? ''
+
+  return (
+    <aside className="update-note" role="dialog" aria-label="Update available">
+      <h3>DCLScape {update.version} is available</h3>
+      {phase.kind === 'available' && <>
+        <p>You have {update.currentVersion}. Updating restarts the app; your projects are kept.</p>
+        {notes !== '' && <div className="notes">{notes}</div>}
+        <div className="actions">
+          <button className="primary" onClick={() => void install()}>Update</button>
+          <button onClick={skip}>Skip this version</button>
+          <span className="spacer" />
+          <button className="quiet" onClick={later}>Not now</button>
+        </div>
+      </>}
+      {phase.kind === 'downloading' && <>
+        <p>Downloading{phase.total != null ? ` ${(phase.done / 1e6).toFixed(1)} of ${(phase.total / 1e6).toFixed(1)} MB` : ` ${(phase.done / 1e6).toFixed(1)} MB`}…</p>
+        <div className="bar"><span style={{ width: phase.total != null && phase.total > 0 ? `${Math.min(100, phase.done / phase.total * 100)}%` : '30%' }} /></div>
+      </>}
+      {phase.kind === 'restarting' && <p>Installed. Restarting…</p>}
+      {phase.kind === 'error' && <>
+        <p>The update couldn't be installed: {phase.message}</p>
+        <div className="actions">
+          <button className="primary" onClick={() => void install()}>Try again</button>
+          <span className="spacer" />
+          <button className="quiet" onClick={later}>Not now</button>
+        </div>
+      </>}
+    </aside>
+  )
+}

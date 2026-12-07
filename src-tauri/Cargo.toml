@@ -1,6 +1,6 @@
 [package]
 name = "dclscape"
-version = "0.5.1"
+version = "0.5.2"
 description = "DCLScape"
 authors = ["you"]
 license = ""
@@ -24,6 +24,8 @@ log = "0.4"
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 [target.'cfg(windows)'.dependencies]
 # same versions tauri already pulls in (see Cargo.lock), for the WebView2 crash hook

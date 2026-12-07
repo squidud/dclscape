@@ -3,6 +3,7 @@
 // selected (click / shift / marquee), dragged in time (and value in curve
 // view), retimed, deleted, and their interpolation changed.
 
+import { ChevronDown, ChevronLeft, ChevronRight, Circle, Diamond, Pause, Play, Repeat, SkipBack, SkipForward, StepBack, StepForward, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FC } from 'react'
 
 import { getState, useStore } from '../state/store'
@@ -281,18 +282,18 @@ export const Timeline: FC = () => {
   return (
     <div className="timeline" ref={areaRef}>
       <div className="transport">
-        <button onClick={() => setUI({ time: 0 })} title="Start (Home)">⏮</button>
-        <button onClick={() => setUI({ time: Math.max(0, ui.time - 1 / fps), playing: false })} title="Prev frame (,)">◀︎</button>
-        <button className="play" onClick={() => setUI({ playing: !ui.playing })} title="Play/Pause (Space)">{ui.playing ? '❚❚' : '▶'}</button>
-        <button onClick={() => setUI({ time: Math.min(duration, ui.time + 1 / fps), playing: false })} title="Next frame (.)">▶︎</button>
-        <button onClick={() => setUI({ time: duration })} title="End">⏭</button>
-        <button className={ui.loop ? 'on' : ''} onClick={() => setUI({ loop: !ui.loop })} title="Loop">⟲</button>
+        <button onClick={() => setUI({ time: 0 })} title="Start (Home)" aria-label="Start"><SkipBack size={14} /></button>
+        <button onClick={() => setUI({ time: Math.max(0, ui.time - 1 / fps), playing: false })} title="Prev frame (,)" aria-label="Previous frame"><StepBack size={14} /></button>
+        <button className="play" onClick={() => setUI({ playing: !ui.playing })} title="Play/Pause (Space)" aria-label={ui.playing ? 'Pause' : 'Play'}>{ui.playing ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}</button>
+        <button onClick={() => setUI({ time: Math.min(duration, ui.time + 1 / fps), playing: false })} title="Next frame (.)" aria-label="Next frame"><StepForward size={14} /></button>
+        <button onClick={() => setUI({ time: duration })} title="End" aria-label="End"><SkipForward size={14} /></button>
+        <button className={ui.loop ? 'on' : ''} onClick={() => setUI({ loop: !ui.loop })} title="Loop" aria-label="Loop"><Repeat size={14} /></button>
         <span className="tc">{formatTimecode(ui.time, fps)} / {formatTimecode(duration, fps)}</span>
         <span className="sep" />
-        <button onClick={() => jumpToKey(-1)} title="Previous camera key (↓)">◆◀</button>
-        <button className={`keycam${onCamKey ? ' update' : ''}${onCamKey && runtime.poseOffKey ? ' pending' : ''}`} onClick={keyCameraPose} title={onCamKey ? 'Overwrite the camera key at the playhead with the current view (K)' : 'Key camera pose at playhead (K)'}>{onCamKey ? (runtime.poseOffKey ? '◆ Update Key ●' : '◆ Update Key') : '◆ Key Camera'}</button>
-        <button onClick={() => jumpToKey(1)} title="Next camera key (↑)">▶◆</button>
-        <button className={ui.autoKey ? 'on rec' : ''} onClick={() => setUI({ autoKey: !ui.autoKey })} title="Auto-key: record changes at the playhead">● Auto-key</button>
+        <button onClick={() => jumpToKey(-1)} title="Previous camera key (↓)" aria-label="Previous camera key"><ChevronLeft size={14} /><Diamond size={10} /></button>
+        <button className={`keycam${onCamKey ? ' update' : ''}${onCamKey && runtime.poseOffKey ? ' pending' : ''}`} onClick={keyCameraPose} title={onCamKey ? 'Overwrite the camera key at the playhead with the current view (K)' : 'Key camera pose at playhead (K)'}><Diamond size={11} fill="currentColor" />{onCamKey ? 'Update Key' : 'Key Camera'}{onCamKey && runtime.poseOffKey && <i className="pending-dot" aria-label="view differs from key" />}</button>
+        <button onClick={() => jumpToKey(1)} title="Next camera key (↑)" aria-label="Next camera key"><Diamond size={10} /><ChevronRight size={14} /></button>
+        <button className={ui.autoKey ? 'on rec' : ''} onClick={() => setUI({ autoKey: !ui.autoKey })} title="Auto-key: record changes at the playhead"><Circle size={9} fill="currentColor" /> Auto-key</button>
         <span className="sep" />
         <button className={ui.timelineView === 'dopesheet' ? 'on' : ''} onClick={() => setUI({ timelineView: 'dopesheet' })}>Dopesheet</button>
         <button className={ui.timelineView === 'curves' ? 'on' : ''} onClick={() => setUI({ timelineView: 'curves' })}>Curves</button>
@@ -320,10 +321,10 @@ export const Timeline: FC = () => {
       </div>
       {ui.timelineView === 'dopesheet' ? (
         <div className="tracks" ref={tracksRef} onPointerDown={startMarquee}>
-          {animated.length === 0 && <div className="empty">No animation yet. Press <b>◆</b> beside any setting, <b>Key Camera</b> (K), or pick a Quick Preset.</div>}
+          {animated.length === 0 && <div className="empty">No animation yet. Press <Diamond size={10} className="inline-icon" /> beside any setting, <b>Key Camera</b> (K), or pick a Quick Preset.</div>}
           {animated.length > 0 && (
             <div className="row summary-row">
-              <div className="label" style={{ width: LABEL_W }} title="Every key in the shot. Drag a diamond to move everything keyed at that moment.">◆ Summary</div>
+              <div className="label" style={{ width: LABEL_W }} title="Every key in the shot. Drag a diamond to move everything keyed at that moment."><Diamond size={10} fill="currentColor" /> Summary</div>
               <div className="lane" style={{ width }}>
                 {timesOf(animated.map(p => p.id)).map(t => {
                   const refs = keysAt(animated.map(p => p.id), t)
@@ -337,7 +338,7 @@ export const Timeline: FC = () => {
             return (
             <div key={g} className="group">
               <div className="row group-row">
-                <div className="label" style={{ width: LABEL_W }} onClick={() => setCollapsed(c => ({ ...c, [g]: !(c[g] ?? false) }))}>{collapsed[g] === true ? '▸' : '▾'} {g}</div>
+                <div className="label" style={{ width: LABEL_W }} onClick={() => setCollapsed(c => ({ ...c, [g]: !(c[g] ?? false) }))}>{collapsed[g] === true ? <ChevronRight size={12} /> : <ChevronDown size={12} />} {g}</div>
                 <div className="lane" style={{ width }}>
                   {timesOf(gp).map(t => {
                     const refs = keysAt(gp, t)
@@ -349,7 +350,7 @@ export const Timeline: FC = () => {
                 <div key={p.id} className={`row ${ui.selectedParam === p.id ? 'selrow' : ''}`}>
                   <div className="label" style={{ width: LABEL_W }} onClick={() => setUI({ selectedParam: p.id })}>
                     <span className="swatch" style={{ background: p.color }} />{p.label}
-                    <button className="x" title="Clear track" onClick={e => { e.stopPropagation(); getState().clearTrack(p.id) }}>×</button>
+                    <button className="x" title="Clear track" aria-label="Clear track" onClick={e => { e.stopPropagation(); getState().clearTrack(p.id) }}><X size={12} /></button>
                   </div>
                   <div className="lane" style={{ width }}>
                     {tracks[p.id].map((k, i) => {
