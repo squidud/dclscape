@@ -15,6 +15,11 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 _(nothing)_. Installed desktop build: 0.5.1 (Mac, from the GitHub release). 0.5.2 adds the in-app updater and the "camera body" UI theme. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
 
+## Unreleased (after 0.5.2)
+
+- [ ] City lights looked far too dense (user's Chicago dusk shot, 2026-12-07: towers read as evenly speckled white blocks). CityLights.ts windows now: per-building activity r4²·2.2 (~20% of blocks near dark), lights by floor (a floor is in use, 80% of windows lit, or dark, 4%; distant clusters vary by floors spanned), evening occupancy 0.35 → 0.25, office windows smaller (0.4×0.3 half-size) and 20 instead of 25 cd/m², no extra boost on dark glass. Average office facade ~3.9 → ~1.1 cd/m². Shader compiles and runs in the sandbox at night; not seen on real tiles (built, not verified). Check the user's shot.
+- [ ] HUD: the loading strip ("Fitting traffic to terrain") sat at the top centre and covered the lens readout; moved below the top row (index.css .hud-load top 42px) (built, not verified).
+
 ## 0.5.0 fixes
 
 - [ ] Project files like a desktop app (src/state/projectFile.ts). The user's complaint: Save made a new JSON every time; Ctrl+S did nothing. Now:
