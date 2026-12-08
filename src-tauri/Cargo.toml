@@ -1,6 +1,6 @@
 [package]
 name = "dclscape"
-version = "0.6.4"
+version = "0.6.5"
 description = "DCLScape"
 authors = ["you"]
 license = ""

@@ -377,9 +377,27 @@ export function filterHeights(p: Path, grade: number, fallback: number): void {
 interface OsmWay { type: 'way'; id: number; nodes: number[]; geometry: { lat: number; lon: number }[]; tags?: Record<string, string> }
 interface OsmNode { type: 'node'; id: number; lat: number; lon: number; tags?: Record<string, string> }
 
-const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter']
-/** per server: don't ask again before this time (ms since epoch), after it said it was busy */
-const restUntil = new Map<string, number>()
+// Public Overpass servers, tried in this order (a server that is resting goes last).
+// overpass-api.de bans heavy users outright; the others are community mirrors.
+const ENDPOINTS = [
+  'https://overpass.private.coffee/api/interpreter',
+  'https://overpass-api.de/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+]
+/** per server: don't ask again before this time (ms since epoch). Kept across restarts,
+ *  so relaunching the app doesn't hammer a server that just said no. */
+const REST_KEY = 'dclscape-osm-rest'
+const restUntil = new Map<string, number>(((): [string, number][] => {
+  try { return Object.entries(JSON.parse(localStorage.getItem(REST_KEY) ?? '{}') as Record<string, number>).filter(([, t]) => t > Date.now()) } catch { return [] }
+})())
+/** rest a server for `ms`, or clear its rest with null */
+function restServer(url: string, ms: number | null): void {
+  if (ms == null) restUntil.delete(url)
+  else restUntil.set(url, Date.now() + ms)
+  try { localStorage.setItem(REST_KEY, JSON.stringify(Object.fromEntries(restUntil))) } catch { /* storage unavailable */ }
+}
+const BANNED_REST = 30 * 86400000
 
 export type OsmErrorKind = 'busy' | 'rate' | 'offline' | 'other'
 /** A failed OpenStreetMap request: what went wrong and how long the servers asked us to wait. */
@@ -467,17 +485,23 @@ out body geom qt;`
       if (!res.ok) throw new OsmError(`OpenStreetMap server: HTTP ${res.status}`, 'other', 0)
       if (!(res.headers.get('content-type') ?? '').includes('json')) throw new OsmError('OpenStreetMap server returned an error page', 'busy', 0)
       const text = await res.text()
-      const json = JSON.parse(text) as { elements: (OsmWay | OsmNode)[]; remark?: string }
+      const json = JSON.parse(text) as { elements?: (OsmWay | OsmNode)[]; remark?: string; error?: string }
+      // a server that has banned this connection says so in a JSON error: leave it alone for a month
+      if (json.elements == null) {
+        const msg = json.error ?? json.remark ?? 'no data'
+        if (/ban/i.test(msg)) { restServer(url, BANNED_REST); throw new OsmError('An OpenStreetMap server has blocked this connection', 'other', 0) }
+        throw new OsmError(`OpenStreetMap: ${msg}`, 'busy', 0)
+      }
       // "runtime error: Query timed out / out of memory" = the server is overloaded
       if (json.remark != null && json.elements.length === 0) throw new OsmError(`OpenStreetMap: ${json.remark}`, /timed out|memory|load/i.test(json.remark) ? 'busy' : 'other', 0)
-      restUntil.delete(url)
+      if (restUntil.has(url)) restServer(url, null)
       await store?.put(cacheUrl(lon0, lat0), new Response(text, { headers: { 'content-type': 'application/json', 'x-saved': String(Date.now()) } })).catch(() => {})
       return buildNetwork(json.elements, lon0, lat0, seed)
     } catch (e) {
       if ((e as Error).name === 'AbortError') throw e
       const err = e instanceof OsmError ? e : new OsmError((e as Error).message ?? String(e), 'other', 0)
       // a busy or limiting server rests at least 2 minutes (or as long as it asked)
-      if (err.kind === 'busy' || err.kind === 'rate') restUntil.set(url, Date.now() + Math.max(120000, err.retryAfterMs))
+      if (err.kind === 'busy' || err.kind === 'rate') restServer(url, Math.max(120000, err.retryAfterMs))
       // keep the most telling error: rate limit > busy > the rest
       const rank = (k: OsmErrorKind): number => (k === 'rate' ? 3 : k === 'busy' ? 2 : k === 'other' ? 1 : 0)
       if (lastErr == null || rank(err.kind) >= rank(lastErr.kind)) lastErr = err

@@ -2,7 +2,7 @@
 
 Fly a virtual drone over photoreal 3D cities and landscapes, and render the shot like a real camera.
 
-![The DCLScape workspace](docs/images/workspace.png)
+![DCLScape: a dusk thunderstorm over Chicago, lightning reflected in the lake, city lights and traffic on Lake Shore Drive](docs/images/workspace.png)
 
 - Real places from Google Photorealistic 3D Tiles, Cesium ion or any 3D Tiles URL.
 - Physical sky, sun, clouds, haze, rain, snow and lightning, set to any date and time.

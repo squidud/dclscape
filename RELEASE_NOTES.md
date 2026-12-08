@@ -1,6 +1,1 @@
-- Place your own bird flocks and aircraft: Simulation > Placed Birds & Aircraft. Live preview while placing, drag to aim aircraft, flock size, height and timing per item. Markers show where each item is and flag ones hidden behind terrain.
-- Weather: snow cover on the ground, distant rain shafts, and lightning that lights the scene and clouds.
-- Flight path editor: move, add and delete keys on the map, with an altitude profile and heading handles.
-- Right-click menus throughout, and a new Settings dialog (gear button or Ctrl+,): UI scale, units, new-project defaults, autosave and map access.
-- Ctrl+Z now works right after using a slider or dropdown, and a slider drag is a single undo step.
-- Rebuilt aircraft models, a 2009 HD news camera look, smaller city-light windows, faster renders, clearer frame guides and a new app icon.
+- Roads, traffic and city lights load again: DCLScape now uses a working OpenStreetMap server and falls back to others automatically. A server that blocks or rate-limits the app is left alone, even after a restart.
