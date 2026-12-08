@@ -12,6 +12,7 @@ import { runtime } from '../state/runtime'
 import { solarDate } from '../lib/geo'
 import { RESOLUTIONS } from '../lib/bodies'
 import { pickSubject } from '../ui/Hud'
+import { lifePointerLeave, lifePointerMove, lifePointerUp, lifeWheel } from '../ui/lifePlacement'
 import { r3f } from './exporter'
 import { Traffic } from './Traffic'
 import { GroundTraffic } from './GroundTraffic'
@@ -84,7 +85,7 @@ export const Viewport: FC<{ children?: React.ReactNode }> = ({ children }) => {
 
   return (
     <div className="viewport-wrap" ref={wrapRef}>
-      <div className="viewport-frame" style={{ width: box.w, height: box.h }} onPointerDownCapture={pickSubject}>
+      <div className="viewport-frame" style={{ width: box.w, height: box.h }} onPointerDownCapture={pickSubject} onPointerMoveCapture={lifePointerMove} onPointerUpCapture={lifePointerUp} onPointerLeave={lifePointerLeave} onWheelCapture={lifeWheel}>
         <Canvas
           gl={{ depth: false, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false, toneMapping: NoToneMapping }}
           camera={{ near: 1, far: 1e7, fov: 50 }}

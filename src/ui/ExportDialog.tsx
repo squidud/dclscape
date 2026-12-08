@@ -112,7 +112,6 @@ export const ExportDialog: FC = () => {
               <Row label="Frame"><Slider value={stillAt} min={0} max={p.duration} step={1 / p.fps} format={v => formatTimecode(v, p.fps)} onChange={setStillAt} /></Row>
               <div className="btn-row"><button onClick={() => setStillAt(playhead)}>Use playhead ({formatTimecode(playhead, p.fps)})</button></div>
               <Row label="Resolution"><Select value={p.resolutionId} onChange={r => set(() => ({ resolutionId: r }))} options={RESOLUTIONS.map(r => ({ value: r.id, label: r.name }))} /></Row>
-              <p className="hint">Renders exactly this frame — same exposure, focus and weather as the paused viewport, at full detail and with real shutter blur.</p>
             </Section>
             ) : (
             <Section title="Range & Size">
@@ -127,7 +126,6 @@ export const ExportDialog: FC = () => {
               <Row label="Motion blur samples" hint={`Sub-frames across the ${p.shutterAngle}° shutter; also anti-aliases`}><Slider value={samples} min={1} max={32} step={1} onChange={setSamples} /></Row>
               <Row label="Wait for full detail"><Toggle value={waitTiles} onChange={setWaitTiles} /></Row>
               <Row label="Clouds" hint="Ultra marches finer close to the camera and sharpens cloud shadows; it costs several times the render time and rarely shows in aerials"><Segmented value={cloudQ} onChange={v => setCloudQ(v as 'high' | 'ultra')} options={[{ value: 'high', label: 'As preview' }, { value: 'ultra', label: 'Ultra' }]} /></Row>
-              <p className="hint">Every frame streams map tiles to full detail, warms the volumetric clouds, then accumulates {samples} sub-frame{samples > 1 ? 's' : ''} in linear light for real {p.shutterAngle}° motion blur.</p>
             </Section>
             {error != null && <p className="hint warn">{error}</p>}
             {done && <p className="ok">{still ? 'Still saved.' : 'Export complete.'}</p>}

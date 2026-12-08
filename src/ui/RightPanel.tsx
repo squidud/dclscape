@@ -1,4 +1,4 @@
-import { Circle, Square } from 'lucide-react'
+import { Bird, Circle, Eye, EyeOff, Move, Plane, Square, Trash2 } from 'lucide-react'
 import { useEffect, useState, type FC } from 'react'
 
 import { getState, useStore, type ExposureMode, type FocusMode } from '../state/store'
@@ -8,12 +8,13 @@ import { getLens } from '../lib/lenses'
 import { RIGS, getRig } from '../sim/rigs'
 import { LOG_FORMATS } from '../lib/color'
 import { formatShutter } from '../lib/exposure'
-import { ecefToGeo, geoToECEF, offsetGeo, readPose } from '../lib/geo'
+import { geoToECEF, readPose } from '../lib/geo'
 import { dofLimits, fmtDist } from '../lib/optics'
-import { Raycaster, Vector3 } from 'three'
+import { Vector3 } from 'three'
 import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { LensThumb } from './LensModel'
 import { SPECIES, type PlacedLife } from '../sim/traffic'
+import { AIRCRAFT_TYPES, cancelPlacing, clearHeight, startPlacing } from './lifePlacement'
 import { groundStatus } from '../render/GroundTraffic'
 
 export function useRuntime(): typeof runtime {
@@ -128,7 +129,7 @@ const DofBar: FC = () => {
         <div className="dof-hyper" style={{ left: `${x(d.hyper)}%` }} />
       </div>
       <div className="dof-scale"><span>0.3 m</span><span>3 m</span><span>30 m</span><span>300 m</span><span>∞</span></div>
-      <p className="hint">Sharp from <b>{fmtDist(d.near)}</b> to <b>{fmtDist(d.far)}</b> · hyperfocal {fmtDist(d.hyper)}{d.hyper < 30 ? ' — small sensor: almost everything is sharp, so focus pulls barely show. Use a longer lens, a bigger sensor or a wider aperture for visible depth of field.' : ''}</p>
+      <p className="hint">Sharp from <b>{fmtDist(d.near)}</b> to <b>{fmtDist(d.far)}</b> · hyperfocal {fmtDist(d.hyper)}</p>
     </div>
   )
 }
@@ -217,7 +218,7 @@ const CameraTab: FC = () => {
         <div className="btnrow">
           <button className="primary" onClick={keyCameraPose}>◆ Key Camera</button>
         </div>
-        <p className="hint">AGL {rt.agl.toFixed(0)} m · Drag to orbit/pan, scroll to zoom, Alt+click to set the subject.</p>
+        <p className="hint">AGL {rt.agl.toFixed(0)} m</p>
       </Section>
     </>
   )
@@ -262,7 +263,6 @@ const LensTab: FC = () => {
           ]} />
         </Row>
         <Row label="Dirt strength"><Slider value={p.dirtAmount} min={0} max={2} onChange={v => set(() => ({ dirtAmount: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
-        <p className="hint">Bright light reveals front-element scatter. Focus and aperture change how softly the marks appear.</p>
       </Section>
     </>
   )
@@ -301,7 +301,6 @@ const MotionTab: FC = () => {
           <button className={ui.viewMode === 'fpv' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'fpv' })}>First person</button>
           <button className={ui.viewMode === 'orbit' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'orbit' })}>Orbit set-up</button>
         </div>
-        <p className="hint">W/S forward and back · A/D strafe · Q/E descend and climb. Click the view to mouse-look. Hold Shift for 8× Sport speed. Use 1/2/3 for Cine, Normal, and Sport.</p>
         <Row label="Fly speed" hint="Navigation multiplier on speed, climb and descent. Mouse wheel (Ctrl+wheel with a zoom lens, where the wheel zooms) or [ ] while flying.">
           <Slider value={p.flySpeed ?? 1} min={0.1} max={20} log step={0.01} format={x => `×${x < 1 ? x.toFixed(2) : x.toFixed(1)}`} onChange={x => set(() => ({ flySpeed: x }), false)} />
         </Row>
@@ -334,7 +333,7 @@ const EnvironmentTab: FC = () => {
         <Row label="Stars & moon"><Toggle value={p.stars} onChange={b => set(() => ({ stars: b }))} /></Row>
         <Row label="Building shadows" hint="Buildings cast shadows that follow the sun, instead of only the shadows baked into the map photos"><Toggle value={p.sunShadows ?? true} onChange={b => set(() => ({ sunShadows: b }))} /></Row>
         <Row label="City lights" hint="Street lights from the real road network, lit windows and urban sky glow after dark. 100% is physically based; density follows how built-up the area is."><Slider value={p.cityLights ?? 1} min={0} max={2} onChange={x => set(() => ({ cityLights: x }), false)} format={x => `${Math.round(x * 100)}%`} /></Row>
-        <p className="hint">Sun elevation {rt.sunElevation.toFixed(1)}° — physically based sky (Bruneton precomputed scattering), sun & moon positions from real ephemeris.</p>
+        <p className="hint">Sun elevation {rt.sunElevation.toFixed(1)}°</p>
       </Section>
       <Section title="Clouds">
         <Row label="Cloud type">
@@ -347,9 +346,9 @@ const EnvironmentTab: FC = () => {
         </Row>
         <ParamRow id="coverage" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <ParamRow id="cloudSpeed" label="Drift speed" min={0.1} max={120} log step={0.1} format={v => (v <= 1.01 && v >= 0.99 ? 'Real time' : `${v.toFixed(v < 10 ? 1 : 0)}× timelapse`)} hint="1× = clouds move at real wind speed. Raise it for timelapse skies." />
-        <p className="hint">Volumetric ray-marched clouds with shadows on the terrain and light shafts.</p>
       </Section>
       <SkyLifeSection />
+      <PlacedLifeSection />
       <GroundTrafficSection />
       <Section title="Atmosphere & Precipitation">
         <ParamRow id="haze" step={0.01} format={v => `${Math.round(v * 100)}%`} />
@@ -437,7 +436,6 @@ const WaterSection: FC = () => {
         <ParamRow id="waveDir" label="Wave direction" min={0} max={360} step={1} format={v => `${Math.round(((v % 360) + 360) % 360)}° ${['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round((((v % 360) + 360) % 360) / 45) % 8]}`} hint="Compass direction the waves travel toward. 90° (east) matches the cloud drift" />
         <ParamRow id="waveSpeed" label="Wave speed" min={0} max={10} step={0.01} format={v => (v < 0.01 ? 'Frozen' : v <= 1.01 && v >= 0.99 ? 'Real time' : `${v.toFixed(2)}×`)} hint="1 is real time for the wave size. Slower reads as slow motion, 0 freezes the surface" />
       </fieldset>
-      <p className="hint">Wave size also grows with Wind above. Water is found from the map's colours, so blue roofs can occasionally pick it up.</p>
     </Section>
   )
 }
@@ -459,94 +457,36 @@ const GroundTrafficSection: FC = () => {
           {st.state === 'ready' && ` · ${st.cars} vehicles, ${st.trains} trains in view range`}
         </p>
       )}
-      <p className="hint">Roads, lanes, speed limits, tracks and stations come from OpenStreetMap for about 3 km around the shot, and reload when you move to a new area. Densities are sliders, not timetables. Head-, tail- and brake lights and train headlights use real intensities, so they glow at dusk and night. Reshuffle above also reshuffles vehicles and trains.</p>
     </Section>
   )
 }
 
-const AIRCRAFT_TYPES = [
-  { value: 'light', label: 'Light aircraft', height: 300 },
-  { value: 'heli', label: 'Helicopter', height: 150 },
-  { value: 'approach', label: 'Airliner on approach', height: 600 },
-  { value: 'airliner', label: 'Airliner at cruise', height: 10500 },
-]
-
-function defaultHeight(kind: 'birds' | 'aircraft', type: string): number {
-  if (kind === 'aircraft') return AIRCRAFT_TYPES.find(a => a.value === type)?.height ?? 300
-  const sp = SPECIES.find(s => s.id === type)
-  return sp == null ? 30 : Math.round((sp.agl[0] + sp.agl[1]) / 2)
-}
-
-const _rc = new Raycaster()
-/** Highest surface (m, ellipsoidal) within `radius` of a point: rooftops a flock or aircraft must clear. */
-function highestAround(lon: number, lat: number, radius: number): number | null {
-  if (runtime.tiles == null) return null
-  let top: number | null = null
-  const a = new Vector3(), b = new Vector3()
-  for (const r of [0, radius * 0.3, radius * 0.6, radius]) {
-    for (let k = 0; k < (r === 0 ? 1 : 8); k++) {
-      const g = offsetGeo(lon, lat, r * Math.sin(k * Math.PI / 4), r * Math.cos(k * Math.PI / 4))
-      geoToECEF(g.lon, g.lat, 9000, a); geoToECEF(g.lon, g.lat, -600, b)
-      _rc.set(a, b.sub(a).normalize()); _rc.far = 12000
-      const hit = _rc.intersectObject(runtime.tiles.group, true)[0]
-      if (hit != null) { const h = ecefToGeo(hit.point).alt; if (top == null || h > top) top = h }
-    }
-  }
-  return top
-}
-
-/** Click-to-place: drops a flock (or an aircraft) over the clicked point; it flies on by itself. */
-export function placeLifeAt(kind: 'birds' | 'aircraft', point: Vector3, inAir = false): void {
-  const st = getState()
-  const g = ecefToGeo(point)
-  // a point in the air keeps its height; the ground under it is estimated from the camera's
-  const groundAlt = inAir ? Math.min(g.alt, ecefToGeo((runtime.camera ?? runtime.rig ?? { position: point }).position).alt - Math.max(0, runtime.agl)) : g.alt
-  const cam = runtime.camera ?? runtime.rig
-  const camHeading = cam != null ? readPose(cam).heading : 0
-  const last = (st.project.placedLife ?? []).filter(l => l.kind === kind).at(-1)
-  const type = kind === 'birds'
-    ? (last?.type ?? (st.project.birdSpecies !== 'auto' ? st.project.birdSpecies : 'pigeon'))
-    : (last?.type ?? 'light')
-  const item: PlacedLife = {
-    id: 1 + Math.floor(Math.random() * 2_000_000_000), kind, type, lon: g.lon, lat: g.lat, groundAlt,
-    height: inAir ? Math.max(2, g.alt - groundAlt) : clearHeight(kind, type, g.lon, g.lat, g.alt), heading: ((camHeading + 90) % 360 + 360) % 360, t0: st.ui.time,
-  }
-  st.set(p => ({ placedLife: [...(p.placedLife ?? []), item] }))
-  st.setUI({ placeLife: null })
-}
-
-/** Default height above the clicked surface, raised to clear the rooftops the flock circles over (or the aircraft flies past). */
-function clearHeight(kind: 'birds' | 'aircraft', type: string, lon: number, lat: number, alt: number): number {
-  const h = defaultHeight(kind, type)
-  const top = highestAround(lon, lat, kind === 'birds' ? 170 : 600)
-  if (top == null) return h
-  return Math.max(h, Math.round(top - alt + (kind === 'birds' ? 15 : 150)))
-}
-
-const PlacedLifeList: FC = () => {
+const PlacedLifeSection: FC = () => {
   const placed = useStore(s => s.project.placedLife) ?? []
   const placing = useStore(s => s.ui.placeLife)
+  const movingId = useStore(s => s.ui.placeLifeId)
+  const focus = useStore(s => s.ui.lifeFocus)
+  const showMarkers = useStore(s => s.ui.showLifeMarkers ?? true)
   const set = useStore(s => s.set)
   const setUI = useStore(s => s.setUI)
   const update = (id: number, patch: Partial<PlacedLife>): void => set(p => ({ placedLife: (p.placedLife ?? []).map(l => (l.id === id ? { ...l, ...patch } : l)) }))
-  const remove = (id: number): void => set(p => ({ placedLife: (p.placedLife ?? []).filter(l => l.id !== id) }))
+  const remove = (id: number): void => { set(p => ({ placedLife: (p.placedLife ?? []).filter(l => l.id !== id) })); if (focus === id) setUI({ lifeFocus: null }) }
+  const toggle = (kind: 'birds' | 'aircraft'): void => (placing === kind && movingId == null ? cancelPlacing() : startPlacing(kind))
   return (
-    <>
-      <Row label="Place">
-        <div className="btnrow tight">
-          <button className={placing === 'birds' ? 'on' : ''} onClick={() => setUI({ placeLife: placing === 'birds' ? null : 'birds' })}>{placing === 'birds' ? 'Placing…' : '+ Bird flock'}</button>
-          <button className={placing === 'aircraft' ? 'on' : ''} onClick={() => setUI({ placeLife: placing === 'aircraft' ? null : 'aircraft' })}>{placing === 'aircraft' ? 'Placing…' : '+ Aircraft'}</button>
-        </div>
-      </Row>
+    <Section title="Placed Birds & Aircraft" right={<button className={`icon${showMarkers ? ' on' : ''}`} title={showMarkers ? 'Hide markers in the view' : 'Show markers in the view'} onClick={() => setUI({ showLifeMarkers: !showMarkers })}>{showMarkers ? <Eye size={14} /> : <EyeOff size={14} />}</button>}>
+      <div className="place-buttons">
+        <button className={placing === 'birds' && movingId == null ? 'on' : ''} onClick={() => toggle('birds')}><Bird size={14} />{placing === 'birds' && movingId == null ? 'Click the view…' : 'Place flock'}</button>
+        <button className={placing === 'aircraft' && movingId == null ? 'on' : ''} onClick={() => toggle('aircraft')}><Plane size={14} />{placing === 'aircraft' && movingId == null ? 'Click the view…' : 'Place aircraft'}</button>
+      </div>
       {placed.map((l, i) => (
-        <div key={l.id} className="placed-life">
-          <Row label={`${l.kind === 'birds' ? 'Flock' : 'Aircraft'} ${i + 1}`}>
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center', width: '100%' }}>
-              <div style={{ flex: 1, minWidth: 0 }}><Select value={l.type} onChange={v => update(l.id, { type: v, height: clearHeight(l.kind, v, l.lon, l.lat, l.groundAlt) })}
-                options={l.kind === 'birds' ? SPECIES.map(s => ({ value: s.id, label: s.name })) : AIRCRAFT_TYPES.map(a => ({ value: a.value, label: a.label }))} /></div>
-              <button title="Remove" onClick={() => remove(l.id)}>✕</button>
-            </div>
-          </Row>
+        <div key={l.id} className={`placed-life${focus === l.id ? ' focus' : ''}`} onMouseEnter={() => setUI({ lifeFocus: l.id })} onMouseLeave={() => setUI({ lifeFocus: null })}>
+          <div className="placed-head">
+            <span className="life-badge">{i + 1}</span>
+            <div className="grow"><Select value={l.type} onChange={v => update(l.id, { type: v, height: clearHeight(l.kind, v, l.lon, l.lat, l.groundAlt).height })}
+              options={l.kind === 'birds' ? SPECIES.map(s => ({ value: s.id, label: s.name })) : AIRCRAFT_TYPES.map(a => ({ value: a.value, label: a.label }))} /></div>
+            <button className={movingId === l.id ? 'icon on' : 'icon'} title="Move: click a new spot in the view" onClick={() => (movingId === l.id ? cancelPlacing() : startPlacing(l.kind, l.id))}><Move size={14} /></button>
+            <button className="icon" title="Remove" onClick={() => remove(l.id)}><Trash2 size={14} /></button>
+          </div>
           <Row label="Height">
             <Slider value={l.height} min={l.kind === 'birds' ? 2 : 30} max={l.kind === 'birds' ? 400 : 13000} log onChange={v => update(l.id, { height: v })} format={v => `${Math.round(v)} m`} />
           </Row>
@@ -555,14 +495,14 @@ const PlacedLifeList: FC = () => {
               <Row label="Heading">
                 <Slider value={l.heading} min={0} max={359} step={1} onChange={v => update(l.id, { heading: v })} format={v => `${Math.round(v)}°`} />
               </Row>
-              <Row label="Passes at">
+              <Row label="Overhead at">
                 <div className="btnrow tight"><span className="mono">{formatTime(l.t0)}</span><button onClick={() => update(l.id, { t0: getState().ui.time })}>Set to playhead</button></div>
               </Row>
             </>
           )}
         </div>
       ))}
-    </>
+    </Section>
   )
 }
 
@@ -584,12 +524,10 @@ const SkyLifeSection: FC = () => {
       </Row>
       <ParamRow id="aircraft" label="Air traffic" format={v => (v < 0.01 ? 'None' : `${Math.round(v * 100)}%`)} />
       <ParamRow id="airSpeed" label="Sim speed" min={0.1} max={120} log step={0.1} format={v => (v <= 1.01 && v >= 0.99 ? 'Real time' : `${v.toFixed(v < 10 ? 1 : 0)}×`)} hint="Speeds up birds and aircraft for timelapses (keyframe it for speed ramps)." />
-      <PlacedLifeList />
       <Row label="Contrails"><Toggle value={contrails} onChange={v => set(() => ({ contrails: v }))} /></Row>
       <Row label="Variation">
         <div className="btnrow tight"><span className="mono">#{seed}</span><button onClick={() => set(p => ({ trafficSeed: p.trafficSeed + 1 }))}>Reshuffle</button></div>
       </Row>
-      <p className="hint">Flocks fly with each species' real wingspan, wingbeat and flight style. Airliners cruise at 9.5–12 km with spreading contrails; approach traffic, light aircraft and helicopters fly lower. Nav lights, strobes, beacons and landing lights use real candela values, so they bloom and starburst at dusk and night. Placed flocks circle and wander around the spot you clicked; placed aircraft pass over it at the set time and fly on along their heading.</p>
     </Section>
   )
 }
@@ -614,7 +552,7 @@ const CreditCopy: FC = () => {
   const text = list.length === 0 ? '' : `Map data: ${list.join('; ')}`
   return (
     <div className="credit-copy">
-      <p className="hint">Google, Cesium and OpenStreetMap require their credit to be shown. With the burned-in line off, put this in your end credits or description:</p>
+      <p className="hint">Map credit (required when the burned-in line is off):</p>
       <textarea readOnly rows={3} value={text === '' ? 'Credits appear once map tiles have loaded.' : text} onFocus={e => e.currentTarget.select()} style={{ width: '100%', resize: 'vertical', fontSize: 11 }} />
       <div className="btnrow">
         <button disabled={text === ''} onClick={() => { void navigator.clipboard.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500) }) }}>{copied ? 'Copied' : 'Copy credits'}</button>

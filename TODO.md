@@ -50,16 +50,18 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - Checked in the sandbox (no tiles): drag + undo, add, alt drag, inspector edit, delete/undo, heading, interp menu, scrub, selection sync. Real tiles: double-click keys, smooth path, ground profile and inspector work. Not checked on the user's own shots.
   - At 1600 px wide the timeline toolbar (Dopesheet / Curves / Flight Path) overflows to the right; clicking the tab scrolls the timeline sideways. Check at the user's window size.
   - No per-key tangent/bezier handles: the curves editor has none either (only interpolation modes). Add them to both if the user wants them.
-- [ ] Hand-placed bird flocks and aircraft (user): "+ Bird flock" / "+ Aircraft" in Simulation › Birds & Air Traffic, then click the view.
-  - Project field `placedLife`; UI mode `placeLife` (Esc cancels).
-  - Clicking a surface places the item at the species' or aircraft type's default height above it. Clicking the sky places it along that line of sight (150 m for birds, 1.5 km for aircraft) at the clicked height.
-  - Flocks circle and wander within 35–125 m of the spot (half the scattered flocks' radius); this works even with Birds at None.
-  - Aircraft fly over the spot at "Passes at" (timeline time, adjusted for sim speed) and keep going along their heading. Light aircraft and helicopters meander; approach traffic descends at 3°.
-  - Per item you can set the type, height and heading, or remove it.
-  - Sandbox check (no tiles): placement, sky-click, flock and plane rendering, and the panel all work.
-  - Real tiles (Chicago Loop): clicking roofs and streets places it correctly. A street click put pigeons 30 m up a street canyon, circling through buildings. Fixed: a surface click now samples the rooftops within the flock's circle (170 m; 600 m for aircraft) and lifts it to 15 m (150 m) above the tallest. Changing the type keeps that clearance.
-  - The placement click also started fly mode (pointer lock), because the mode was cleared on pointer-down before the click. Splat placement had the same bug. Fixed with `runtime.ignoreClickUntil`.
-  - stableGround cached an impossible ground (−5.7 km) from one bad AGL reading, which hid all birds in that 700 m cell for the session. It now ignores readings outside −450…9000 m.
+- [ ] Hand-placed bird flocks and aircraft (user). Reworked after the user found it "so hard to tell where I'm placing things":
+  - Simulation › "Placed Birds & Aircraft" section: Place flock / Place aircraft. Each item gets a card with a numbered badge, type, Move, Remove, Height; aircraft also get Heading and "Overhead at". Hovering a card highlights its marker. The eye button in the header shows or hides markers.
+  - Live preview under the cursor (src/ui/lifePlacement.ts plus LifeMarkers.tsx, a DOM/SVG overlay, never rendered or exported): ground dot, dashed stem to flight height, the flock's circling ring or the aircraft's track with a direction chevron. Label: type, height above ground (notes rooftop clearance), distance and what a click does.
+  - Birds: placed over the surface under the cursor at the species' height, lifted clear of the roofs within the 170 m they circle over.
+  - Aircraft: placed on the clicked line of sight where it reaches the type's height, so the plane is exactly where you clicked. Looking down from below that height, it goes halfway to the clicked point and says "look higher to place it higher". Click and drag sets the direction of flight.
+  - Scroll wheel while placing sets height. Shift-click places several. Move re-places an existing item. Esc cancels. The placement click never starts fly mode.
+  - Markers hide during playback. Placed items persist in the project (`placedLife`).
+  - Real tiles (Chicago lakefront): preview, flock ring, aircraft track, drag-to-aim (heading follows the drag) and markers all work. Not checked: Move, and the wheel at the user's window size.
+  - Earlier real-tile fixes still apply: rooftop clearance, ignoreClickUntil, stableGround plausibility.
+- [ ] Explanatory hint paragraphs removed (user: "unnecessary"): sky life, road traffic, clouds, flare, fly controls, water, sources, splats, capture, export and presets text. Kept: live readouts (sensor, focus/DoF, sun elevation, AGL, road stats), errors, the LUT note, "Needs a Google Cloud API key with the Map Tiles API enabled", and the map-credit copy box. Row tooltips are unchanged.
+- [ ] New logo and app icon (user: match the new look): a graphite tile with off-white viewfinder corners framing a ridge line and sun, plus a red tally dot (public/favicon.svg; `npx tauri icon public/favicon.svg` generated src-tauri/icons, with the android/ios outputs removed). Windows may show the old desktop shortcut icon until its icon cache refreshes.
+- [ ] Type-checking: `npx tsc --noEmit -p .` checks nothing, because tsconfig.json only holds project references. Use `npx tsc --noEmit -p tsconfig.app.json`.
 
 ## 0.5.7 (2026-12-08)
 

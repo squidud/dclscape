@@ -241,6 +241,12 @@ interface UIState {
   placeSplat: boolean
   /** next click in the view places a bird flock or aircraft */
   placeLife: null | 'birds' | 'aircraft'
+  /** placing moves this existing item instead of adding one */
+  placeLifeId: number | null
+  /** placed item highlighted in the view (list row hovered) */
+  lifeFocus: number | null
+  /** draw markers for placed flocks/aircraft over the view (never rendered) */
+  showLifeMarkers: boolean
 }
 
 interface Store {
@@ -287,7 +293,7 @@ export const useStore = create<Store>()(
           time: 0, playing: false, loop: true, selectedKeys: [], selectedParam: null, timelineView: 'dopesheet',
           rightTab: 'camera', leftTab: 'presets', lensEditor: false, exportOpen: false, helpOpen: false,
           pilot: false, autoKey: false, status: '', tilesProgress: 1, exporting: false,
-          previewMode: 'final', overlay: 'none', previewScale: 1, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false, placeLife: null,
+          previewMode: 'final', overlay: 'none', previewScale: 1, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false, placeLife: null, placeLifeId: null, lifeFocus: null, showLifeMarkers: true,
         },
         past: [],
         future: [],

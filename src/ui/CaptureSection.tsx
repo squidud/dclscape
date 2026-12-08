@@ -191,7 +191,6 @@ export const CaptureSection: FC = () => {
   const where = site ?? subjectSite()
   return (
     <Section title="Create Splat from Photos">
-      <p className="hint">Turn overlapping photos or a walk-around video of a subject into a 3D splat, placed on the map.</p>
       {tools != null && (
         <div className={toolsReady ? 'hint' : 'hint warn'}>
           <span className="tool-status">Scan tools: <Have ok={tools.colmap}>COLMAP</Have> <Have ok={trainer != null}>{trainer ?? 'Trainer (OpenSplat or Brush)'}</Have> <Have ok={tools.ffmpeg}>{tools.ffmpeg ? 'FFmpeg' : 'FFmpeg (only for video and HEIC)'}</Have></span>
@@ -231,7 +230,6 @@ export const CaptureSection: FC = () => {
       <label>Training quality <select disabled={busy} value={iterations} onChange={e => setIterations(Number(e.target.value))}>
         <option value={1500}>Draft</option><option value={7000}>Standard</option><option value={15000}>High</option>
       </select></label>
-      <p className="hint">Use 30–200 overlapping views around the same subject. You can move and rotate the scan afterwards in Scan Placement.</p>
       {busy && <div role="status">{stage} <button onClick={() => void invoke('cancel_capture', { id: job.current }).catch(e => setError(errorText(e)))}>Cancel</button></div>}
       {error && <p className="hint warn" role="alert">{error}</p>}
       {warnings.map(warning => <p className="hint warn" key={warning}>{warning}</p>)}

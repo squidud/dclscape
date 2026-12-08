@@ -448,4 +448,34 @@ body:has(.splitter.drag) * { user-select: none; }
 /* inline text buttons inside hints */
 button.link { background: none; border: none; padding: 0 2px; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; box-shadow: none; }
 button.link:disabled { opacity: .4; cursor: default; }
-.placed-life { border-top: 1px solid var(--line, rgba(255,255,255,0.08)); padding-top: 4px; margin-top: 4px; }
+
+/* --- hand-placed birds & aircraft ------------------------------------------ */
+.place-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 2px 0 4px; }
+.place-buttons button { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.placed-life { border: 1px solid var(--line); border-radius: var(--r); padding: 6px 8px 2px; margin-top: 6px; transition: border-color .12s, background .12s; }
+.placed-life.focus { border-color: var(--line-2); background: var(--accent-soft); }
+.placed-head { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.placed-head .grow { flex: 1; min-width: 0; }
+.life-badge { flex: none; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line-2); display: grid; place-items: center; font: 600 10px var(--mono); color: var(--text); }
+button.icon { padding: 4px 6px; display: inline-flex; align-items: center; }
+.section header button.icon { background: transparent; border-color: transparent; color: var(--muted); }
+.section header button.icon.on { color: var(--text-2); }
+
+.life-markers { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.life-markers svg { position: absolute; inset: 0; width: 100%; height: 100%; filter: drop-shadow(0 0 1px rgba(0,0,0,.8)); }
+.lm-path, .lm-arrow, .lm-stem { fill: none; vector-effect: non-scaling-stroke; stroke: rgba(236,235,230,.72); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+.lm-stem { stroke-dasharray: 3 3; }
+.lm.focus .lm-path, .lm.focus .lm-arrow, .lm.focus .lm-stem { stroke: var(--text); stroke-width: 1.75; }
+.lm.draft .lm-path, .lm.draft .lm-arrow, .lm.draft .lm-stem { stroke: var(--accent2); stroke-width: 1.75; }
+.lm-ground { position: absolute; width: 7px; height: 7px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; border: 1.5px solid rgba(236,235,230,.6); box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+.lm-tag { position: absolute; display: flex; align-items: center; transform: translate(-5px, -50%); }
+.lm-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: rgba(236,235,230,.85); box-shadow: 0 0 0 1.5px rgba(0,0,0,.55); }
+.lm-label { margin-left: 7px; padding: 2px 7px; border-radius: 4px; background: rgba(12,12,13,.78); border: 1px solid var(--line-2); font-size: 11px; line-height: 1.35; white-space: nowrap; color: var(--text); display: flex; flex-direction: column; }
+.lm-label b { font-weight: 600; }
+.lm-label em { font-style: normal; color: var(--text-2); font-size: 10.5px; }
+.lm-pins.idle .lm-label { flex-direction: row; gap: 6px; align-items: baseline; }
+.lm-pins.idle .lm-label b { font-family: var(--mono); }
+.lm-pins.focus .lm-dot, .lm-pins.focus .lm-ground { background: var(--text); border-color: var(--text); }
+.lm-pins.draft .lm-dot { background: var(--accent2); }
+.lm-pins.draft .lm-ground { border-color: var(--accent2); }
+.lm-pins.draft .lm-label { border-color: rgba(143,179,255,.55); }

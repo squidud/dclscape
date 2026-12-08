@@ -1,5 +1,5 @@
 import type { FC } from 'react'
-import { Raycaster, Vector2, Vector3 } from 'three'
+import { Raycaster, Vector2 } from 'three'
 
 import { getState, useStore } from '../state/store'
 import { runtime } from '../state/runtime'
@@ -12,7 +12,8 @@ import { formatTimecode } from '../lib/timeline'
 import { useRuntime } from './RightPanel'
 import { getRig } from '../sim/rigs'
 import { placeSplatAt } from './LeftPanel'
-import { placeLifeAt } from './RightPanel'
+import { lifePointerDown } from './lifePlacement'
+import { LifeMarkers } from './LifeMarkers'
 import { groundStatus } from '../render/GroundTraffic'
 
 const raycaster = new Raycaster()
@@ -33,21 +34,7 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
     if (hit != null) placeSplatAt(hit.point)
     return
   }
-  if (st0.ui.placeLife != null && e.button === 0 && (runtime.camera ?? runtime.rig) != null) {
-    const rect = e.currentTarget.getBoundingClientRect()
-    const cam = runtime.camera ?? runtime.rig!
-    raycaster.setFromCamera(new Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), cam)
-    const hit = runtime.tiles != null ? raycaster.intersectObject(runtime.tiles.group, true)[0] : undefined
-    e.stopPropagation(); e.preventDefault()
-    runtime.ignoreClickUntil = performance.now() + 800
-    if (hit != null) placeLifeAt(st0.ui.placeLife, hit.point)
-    else {
-      // clicked the sky: put it out along that line of sight, at the clicked height
-      const dist = st0.ui.placeLife === 'birds' ? 150 : 1500
-      placeLifeAt(st0.ui.placeLife, raycaster.ray.at(dist, new Vector3()), true)
-    }
-    return
-  }
+  if (lifePointerDown(e)) return
   const tool = st0.ui.focusPick && e.button === 0 && !e.altKey && !e.ctrlKey
   if ((!e.altKey && !e.ctrlKey && !tool) || runtime.rig == null) return
   const rect = e.currentTarget.getBoundingClientRect()
@@ -124,7 +111,8 @@ export const Hud: FC = () => {
       {ui.viewMode !== 'orbit' && !ui.pointerLocked && !ui.playing && <div className="hud-fly-hint">Click to fly · Esc to release</div>}
       {ui.viewMode === 'fpv' && <div className="hud-reticle" />}
       {p.focusMode === 'auto' && !ui.playing && !ui.exporting && <div className={`af-box${ui.focusPick ? ' live' : ''}`} style={{ left: `${(af[0] * 0.5 + 0.5) * 100}%`, top: `${(0.5 - af[1] * 0.5) * 100}%` }} />}
-      {ui.placeLife != null && <div className="focus-tool-hint">Click the view to place {ui.placeLife === 'birds' ? 'the flock' : 'the aircraft'} · Esc to cancel</div>}
+      {!ui.exporting && <LifeMarkers />}
+      {ui.placeLife != null && <div className="focus-tool-hint">{ui.placeLifeId != null ? 'Moving' : 'Placing'} {ui.placeLife === 'birds' ? 'a flock' : 'an aircraft'}{ui.placeLifeId == null ? ' · Shift-click to place more' : ''} · Esc to cancel</div>}
       {ui.placeSplat && <div className="focus-tool-hint">Click the map to place the splat · Esc to cancel</div>}
       {ui.focusPick && !ui.placeSplat && <div className="focus-tool-hint">Focus tool · click to {p.focusMode === 'auto' ? 'move the AF point' : 'pull focus to a point'} · F or Esc to exit</div>}
       {p.showGuides === 'thirds' && <div className="guide thirds" />}

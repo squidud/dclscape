@@ -84,7 +84,7 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
           {statuses[shot.id]?.label ?? (shot.project.exportSettings == null ? 'MP4 · default' : `${formatName(shot.project.exportSettings.format)}${shot.project.exportSettings.still ? ' · still' : ''}`)}
         </span>
       </div>)}
-      <p className="hint">Each shot renders with the settings saved from its Export dialog (Save shot settings). Shots without saved settings render as MP4.</p>
+      <p className="hint">Uses each shot's saved export settings (MP4 if none).</p>
       <div className="btn-row">
         {running ? <button onClick={() => abort.current?.abort()}>Cancel queue</button> : <>
           <button disabled={locked || queued.length === 0} onClick={() => void render(queued)}>Choose folder & render</button>

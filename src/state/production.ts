@@ -27,7 +27,7 @@ function activate(production: Production, savedSignature = getState().savedSigna
   useStore.setState({
     production, savedSignature, project: { ...defaults, ...shot.project, source, values: { ...defaults.values, ...shot.project.values } },
     past: [], future: [],
-    ui: { ...state.ui, time: Math.min(shot.time, shot.project.duration), playing: false, selectedKeys: [], selectedParam: null, focusPick: false, placeSplat: false, placeLife: null },
+    ui: { ...state.ui, time: Math.min(shot.time, shot.project.duration), playing: false, selectedKeys: [], selectedParam: null, focusPick: false, placeSplat: false, placeLife: null, placeLifeId: null, lifeFocus: null },
   })
   runtime.forceApply = true
 }

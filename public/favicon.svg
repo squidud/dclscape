@@ -1,64 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- DCLScape: viewfinder framing a sun over the horizon, with a tally light.
+       Graphite tile and paper mark, matching the app UI colours in index.css. -->
   <defs>
-    <!-- dark teal backdrop, like the onboarding stage -->
-    <radialGradient id="bg" cx="0.5" cy="0.38" r="0.75">
-      <stop offset="0" stop-color="#2b5a60"/>
-      <stop offset="0.6" stop-color="#173339"/>
-      <stop offset="1" stop-color="#0b1a1f"/>
-    </radialGradient>
-    <!-- glass sheen, 153deg like the CSS -->
-    <linearGradient id="glass" x1="0.28" y1="0" x2="0.72" y2="1">
-      <stop offset="0" stop-color="#a9ffff" stop-opacity="0.24"/>
-      <stop offset="0.72" stop-color="#2e5462" stop-opacity="0.18"/>
-      <stop offset="1" stop-color="#2e5462" stop-opacity="0.1"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#232327"/>
+      <stop offset="1" stop-color="#0e0e10"/>
     </linearGradient>
     <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#e6ffff" stop-opacity="0.85"/>
-      <stop offset="0.5" stop-color="#cbfffe" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#cbfffe" stop-opacity="0.55"/>
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
-      <stop offset="0" stop-color="#80fff5" stop-opacity="0.32"/>
-      <stop offset="1" stop-color="#80fff5" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="grid" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#9fe9ff" stop-opacity="0"/>
-      <stop offset="1" stop-color="#9fe9ff" stop-opacity="0.16"/>
-    </linearGradient>
-    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="10"/></filter>
-    <clipPath id="tile"><rect x="40" y="40" width="944" height="944" rx="212"/></clipPath>
   </defs>
+  <rect x="40" y="40" width="944" height="944" rx="212" fill="url(#bg)"/>
+  <rect x="42" y="42" width="940" height="940" rx="210" fill="none" stroke="url(#edge)" stroke-width="4"/>
 
-  <g clip-path="url(#tile)">
-    <rect width="1024" height="1024" fill="url(#bg)"/>
-    <!-- faint perspective floor lines -->
-    <g stroke="url(#grid)" stroke-width="3" fill="none">
-      <path d="M 512 600 L -200 1024 M 512 600 L 1224 1024 M 512 600 L 200 1024 M 512 600 L 824 1024"/>
-      <path d="M 0 760 H 1024 M 0 880 H 1024"/>
-    </g>
-    <circle cx="512" cy="512" r="420" fill="url(#glow)"/>
-    <!-- glass sheen across the tile -->
-    <rect width="1024" height="1024" fill="url(#glass)"/>
-    <path d="M 40 300 C 300 220 720 200 984 250 V 40 H 40 Z" fill="#ffffff" opacity="0.05"/>
+  <g fill="none" stroke="#ecebe6" stroke-width="44" stroke-linecap="square">
+    <!-- viewfinder corners -->
+    <path d="M 262 382 V 262 H 382"/>
+    <path d="M 642 262 H 762 V 382"/>
+    <path d="M 762 642 V 762 H 642"/>
+    <path d="M 382 762 H 262 V 642"/>
+    <!-- ridge line -->
+    <path d="M 336 642 L 452 508 L 528 590 L 604 476 L 690 642" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-
-  <!-- edge light: inset top highlight + border -->
-  <rect x="42" y="42" width="940" height="940" rx="210" fill="none" stroke="url(#edge)" stroke-width="5"/>
-  <path d="M 200 50 H 824" stroke="#ccffff" stroke-opacity="0.7" stroke-width="6" stroke-linecap="round" filter="url(#soft)"/>
-
-  <!-- compass (Lucide "compass", ISC) -->
-  <g transform="translate(512 512) scale(20) translate(-12 -12)" fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <g stroke="#80fff5" stroke-opacity="0.08" stroke-width="5">
-      <circle cx="12" cy="12" r="10"/>
-      <path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"/>
-    </g>
-    <g stroke="#80fff5" stroke-opacity="0.16" stroke-width="3">
-      <circle cx="12" cy="12" r="10"/>
-      <path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"/>
-    </g>
-    <g stroke="#b8fff8" stroke-width="1.5">
-      <circle cx="12" cy="12" r="10"/>
-      <path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"/>
-    </g>
-  </g>
+  <!-- sun -->
+  <circle cx="400" cy="398" r="40" fill="#ecebe6"/>
+  <!-- tally light -->
+  <circle cx="692" cy="332" r="26" fill="#ff453a"/>
 </svg>

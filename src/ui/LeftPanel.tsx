@@ -130,7 +130,6 @@ const PresetsTab: FC = () => {
       <div className="chips">
         {PRESET_CATEGORIES.map(c => <button key={c} className={c === cat ? 'on' : ''} onClick={() => setCat(c)}>{c}</button>)}
       </div>
-      <p className="hint">Shots are generated around the current subject (Alt+click the view to set it) from where the camera is now.</p>
       <div className="preset-grid">
         {QUICK_PRESETS.filter(p => p.category === cat).map(p => (
           <button key={p.id} className="preset-card" onClick={() => applyPreset(p)} title={p.description}>
@@ -496,7 +495,7 @@ const SourceTab: FC<{ tab: 'source' | 'splats' }> = ({ tab }) => {
       />
       {source.type === 'google' && (
         <Section title="Google Photorealistic 3D Tiles">
-          <p className="hint">The widest high-detail photogrammetry coverage available: 2,500+ cities in 49 countries plus global terrain. Needs a Google Cloud API key with the <b>Map Tiles API</b> enabled. The key is stored only in this browser.</p>
+          <p className="hint">Needs a Google Cloud API key with the <b>Map Tiles API</b> enabled.</p>
           <form className="search" onSubmit={e => {
             e.preventDefault()
             const k = keyDraft.trim()
@@ -512,20 +511,17 @@ const SourceTab: FC<{ tab: 'source' | 'splats' }> = ({ tab }) => {
       )}
       {source.type === 'ion' && (
         <Section title="Cesium ion">
-          <p className="hint">Stream any 3D Tiles asset from your ion account. Asset 2275207 is Google Photorealistic 3D Tiles via ion; 96188 is Cesium OSM Buildings.</p>
           <Row label="Access token"><input type="password" value={source.ionToken} onChange={e => setSource({ ionToken: e.target.value.trim() })} /></Row>
           <Row label="Asset ID"><input value={source.ionAsset} onChange={e => setSource({ ionAsset: e.target.value.trim() })} /></Row>
         </Section>
       )}
       {source.type === 'url' && (
         <Section title="Custom 3D Tiles">
-          <p className="hint">Any georeferenced tileset.json: your own drone photogrammetry (RealityCapture, Metashape, Pix4D, ODM exports), city open data, etc.</p>
           <Row label="tileset.json"><input value={source.url} placeholder="https://…/tileset.json" onChange={e => setSource({ url: e.target.value.trim() })} /></Row>
         </Section>
       )}
       </>}
       {tab === 'splats' && <Section title="Scan Placement & Import">
-        <p className="hint">Load a .ply / .spz / .splat / .ksplat capture and place it on the globe. Splats keep their captured lighting and get the physical atmosphere, haze and clouds around them.</p>
         <input
           type="file" accept=".ply,.spz,.splat,.ksplat,.sog"
           onChange={async e => {
@@ -603,9 +599,6 @@ const SourceTab: FC<{ tab: 'source' | 'splats' }> = ({ tab }) => {
             </div>
           </>
         )}
-      </Section>}
-      {tab === 'source' && <Section title="Credits" collapsed>
-        <p className="hint">Map data providers require their attribution to remain visible. DCLScape burns a small, unobtrusive credit line into exports when using Google tiles (toggle in Output). No DCLScape watermark is ever added.</p>
       </Section>}
     </div>
   )
