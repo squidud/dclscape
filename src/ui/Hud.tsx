@@ -145,7 +145,8 @@ const GroundLoad: FC = () => {
   else if (g.state === 'loading') { label = 'Loading roads & city lights'; detail = 'OpenStreetMap · up to a minute' }
   else if (g.pending) { label = 'New area · roads & city lights'; detail = 'fetching shortly' }
   else if (g.state === 'ready' && hFrac < 0.97 && g.hDone === 0) { label = 'Roads loaded'; detail = 'waiting for 3D tiles to place traffic' }
-  else if (g.state === 'ready' && hFrac < 0.97) { label = 'Fitting traffic to terrain'; frac = hFrac }
+  else if (g.state === 'ready' && g.hDone < g.hTotal) { label = 'Placing traffic on the roads'; frac = hFrac }
+  else if (g.state === 'ready' && g.refining === true) { label = 'Settling traffic'; detail = 'finer 3D tiles arrived · road heights updating' }
   else return null
   return (
     <div className={`hud-load${err ? ' err' : ''}`} title={g.message}>

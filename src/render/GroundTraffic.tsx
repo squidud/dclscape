@@ -260,7 +260,7 @@ const _shadowMatrix = new Matrix4()
 _ray.firstHitOnly = true
 const _top = new Vector3(), _bot = new Vector3()
 
-interface Sample { p: Path; i: number; rail: boolean }
+interface Sample { p: Path; i: number; rail: boolean; /** in frame and within car range at the last sort */ vis?: boolean }
 
 
 // --- materials ----------------------------------------------------------------------------
@@ -476,8 +476,10 @@ function placeBetween(front: { x: number; y: number; z: number }, rear: { x: num
   out.set(_r.x, _u.x, -_f.x, cx, _r.y, _u.y, -_f.y, cy, _r.z, _u.z, -_f.z, cz, 0, 0, 0, 1)
 }
 
-export interface GroundStatus { /** vehicles in view range hidden because their road height isn't measured yet */ unplaced?: number; state: 'off' | 'loading' | 'ready' | 'error'; message: string; errorKind?: OsmErrorKind; /** next retry, ms since epoch */ retryAt?: number; /** waiting to fetch a new area (camera moved away) */ pending: boolean; /** road heights sampled from the tiles so far / total */ hDone: number; hTotal: number; roads: number; rails: number; cars: number; trains: number; trainSpots: { lon: number; lat: number; kind: string; cars: number }[] }
-const NEAR2 = 1500 * 1500
+export interface GroundStatus { /** vehicles in view range hidden because their road height isn't measured yet */ unplaced?: number; /** a road height in view moved by more than a car's height on re-measuring (finer tiles arrived) in the last 1.5 s */ refining?: boolean; state: 'off' | 'loading' | 'ready' | 'error'; message: string; errorKind?: OsmErrorKind; /** next retry, ms since epoch */ retryAt?: number; /** waiting to fetch a new area (camera moved away) */ pending: boolean; /** road heights sampled from the tiles so far / total */ hDone: number; hTotal: number; roads: number; rails: number; cars: number; trains: number; trainSpots: { lon: number; lat: number; kind: string; cars: number }[] }
+// road points within car range count toward the HUD's placement progress
+const NEAR2 = VIEW_ROAD * VIEW_ROAD
+let lastMoveAt = -Infinity
 export const groundStatus: GroundStatus = { state: 'off', message: '', pending: false, hDone: 0, hTotal: 0, roads: 0, rails: 0, cars: 0, trains: 0, trainSpots: [] }
 
 /**
@@ -685,20 +687,22 @@ export const GroundTraffic: FC = () => {
           const x = s.p.x[s.i], y = s.p.y[s.i]
           _v.set(x, y, s.p.h[s.i]).applyMatrix4(toClip)
           const visible = _v.z > -1 && _v.z < 1 && Math.abs(_v.x) < 1.25 && Math.abs(_v.y) < 1.25
-          return { s, d: (x - cx) ** 2 + (y - cy) ** 2, visible }
+          const d = (x - cx) ** 2 + (y - cy) ** 2
+          s.vis = visible && d <= NEAR2
+          return { s, d, visible }
         })
         sortCenter.current = { x: cx, y: cy }
         keyed.sort((a, b) => Number(b.visible) - Number(a.visible) || a.d - b.d)
         samples.current = keyed.map(k => k.s)
         cursor.current = 0
-        // progress shown in the HUD: road points within 1.5 km, where cars are visible
+        // progress shown in the HUD: road points in frame within car range
         let nt = 0, nd = 0
-        for (const k of keyed) { if (k.d > NEAR2) continue; nt++; if (!Number.isNaN(k.s.p.raw[k.s.i])) nd++ }
+        for (const k of keyed) { if (k.s.vis !== true) continue; nt++; if (!Number.isNaN(k.s.p.raw[k.s.i])) nd++ }
         groundStatus.hTotal = nt; groundStatus.hDone = nd
       }
       const t0 = performance.now()
       // sample faster until the nearby roads are placed, then trickle
-      const budget = runtime.exportMode ? 10 : groundStatus.hDone < groundStatus.hTotal ? 8 : 3
+      const budget = runtime.exportMode ? 10 : groundStatus.hDone < groundStatus.hTotal || groundStatus.refining === true ? 8 : 3
       const cosLat = Math.cos(n.lat0 * DEG)
       while (cursor.current < samples.current.length && performance.now() - t0 < budget) {
         const s = samples.current[cursor.current++]
@@ -715,7 +719,10 @@ export const GroundTraffic: FC = () => {
         if (hits.length === 0) continue
         const hit = s.p.elev[s.i] === 1 ? hits[0] : hits[hits.length - 1]
         const h = ecefToGeo(hit.point).alt
-        if (Number.isNaN(s.p.raw[s.i])) { s.p.sampled++; if ((s.p.x[s.i] - cx) ** 2 + (s.p.y[s.i] - cy) ** 2 <= NEAR2) groundStatus.hDone++ }
+        if (Number.isNaN(s.p.raw[s.i])) { s.p.sampled++; if (s.vis === true) groundStatus.hDone++ }
+        // a coarse tile measured first and a finer one has since loaded: the
+        // cars there are settling onto the real road (shown in the HUD)
+        else if (s.vis === true && Math.abs(h - s.p.raw[s.i]) > 2.5) lastMoveAt = performance.now()
         s.p.raw[s.i] = h
         dirty.current.add(s.p)
         // is the sun blocked from here (buildings, terrain)? cast from just above the filtered surface
@@ -964,6 +971,7 @@ export const GroundTraffic: FC = () => {
     skyTraffic.nLights = nL
     groundStatus.cars = carsDrawn
     groundStatus.unplaced = unplaced
+    groundStatus.refining = performance.now() - lastMoveAt < 1500
     groundStatus.trains = list.length
     groundStatus.trainSpots = spots
   })

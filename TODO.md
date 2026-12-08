@@ -13,7 +13,16 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 ## In progress
 
-_(nothing)_. Installed desktop build: 0.5.6. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
+_(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
+
+## 0.5.7 (2026-12-08)
+
+- [ ] Traffic placement indicator. In the user's Chicago shot (dusk, Lake Shore Drive), distant cars floated while settling and nothing on screen said so.
+  - The HUD's progress now counts road points in frame within car range (3.2 km), not within 1.5 km, and shows until all are placed (no 97% cutoff): "Placing traffic on the roads".
+  - A new "Settling traffic" note shows while re-measured road heights in view move by more than 2.5 m (finer tiles arrived), until 1.5 s after the last move (`groundStatus.refining`). Sampling runs at the fast budget meanwhile.
+  - Exports also wait up to 4 s per frame for settling.
+  - Not visible in the sandbox (no key); check on the user's shot (built, not verified).
+  - Open question: hide cars while their road height is still settling, instead of only flagging it.
 
 ## 0.5.6 (2026-12-08)
 

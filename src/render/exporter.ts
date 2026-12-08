@@ -291,14 +291,17 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         // these renders only stream tiles and are thrown away: skip the cloud
         // raymarch (most of a render's cost). Warm-up below re-converges them.
         runtime.exportSettling = true
-        const deadline = performance.now() + 25000
+        const settleStart = performance.now()
+        const deadline = settleStart + 25000
         let calm = 0
         while (calm < 3 && performance.now() < deadline) {
           step(1000 / fps)
           await sleep(16)
           // traffic: cars in view are hidden until their road height is measured
           // from the tiles; wait for that too so they don't pop in mid-shot
-          const placing = (groundStatus.unplaced ?? 0) > 0
+          // and for heights still moving as finer tiles arrive (capped: a moving
+          // camera keeps refining tiles, and that must not stall every frame)
+          const placing = (groundStatus.unplaced ?? 0) > 0 || (groundStatus.refining === true && performance.now() - settleStart < 4000)
           calm = runtime.tilesBusy() || placing ? 0 : calm + 1
           if (signal.aborted) break
           onProgress({ frame: f, total, stage: runtime.tilesBusy() ? 'Streaming tiles' : placing ? 'Placing traffic' : 'Settling', eta: 0 })
