@@ -17,6 +17,8 @@ _(nothing)_. Installed desktop build: 0.5.0. The repo is now git (branch master,
 
 ## 0.5.0 fixes
 
+- [ ] Compare a representative live-tile shot with the 2026-12-07 Windows WebView2 sandbox baseline (RTX 3070/D3D11, UHD High, 24 fps MP4). Four frames took 10.0–10.6 s. The main cloud draw used 7.68 s of GPU time in a 10.23 s export. Each frame advanced the renderer 15 times even with no tiles: 3 settling, 4 warm-up/metering, 8 shutter samples. Profile any quality-preserving change against the same shot.
+
 - [ ] Project files like a desktop app (src/state/projectFile.ts). The user's complaint: Save made a new JSON every time; Ctrl+S did nothing. Now:
   - Save (Ctrl+S) overwrites the project's file. Its path is persisted in the store (`filePath`), so this holds across restarts. Only the first save asks where to save.
   - Save As (Ctrl+Shift+S), Open (Ctrl+O, native dialog plus the Rust `read_file`), New (Ctrl+N).
