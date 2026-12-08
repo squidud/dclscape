@@ -1,4 +1,6 @@
-- Buildings cast shadows that follow the sun (Simulation > Sun & Sky > Building shadows).
-- Live water: map water now has moving waves, reflects the sky and buildings, and glints in the sun. New Water section in Simulation with wave height, direction and speed.
-- Splat scans install their own tools: Splats > Create Splat from Photos > Install scan tools (COLMAP, Brush, FFmpeg).
-- The chase view and its drone models are gone; fly in first person instead.
+- Place your own bird flocks and aircraft: Simulation > Placed Birds & Aircraft. Live preview while placing, drag to aim aircraft, flock size, height and timing per item. Markers show where each item is and flag ones hidden behind terrain.
+- Weather: snow cover on the ground, distant rain shafts, and lightning that lights the scene and clouds.
+- Flight path editor: move, add and delete keys on the map, with an altitude profile and heading handles.
+- Right-click menus throughout, and a new Settings dialog (gear button or Ctrl+,): UI scale, units, new-project defaults, autosave and map access.
+- Ctrl+Z now works right after using a slider or dropdown, and a slider drag is a single undo step.
+- Rebuilt aircraft models, a 2009 HD news camera look, smaller city-light windows, faster renders, clearer frame guides and a new app icon.
