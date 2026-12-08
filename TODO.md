@@ -122,6 +122,7 @@ eports!e958ca-….dmp.
 
 - [ ] Check the rebuilt vehicles and trains (src/render/vehicleModels.ts and GroundTraffic.tsx) close up on real Google tiles, day and night. Only the keyless sandbox has been tested.
 - [ ] Vehicles should sit on the road surface (no floating), and the shadow decals should line up on the tiles.
+- [ ] Fix missing road-height samples in the Chicago Loop shot in Miami.json at 00:00:04:21. Two isolated WebView2 replays with the shot's Google tiles and cached OSM roads found all 38 in-frame vehicle origins >3 m above the highest tile hit beneath them (worst 10.2 m). Eight checked trunk-road positions had neither endpoint sampled and both fitted to 154.04 m, versus tiles near 145.7 m. Only 35/244 points on that road had samples. Inspect the distance-sorted sampling cursor reset and the forward-fill in filterHeights, then remeasure this frame.
 - [ ] Performance with about 11k cars at the maximum density setting.
 
 ## Splats
