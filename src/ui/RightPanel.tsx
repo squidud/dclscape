@@ -356,6 +356,7 @@ const EnvironmentTab: FC = () => {
         <ParamRow id="fog" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <ParamRow id="rain" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <ParamRow id="snow" step={0.01} format={v => `${Math.round(v * 100)}%`} />
+        <ParamRow id="snowCover" step={0.01} format={v => v === 0 ? 'None' : v < 0.25 ? `Dusting · ${Math.round(v * 100)}%` : v < 0.6 ? `Covered · ${Math.round(v * 100)}%` : `Deep · ${Math.round(v * 100)}%`} />
         <ParamRow id="wind" step={0.01} format={v => `${Math.round(v * 100)}%`} />
       </Section>
       <WaterSection />

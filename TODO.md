@@ -15,6 +15,21 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
 
+## 0.5.8 (2026-12-08)
+
+- [ ] Snow cover (user request): new keyframable "Snow Cover" (Time & Weather; the falling-snow slider is now "Snowfall").
+  - SnowEffect.ts whitens the tiles' albedo before the aerial perspective, so the snow is lit, shadowed and hazed like the rest of the scene.
+  - It settles on upward-facing surfaces, holds on steeper slopes as the amount rises, and breaks up in world-anchored patches: about half coverage at 15%, complete from about 50%. A dusting is semi-transparent.
+  - Excluded:
+    - mapped roads, at street level: a new all-roads carriageway mask, `StreetLightMap.roadMask`, plowed and wet-darkened;
+    - live water;
+    - non-tile objects, via the takram lighting mask (tiles = 1).
+  - Canopy holds about half.
+  - Sandbox (test plane, no tiles or roads): coverage, dusting and bare walls look right.
+  - Not checked: the road exclusion and the look on real tiles (built, not verified).
+- [ ] Heavy rain looks flat / "two dimensional" (user). Investigating.
+- [ ] Place bird flocks and aircraft by hand (user): put one at a spot and let it behave naturally, with no keyframed path.
+
 ## 0.5.7 (2026-12-08)
 
 - [x] The viewer opens in first-person (FPV) mode by default (user); Orbit set-up is one click away.

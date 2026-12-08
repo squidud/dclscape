@@ -24,6 +24,7 @@
 import { BlendFunction, Effect, EffectAttribute } from 'postprocessing'
 import {
   AddEquation,
+  MaxEquation,
   DataTexture,
   FloatType,
   RGBAFormat,
@@ -177,8 +178,22 @@ void main() {
 }
 `
 
+const roadMaskVert = /* glsl */ `
+attribute float across;
+varying float vA;
+uniform float half_;
+void main() { vA = across; gl_Position = vec4(position.xy / half_, 0.0, 1.0); }
+`
+const roadMaskFrag = /* glsl */ `
+varying float vA;
+void main() { gl_FragColor = vec4(1.0 - smoothstep(0.7, 1.0, abs(vA)), 0.0, 0.0, 1.0); }
+`
+
 export class StreetLightMap {
   target = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
+  /** every mapped carriageway (lit or not), r = 1 on the road: snow cover keeps roads clear */
+  roadMask = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
+  private maskMat = new ShaderMaterial({ vertexShader: roadMaskVert, fragmentShader: roadMaskFrag, blending: CustomBlending, blendEquation: MaxEquation, blendSrc: OneFactor, blendDst: OneFactor, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
   version = -1
   private mat = new ShaderMaterial({ vertexShader: mapVert, fragmentShader: mapFrag, blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneFactor, blendDst: OneFactor, blendSrcAlpha: OneFactor, blendDstAlpha: OneFactor, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
   private cam = new OrthographicCamera()
@@ -188,10 +203,20 @@ export class StreetLightMap {
     // area is: country roads and rural highways are dark, town streets lit.
     const ss = (a: number, b: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
     const pos: number[] = [], acr: number[] = [], lux: number[] = [], spc: number[] = [], blt: number[] = []
+    const mPos: number[] = [], mAcr: number[] = []
     for (const r of net.roads) {
       if (r.maxX < -MAP_HALF || r.minX > MAP_HALF || r.maxY < -MAP_HALF || r.minY > MAP_HALF) continue
       const L = ROAD_LIGHT[r.cls] ?? ROAD_LIGHT.residential
       const lanes = Math.max(2, r.lanes.length)
+      // plowed carriageway plus a metre of shoulder each side
+      const cw = lanes * 1.75 + 1.0
+      for (let i = 0; i + 1 < r.x.length; i++) {
+        const x0 = r.x[i], y0 = r.y[i], x1 = r.x[i + 1], y1 = r.y[i + 1]
+        const len = Math.hypot(x1 - x0, y1 - y0)
+        if (len < 0.1) continue
+        const nx = -(y1 - y0) / len * cw, ny = (x1 - x0) / len * cw
+        for (const q of [[x0 - nx, y0 - ny, -1], [x0 + nx, y0 + ny, 1], [x1 + nx, y1 + ny, 1], [x0 - nx, y0 - ny, -1], [x1 + nx, y1 + ny, 1], [x1 - nx, y1 - ny, -1]]) { mPos.push(q[0], q[1], 0); mAcr.push(q[2]) }
+      }
       const half = lanes * 1.75 + L.spill
       // lamp technology per road: older sodium on some streets, LED on most
       const h = Math.abs(Math.sin(r.id * 12.9898 + seed) * 43758.5453) % 1
@@ -231,12 +256,24 @@ export class StreetLightMap {
     renderer.setClearColor(0x000000, 0)
     renderer.clear(true, false, false)
     renderer.render(scene, this.cam)
+    // road mask for snow cover
+    const mg = new BufferGeometry()
+    mg.setAttribute('position', new Float32BufferAttribute(mPos, 3))
+    mg.setAttribute('across', new Float32BufferAttribute(mAcr, 1))
+    const mm = new Mesh(mg, this.maskMat)
+    mm.frustumCulled = false
+    const ms = new Scene()
+    ms.add(mm)
+    renderer.setRenderTarget(this.roadMask)
+    renderer.clear(true, false, false)
+    renderer.render(ms, this.cam)
     renderer.setRenderTarget(prevTarget)
     renderer.setClearAlpha(prevClear)
     g.dispose()
+    mg.dispose()
   }
 
-  dispose(): void { this.target.dispose(); this.mat.dispose() }
+  dispose(): void { this.target.dispose(); this.roadMask.dispose(); this.mat.dispose(); this.maskMat.dispose() }
 }
 
 // --- the effect ----------------------------------------------------------------------

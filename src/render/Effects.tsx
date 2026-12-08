@@ -15,6 +15,8 @@ import { PreExposureEffect, preExposureFor } from './PreExposure'
 import { CityLightsEffect, cityNet } from './CityLights'
 import { SunShadows } from './SunShadows'
 import { WaterEffect, WaterMaskPass } from './WaterEffect'
+import { SnowEffect } from './SnowEffect'
+import { LightingMaskPass } from '@takram/three-atmosphere'
 import { K_CAL } from '../lib/exposure'
 import { SkyTrafficPass, skyTraffic } from './SkyTrafficPass'
 import { coatingFor, computePSF, dirtTexture, ghostTint } from '../lib/optics'
@@ -83,6 +85,10 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const water = useMemo(() => new WaterEffect(), [])
   const waterPass = useMemo(() => new EffectPass(camera, water), [camera, water])
   useEffect(() => () => { waterMask.dispose(); waterPass.dispose() }, [waterMask, waterPass])
+  // fallen snow: whitens the tiles' colours before they are lit
+  const snow = useMemo(() => new SnowEffect(), [])
+  const snowPass = useMemo(() => new EffectPass(camera, snow), [camera, snow])
+  useEffect(() => () => snowPass.dispose(), [snowPass])
   const sunShadows = useMemo(() => new SunShadows(), [])
   useEffect(() => { if (import.meta.env.DEV) (window as unknown as { __dclShadows?: SunShadows }).__dclShadows = sunShadows }, [sunShadows])
   useEffect(() => () => sunShadows.dispose(), [sunShadows])
@@ -180,6 +186,14 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         urban: cityNet.urban, strength: project.cityLights ?? 1, sunElevationDeg: runtime.sunElevation,
         hourLocal: v.timeOfDay ?? 12, visibilityM: visM, cdUnits: 1.44 / K_CAL, seed: project.trafficSeed,
       })
+      // fallen snow (uses the street map frame the city lights just synced)
+      const lm = composer?.passes.find(ps => ps instanceof LightingMaskPass) as LightingMaskPass | undefined
+      snow.sync({
+        camera, height: Math.max(1, gl.domElement.height), amount: v.snowCover ?? 0,
+        normalBuffer: np?.renderTarget.texture ?? null, litMask: lm?.texture ?? null, waterMask: waterMask.target.texture,
+        roadMask: cityLights.map.roadMask.texture, street: cityLights.uniforms,
+      })
+      snowPass.enabled = (v.snowCover ?? 0) > 0 && lm != null
       // live water
       const wm = waterMask.material.uniforms
       wm.normalBuffer.value = np?.renderTarget.texture ?? null
@@ -539,6 +553,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       <>
         {!debugView && <primitive object={waterMask} />}
         <LightingMask selectionLayer={LIGHTING_MASK_LAYER} />
+        {!debugView && <primitive object={snowPass} />}
         {showClouds && <Clouds
           ref={setClouds}
           qualityPreset={cloudsQuality}
