@@ -28,6 +28,7 @@ _(nothing)_. Installed desktop build: 0.5.6. The repo is git (branch master) on 
   - Residential: about 0.8–1.3 × 1.4 m.
   - Distant facades average about 25% (office) / 40% (residential) dimmer, because less of each wall is glass.
   - Needs real tiles at night (built, not verified).
+- [x] Top bar: removed the Splats button (the left panel's Splats tab stays); the version (from package.json via `__APP_VERSION__`) shows next to the name.
 - [ ] Faster cloud renders (user picked options 1 and 2):
   - Render dialog "Clouds: As preview / Ultra", default As preview, saved with the shot settings. Ultra was always on before.
   - Tile-settling renders skip the cloud raymarch (Effects patches `clouds.update` while `runtime.exportSettling`). The warm-up renders that come after still re-converge the clouds' temporal history.

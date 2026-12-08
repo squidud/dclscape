@@ -5,7 +5,7 @@ import { currentProduction, signature } from '../state/production'
 import { loadRecent, newProject, openProject, openRecent, saveProject, windowTitle } from '../state/projectFile'
 import { ProjectsDialog } from './ProjectsDialog'
 import { packProject } from '../lib/projectArchive'
-import { CircleHelp, FolderOpen, MapPin, Save, ScanLine } from 'lucide-react'
+import { CircleHelp, FolderOpen, MapPin, Save } from 'lucide-react'
 
 export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
   const name = useStore(s => s.project.name)
@@ -57,6 +57,7 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
       <div className="brand">
         <img src="/favicon.svg" width="22" height="22" alt="" draggable={false} />
         <b>DCLScape</b>
+        <span className="version" title="DCLScape version">v{__APP_VERSION__}</span>
       </div>
       <div className="menu">
         <button onClick={() => setProjectsOpen(true)}><FolderOpen size={15} /> Project & Shots</button>
@@ -69,7 +70,6 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
       <span className="loc-name"><MapPin size={13} strokeWidth={1.8} />{location}</span>
       <div className="spacer" />
       {status !== '' && <span className="status" onClick={() => getState().setUI({ status: '' })}>{status}</span>}
-      <button className="top-tool" onClick={() => getState().setUI({ leftTab: 'splats' })}><ScanLine size={16} /> Splats</button>
       <button className="top-tool icon-only" aria-label="Workspace walkthrough" title="Workspace walkthrough" onClick={onTour}><CircleHelp size={17} /></button>
       <button onClick={() => getState().setUI({ exportOpen: true, exportStill: true, playing: false })} title="Render the frame at the playhead to an image">Still</button>
       <button className="primary" onClick={() => getState().setUI({ exportOpen: true, exportStill: false })}>Export</button>

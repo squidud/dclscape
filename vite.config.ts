@@ -21,8 +21,11 @@ function atmospherePatch(): Plugin {
   }
 }
 
+const APP_VERSION = (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }).version
+
 export default defineConfig({
   plugins: [atmospherePatch(), react()],
+  define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
   optimizeDeps: {
     esbuildOptions: {
       plugins: [{

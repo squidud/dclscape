@@ -81,6 +81,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .topbar { height: 46px; display: flex; align-items: center; gap: 12px; padding: 0 14px; background: var(--bg1); border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 14px; letter-spacing: -.01em; }
 .brand b { font-weight: 700; }
+.brand .version { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .menu { display: flex; gap: 2px; align-items: center; }
 .menu button { background: transparent; border-color: transparent; color: var(--text-2); }
 .menu button:hover:not(:disabled) { background: var(--bg3); color: var(--text); }
