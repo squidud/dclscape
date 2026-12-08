@@ -350,7 +350,10 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     float r1 = hash2(blk), r2 = hash2(blk + 17.3), r3 = hash2(blk + 5.1), r4 = hash2(blk + 9.7);
     float office = step(0.62, r3);
     float floorH = office > 0.5 ? mix(3.6, 4.3, r1) : mix(2.9, 3.4, r1);
-    float bay = office > 0.5 ? mix(1.5, 3.0, r2) : mix(2.4, 4.2, r2);
+    // Window sizes from real facades (user found the old ones too large,
+    // 2026-12-08): office glazing on a 1.2–1.8 m mullion module, about 0.9–1.4 m
+    // wide by 1.8 m tall; residential windows about 0.8–1.3 m by 1.4 m.
+    float bay = office > 0.5 ? mix(1.2, 1.8, r2) : mix(1.8, 3.0, r2);
     // rows count up from the world-anchored ground grid, so they never slide
     vec2 cell = vec2(along / bay, hAbs / floorH);
     vec2 ci = floor(cell), cf = fract(cell);
@@ -359,7 +362,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     // and smear windows into grey halos)
     float cosI = max(abs(dot(nE, -dirE)), 0.25);
     vec2 fw = vec2(dist * pxAngle / cosI) / vec2(bay, floorH);
-    vec2 halfWin = office > 0.5 ? vec2(0.4, 0.3) : vec2(0.3, 0.27);
+    vec2 halfWin = office > 0.5 ? vec2(0.38, 0.23) : vec2(0.22, 0.22);
     vec2 cWin = vec2(0.5, 0.56);
     vec2 inW = smoothstep(halfWin + fw, halfWin - fw, abs(cf - cWin));
     float win = inW.x * inW.y;

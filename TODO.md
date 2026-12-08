@@ -23,6 +23,11 @@ _(nothing)_. Installed desktop build: 0.5.6. The repo is git (branch master) on 
   - bodies: sensor 9.6×5.4 mm (16:9). The lookEng preset is now "2009 HD News Helicopter" at HD.
   - Sandbox chart: moving edges comb, static ones stay whole, no shader errors.
   - Judge on real footage (built, not verified).
+- [ ] Lit windows were too large (user). CityLights now uses real facade sizes:
+  - Office: 1.2–1.8 m module, glass about 0.9–1.4 × 1.8 m.
+  - Residential: about 0.8–1.3 × 1.4 m.
+  - Distant facades average about 25% (office) / 40% (residential) dimmer, because less of each wall is glass.
+  - Needs real tiles at night (built, not verified).
 - [ ] Cloud render speed: options given to the user (cloud quality per render, skip clouds on settling/warm-up renders, share one cloud render across motion-blur sub-frames). Waiting for their pick.
 
 ## 0.5.5 fixes (2026-12-08, user's Chicago Loop shot)
