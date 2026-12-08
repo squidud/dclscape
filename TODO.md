@@ -27,7 +27,14 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - Canopy holds about half.
   - Sandbox (test plane, no tiles or roads): coverage, dusting and bare walls look right.
   - Not checked: the road exclusion and the look on real tiles (built, not verified).
-- [ ] Heavy rain looks flat / "two dimensional" (user). Investigating.
+- [ ] Heavy rain looked flat / "two dimensional" (user). Particles covered only about 50 m around the camera, then a uniform haze.
+  - PrecipPass now raymarches a world-anchored rain volume from 50 m to 4 km (14 steps): denser in shafts (700/260 m noise) that drift and lean with the wind, plus falling sheets resolved up close, fading above about 1 km.
+  - Half of rain's uniform cloud-haze term moved into it.
+  - Sandbox (boxes, no tiles): depth build-up works.
+  - Shafts and sheets not judged on a real low-angle shot (built, not verified).
+  - Note: at very fast shutters (1/10000) the near drops are hidden as unresolved specks by design.
+- [ ] Lightning / storm FX (user). Not started.
+- [ ] Flight path editor overhaul into a real editor like the curves/dopesheet (user). Offered as its own session.
 - [ ] Place bird flocks and aircraft by hand (user): put one at a spot and let it behave naturally, with no keyframed path.
 
 ## 0.5.7 (2026-12-08)

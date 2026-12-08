@@ -12,6 +12,10 @@
 //    the lens turn into faint, large blurs as they do on a real camera.
 //  - Particles are depth-tested against the scene depth (buildings occlude
 //    rain behind them) and lit by the surrounding radiance.
+//  - Beyond the particle boxes (~50 m), rain is a world-anchored volume out
+//    to 4 km: denser in shafts that drift and lean with the wind (rain from
+//    the cloud base takes minutes to fall), with falling sheets that resolve
+//    up close. It parallaxes with the camera, unlike a flat haze.
 
 import { Pass } from 'postprocessing'
 import {
@@ -163,15 +167,77 @@ void main() {
 `
 
 const compFrag = /* glsl */ `
+#include <packing>
 uniform sampler2D inputBuffer;
 uniform sampler2D particles;
 uniform vec2 texel;
 uniform float isSnow;
 uniform float brightness;
+uniform sampler2D depthBuffer;
+uniform float cameraNear;
+uniform float cameraFar;
+uniform mat4 projInv;
+uniform mat3 viewToEnuW;   // world-anchored frame (fixed 0.1° cell)
+uniform vec3 camEnuW;
+uniform float groundZ;     // ground height in that frame, under the camera
+uniform float rainVol;     // 0..1
+uniform vec2 windH;        // m/s, ENU
+uniform float time;
+uniform float pxAngle;
 varying vec2 vUv;
 vec3 tap(vec2 uv) { return texture2D(inputBuffer, clamp(uv, 0.001, 0.999)).rgb; }
+float rHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float rNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(rHash(i), rHash(i + vec2(1.0, 0.0)), u.x), mix(rHash(i + vec2(0.0, 1.0)), rHash(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+vec3 rainVolume(vec3 col, vec3 env) {
+  float d = texture2D(depthBuffer, vUv).r;
+  vec4 vp = projInv * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
+  vec3 dirV = normalize(vp.xyz / vp.w);
+  float dmax = 4000.0;
+  if (d < 0.99999) dmax = min(dmax, -perspectiveDepthToViewZ(d, cameraNear, cameraFar) / max(-dirV.z, 1e-3));
+  float t0 = 50.0;
+  if (dmax <= t0) return col;
+  vec3 dirE = viewToEnuW * dirV;
+  // heavy rain: a couple of km visibility on average, far less inside a shaft
+  float sigma0 = pow(rainVol, 1.5) * 0.0014;
+  float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float Tacc = 1.0;
+  vec3 L = vec3(0.0);
+  float tPrev = t0;
+  for (int i = 1; i <= 14; i++) {
+    float t = max(t0 * pow(dmax / t0, (float(i) - 1.0 + jit) / 14.0), tPrev);
+    if (i == 14) t = dmax;
+    float seg = t - tPrev;
+    float tm = 0.5 * (t + tPrev);
+    tPrev = t;
+    vec3 p = camEnuW + dirE * tm;
+    float h = p.z - groundZ;
+    float vf = 1.0 - smoothstep(800.0, 1500.0, h);
+    // shafts drift with the wind and lean: rain at height h left the cloud
+    // base (~1.2 km) (1200 - h) / 6.5 s ago
+    vec2 q = p.xy - windH * (time - (1200.0 - h) / 6.5);
+    float sh = rNoise(q / 700.0) * 0.6 + rNoise(q / 260.0 + 7.3) * 0.4;
+    float shaft = smoothstep(0.3, 0.8, sh);
+    // falling sheets: long vertical, narrow horizontal texture moving down,
+    // drawn only where it resolves to a few pixels
+    float k = 1.0 - smoothstep(1.5, 6.0, tm * pxAngle);
+    float sheet = k > 0.0 ? rNoise(vec2(dot(q, vec2(0.71, 0.71)) / 5.0, (p.z + 6.5 * time) / 55.0)) - 0.5 : 0.0;
+    float dens = sigma0 * vf * (0.2 + 1.9 * shaft) * (1.0 + 1.2 * k * sheet);
+    float T = exp(-max(dens, 0.0) * seg);
+    L += Tacc * (1.0 - T) * env;
+    Tacc *= T;
+  }
+  return col * Tacc + L;
+}
 void main() {
   vec3 col = texture2D(inputBuffer, vUv).rgb;
+  if (rainVol > 0.0) {
+    vec3 skyC = (tap(vec2(0.3, 0.92)) + tap(vec2(0.7, 0.92)) + tap(vec2(0.5, 0.97))) / 3.0;
+    col = rainVolume(col, skyC * 0.8);
+  }
   vec4 p = texture2D(particles, vUv);
   if (p.a <= 0.0) { gl_FragColor = vec4(col, 1.0); return; }
   // radiance a drop refracts / a flake reflects: the wide surroundings
@@ -197,6 +263,7 @@ void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 1.0
 `
 
 import { HalfFloatType, LinearFilter, WebGLRenderTarget as RT } from 'three'
+import { enu, geoToECEF } from '../lib/geo'
 
 export interface PrecipParams {
   rain: number // 0..1
@@ -209,6 +276,7 @@ export interface PrecipParams {
   time: number
   focusDist: number
   cocK: number
+  agl: number // camera height above ground (m)
 }
 
 export class PrecipPass extends Pass {
@@ -222,6 +290,9 @@ export class PrecipPass extends Pass {
   private mesh: Mesh
   private _viewRot = new Matrix3()
   private _m4 = new Matrix4()
+  private _o = new Vector3()
+  private _rot = new Matrix3()
+  private _camRot = new Matrix3()
 
   constructor(camera: Camera) {
     super('PrecipPass')
@@ -230,7 +301,7 @@ export class PrecipPass extends Pass {
     this.needsSwap = true
     this.params = {
       rain: 0, snow: 0, wind: new Vector3(), camVel: new Vector3(), camLocal: new Vector3(), enuBasis: new Matrix3(),
-      shutter: 1 / 48, time: 0, focusDist: 1000, cocK: 0,
+      shutter: 1 / 48, time: 0, focusDist: 1000, cocK: 0, agl: 100,
     }
     this.particleTarget = new RT(1, 1, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
     const g = new InstancedBufferGeometry()
@@ -258,13 +329,19 @@ export class PrecipPass extends Pass {
     this.pScene.add(this.mesh)
     this.comp = new ShaderMaterial({
       vertexShader: fsVert, fragmentShader: compFrag, depthTest: false, depthWrite: false, blending: NoBlending,
-      uniforms: { inputBuffer: new Uniform(null), particles: new Uniform(this.particleTarget.texture), texel: new Uniform(new Vector2()), isSnow: new Uniform(0), brightness: new Uniform(1) },
+      uniforms: {
+        inputBuffer: new Uniform(null), particles: new Uniform(this.particleTarget.texture), texel: new Uniform(new Vector2()), isSnow: new Uniform(0), brightness: new Uniform(1),
+        depthBuffer: new Uniform(null), cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), projInv: new Uniform(new Matrix4()),
+        viewToEnuW: new Uniform(new Matrix3()), camEnuW: new Uniform(new Vector3()), groundZ: new Uniform(0), rainVol: new Uniform(0),
+        windH: new Uniform(new Vector2()), time: new Uniform(0), pxAngle: new Uniform(0.001),
+      },
     })
     this.fullscreenMaterial = this.comp
   }
 
   override setDepthTexture(depthTexture: Texture, _packing: DepthPackingStrategies = BasicDepthPacking): void {
     this.mat.uniforms.depthBuffer.value = depthTexture
+    this.comp.uniforms.depthBuffer.value = depthTexture
   }
 
   override setSize(width: number, height: number): void {
@@ -325,6 +402,27 @@ export class PrecipPass extends Pass {
     const cu = this.comp.uniforms
     cu.inputBuffer.value = inputBuffer.texture
     cu.isSnow.value = snow ? 1 : 0
+    // distant rain volume, in a world-anchored frame (a fixed 0.1° cell)
+    cu.rainVol.value = snow ? 0 : p.rain
+    if (!snow && p.rain > 0) {
+      const pos = this._o.setFromMatrixPosition(cam.matrixWorld)
+      const len = pos.length()
+      const lat = Math.asin(pos.z / len) * 180 / Math.PI
+      const lon = Math.atan2(pos.y, pos.x) * 180 / Math.PI
+      const origin = geoToECEF(Math.round(lon * 10) / 10, Math.round(lat * 10) / 10, 0)
+      const { east, north, up } = enu(origin)
+      this._rot.set(east.x, east.y, east.z, north.x, north.y, north.z, up.x, up.y, up.z)
+      ;(cu.viewToEnuW.value as Matrix3).copy(this._rot).multiply(this._camRot.setFromMatrix4(cam.matrixWorld))
+      const ce = (cu.camEnuW.value as Vector3).copy(pos).sub(origin).applyMatrix3(this._rot)
+      // the frame's z is height above the ellipsoid; without a ground reading, sea level
+      cu.groundZ.value = p.agl > 0.5 ? ce.z - p.agl : 0
+      ;(cu.projInv.value as Matrix4).copy(cam.projectionMatrixInverse)
+      cu.cameraNear.value = cam.near
+      cu.cameraFar.value = cam.far
+      ;(cu.windH.value as Vector2).set(p.wind.x, p.wind.y)
+      cu.time.value = p.time
+      cu.pxAngle.value = 2 / (cam.projectionMatrix.elements[5] * Math.max(1, (this.mat.uniforms.resolution.value as Vector2).y))
+    }
     this.fullscreenMaterial = this.comp
     renderer.setRenderTarget(this.renderToScreen ? null : outputBuffer)
     renderer.render(this.scene, this.camera)

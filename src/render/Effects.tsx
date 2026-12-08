@@ -238,7 +238,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       clouds.shapeOffset.copy(east).multiplyScalar(-dist * 3e-4)
       clouds.shapeDetailOffset.copy(east).multiplyScalar(-dist * 1.15 * 6e-3)
       const unif = (clouds as unknown as { clouds: { hazeDensityScale: number } }).clouds
-      if (unif != null) unif.hazeDensityScale = 3e-5 * (0.2 + (v.haze ?? 0) * 8 + (v.fog ?? 0) * 30 + ((v.rain ?? 0) * 4 + (v.rain ?? 0) ** 2 * 5) + (v.snow ?? 0) * 10)
+      if (unif != null) unif.hazeDensityScale = 3e-5 * (0.2 + (v.haze ?? 0) * 8 + (v.fog ?? 0) * 30 + ((v.rain ?? 0) * 2.5 + (v.rain ?? 0) ** 2 * 2.5) + (v.snow ?? 0) * 10)
       // ground fog in the spare 4th layer, sitting on the terrain under us
       const fog = v.fog ?? 0
       const fogLayer = clouds.cloudLayers[3]
@@ -478,6 +478,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       pp.shutter = (ex?.t ?? 1 / 48) * (nSub > 1 ? 1.2 / (nSub - 1) : 1)
       pp.time = runtime.exportMode ? t : ps.clock
       pp.focusDist = runtime.autoFocus
+      pp.agl = runtime.agl
       const fM = runtime.focalEff / 1000
       pp.cocK = (fM * fM / Math.max(p.fNumber, 0.5)) / (p.sensorWmm / 1000) * (composer?.inputBuffer?.width ?? 1920)
       precip.enabled = pp.rain > 0.001 || pp.snow > 0.001
