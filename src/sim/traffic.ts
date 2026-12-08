@@ -87,11 +87,22 @@ export function cellBirds(seed: number, cx: number, cy: number, t: number, densi
     const ox = (hash(seed, cx, cy, f, 4) - 0.5) * BIRD_CELL * 0.6
     const oy = (hash(seed, cx, cy, f, 5) - 0.5) * BIRD_CELL * 0.6
     const alt = S.agl[0] + (S.agl[1] - S.agl[0]) * hash(seed, cx, cy, f, 6)
-    const R = S.style === 'soar' ? 35 + 40 * hash(seed, cx, cy, f, 7) : 70 + 180 * hash(seed, cx, cy, f, 7)
-    const dir = hash(seed, cx, cy, f, 8) < 0.5 ? 1 : -1
+    oneFlock(sp, n, ox, oy, alt, hash(seed, cx, cy, f, 7), hash(seed, cx, cy, f, 8), hash(seed, cx, cy, f, 9), seed * 31 + cx * 7 + cy * 13 + f, t, out)
+  }
+}
+
+/**
+ * One flock circling and wandering around (ox, oy) at height `alt` (m above
+ * the reference ground), as the species flies. r7–r9: random 0..1 for the
+ * loop size, direction and phase; fs: the flock's noise seed.
+ */
+function oneFlock(sp: number, n: number, ox: number, oy: number, alt: number, r7: number, r8: number, r9: number, fs: number, t: number, out: BirdPose[], rScale = 1): void {
+  {
+    const S = SPECIES[sp]
+    const R = (S.style === 'soar' ? 35 + 40 * r7 : 70 + 180 * r7) * rScale
+    const dir = r8 < 0.5 ? 1 : -1
     const w = (S.speed / R) * dir // angular rate around loop
-    const ph = hash(seed, cx, cy, f, 9) * TAU
-    const fs = seed * 31 + cx * 7 + cy * 13 + f
+    const ph = r9 * TAU
     // distorted circle (wanders, drifts) → flock centre and its velocity
     const centre = (tt: number): [number, number, number] => {
       const a = ph + w * tt
@@ -176,6 +187,57 @@ export function cellBirds(seed: number, cx: number, cy: number, t: number, densi
       }
       out.push({ x, y, z, heading: hd, pitch: Math.atan2(vz, Math.max(1, sp2)) * 0.6 - (fold > 0.9 ? 0.05 : 0), bank: bk, flap, fold, span: S.span * (0.9 + 0.2 * hash(bs, 8)), species: sp })
     }
+  }
+}
+
+// --- placed by hand ---------------------------------------------------------------
+/** A bird flock or aircraft the user placed: it then flies as it naturally would. */
+export interface PlacedLife {
+  id: number
+  kind: 'birds' | 'aircraft'
+  /** bird species id, or aircraft kind */
+  type: string
+  lon: number; lat: number
+  /** surface height where it was placed (m above the ellipsoid) */
+  groundAlt: number
+  /** height above that surface (m) */
+  height: number
+  /** aircraft: track (deg from north); birds: unused */
+  heading: number
+  /** aircraft: timeline time (s) when it passes the placed point */
+  t0: number
+}
+
+/** A placed flock, around local (x, y) and height z above the reference ground. */
+export function placedFlock(p: PlacedLife, x: number, y: number, z: number, t: number, out: BirdPose[]): void {
+  const sp = Math.max(0, SPECIES.findIndex(s => s.id === p.type))
+  const S = SPECIES[sp]
+  const n = Math.round((S.flock[0] + S.flock[1]) / 2)
+  oneFlock(sp, n, x, y, z, hash(p.id, 7), hash(p.id, 8), hash(p.id, 9), p.id % 100000, t, out, 0.5)
+}
+
+const PLACED_SPEED: Record<AircraftKind, number> = { airliner: 235, approach: 72, light: 55, heli: 50 }
+
+/** A placed aircraft: passes its point at t0 and flies on along its track (lon/lat in x/y, alt absolute). */
+export function placedAircraft(p: PlacedLife, t: number): Aircraft {
+  const kind = (['airliner', 'approach', 'light', 'heli'].includes(p.type) ? p.type : 'light') as AircraftKind
+  const v = PLACED_SPEED[kind]
+  let heading = p.heading * Math.PI / 180
+  let bank = 0
+  // light aircraft and helicopters meander a little; airliners hold their track
+  const s = (t - p.t0) * v
+  let dx = 0, dy = 0
+  if (kind === 'light' || kind === 'heli') {
+    heading += vnoise(t * 0.02, p.id) * 0.12
+    bank = vnoise(t * 0.03, p.id + 1) * 0.15
+    dx = vnoise(t * 0.01, p.id + 2) * 120; dy = vnoise(t * 0.01, p.id + 3) * 120
+  }
+  const h0 = p.heading * Math.PI / 180
+  const x = s * Math.sin(h0) + dx, y = s * Math.cos(h0) + dy
+  const alt = p.groundAlt + p.height - (kind === 'approach' ? s * Math.tan(3 * Math.PI / 180) : 0)
+  return {
+    kind, x, y, alt, heading, pitch: kind === 'heli' ? -0.06 : kind === 'approach' ? 0.04 : 0, bank, speed: v, id: p.id % 1000000,
+    contrail: kind === 'airliner' && alt > 8500, landingLights: kind !== 'airliner' || alt < 3000,
   }
 }
 

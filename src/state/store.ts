@@ -35,6 +35,7 @@ import { sortKeys, upsertKey, newKeyId } from '../lib/timeline'
 import { LOCATIONS } from '../lib/locations'
 import { LEGACY_SHAKE_TO_RIG } from '../sim/rigs'
 import type { ExportOptions } from '../render/exporter'
+import type { PlacedLife } from '../sim/traffic'
 
 export type SourceType = 'google' | 'ion' | 'url' | 'splat'
 export type ExposureMode = 'auto' | 'aperture' | 'shutter' | 'manual'
@@ -122,6 +123,8 @@ export interface Project {
   searchArea: SearchArea | null
   showOutline: boolean
   birdSpecies: string
+  /** bird flocks and aircraft placed by hand; they fly on by themselves */
+  placedLife: PlacedLife[]
   contrails: boolean
   trafficSeed: number
   /** navigation speed multiplier while flying (not physical) */
@@ -183,6 +186,7 @@ export const defaultProject = (): Project => ({
   searchArea: null,
   showOutline: true,
   birdSpecies: 'auto',
+  placedLife: [],
   contrails: true,
   trafficSeed: 1,
   flySpeed: 1,
@@ -235,6 +239,8 @@ interface UIState {
   exportStill: boolean
   /** next click in the view places the splat */
   placeSplat: boolean
+  /** next click in the view places a bird flock or aircraft */
+  placeLife: null | 'birds' | 'aircraft'
 }
 
 interface Store {
@@ -281,7 +287,7 @@ export const useStore = create<Store>()(
           time: 0, playing: false, loop: true, selectedKeys: [], selectedParam: null, timelineView: 'dopesheet',
           rightTab: 'camera', leftTab: 'presets', lensEditor: false, exportOpen: false, helpOpen: false,
           pilot: false, autoKey: false, status: '', tilesProgress: 1, exporting: false,
-          previewMode: 'final', overlay: 'none', previewScale: 1, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false,
+          previewMode: 'final', overlay: 'none', previewScale: 1, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false, placeLife: null,
         },
         past: [],
         future: [],

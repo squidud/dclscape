@@ -48,7 +48,13 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - Wheel zoom at cursor, middle/Alt-drag pan, F frame selected, A frame all, L follow camera, Ctrl+A select all, Esc deselect (pane-local keys when the pane has focus). Click/drag on the path or camera marker scrubs. Second ticks along the path show speed; FOV wedge at the camera; OSM attribution shown.
   - Checked in the sandbox (no tiles): drag + undo, add, alt drag, inspector edit, delete/undo, heading, interp menu, scrub, selection sync. Not checked: with real tiles/roads (ground profile), on the user's own shots (built, not verified).
   - No per-key tangent/bezier handles: the curves editor has none either (only interpolation modes). Add them to both if the user wants them.
-- [ ] Place bird flocks and aircraft by hand (user): put one at a spot and let it behave naturally, with no keyframed path.
+- [ ] Hand-placed bird flocks and aircraft (user): "+ Bird flock" / "+ Aircraft" in Simulation › Birds & Air Traffic, then click the view.
+  - Project field `placedLife`; UI mode `placeLife` (Esc cancels).
+  - Clicking a surface places the item at the species' or aircraft type's default height above it. Clicking the sky places it along that line of sight (150 m for birds, 1.5 km for aircraft) at the clicked height.
+  - Flocks circle and wander within 35–125 m of the spot (half the scattered flocks' radius); this works even with Birds at None.
+  - Aircraft fly over the spot at "Passes at" (timeline time, adjusted for sim speed) and keep going along their heading. Light aircraft and helicopters meander; approach traffic descends at 3°.
+  - Per item you can set the type, height and heading, or remove it.
+  - Sandbox check (no tiles): placement, sky-click, flock and plane rendering, and the panel all work. Clicking real Google tiles isn't tested; it uses the same raycast as splat placement.
 
 ## 0.5.7 (2026-12-08)
 

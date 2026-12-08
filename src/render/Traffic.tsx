@@ -16,7 +16,7 @@ import { integratedTime } from '../lib/timeline'
 import { stableGround } from '../lib/stableGround'
 import { ecefToGeo, enu, geoToECEF, offsetGeo } from '../lib/geo'
 import { K_CAL } from '../lib/exposure'
-import { AIR_CELL, BIRD_CELL, SPECIES, cellAircraft, cellBirds, type Aircraft, type AircraftKind, type BirdPose } from '../sim/traffic'
+import { AIR_CELL, BIRD_CELL, SPECIES, cellAircraft, cellBirds, placedAircraft, placedFlock, type Aircraft, type AircraftKind, type BirdPose } from '../sim/traffic'
 import { MAX_LIGHTS, MAX_TRAIL_VERTS, skyTraffic } from './SkyTrafficPass'
 
 const MAX_BIRDS = 4000
@@ -224,6 +224,9 @@ export const Traffic: FC = () => {
     const birdDensity = v.birds ?? 0
     const airDensity = v.aircraft ?? 0
     const camGeo = ecefToGeo(cam.position)
+    const placed = project.placedLife ?? []
+    const placedBirds = placed.filter(l => l.kind === 'birds')
+    const placedAir = placed.filter(l => l.kind === 'aircraft')
 
     const cosRef = Math.cos(Math.floor(camGeo.lat / 5) * 5 * Math.PI / 180 + 2.5 * Math.PI / 180)
     // ground level for the sky traffic, fixed in the world (see stableGround)
@@ -233,7 +236,7 @@ export const Traffic: FC = () => {
 
     // --- birds ---------------------------------------------------------------------
     const bm = birdMeshes
-    if (birdDensity > 0.001 && camGeo.alt - ground < 3000) {
+    if ((birdDensity > 0.001 || placedBirds.length > 0) && camGeo.alt - ground < 3000) {
       const ci = Math.floor((camGeo.lon * M_PER_DEG * cosRef) / BIRD_CELL), cj = Math.floor((camGeo.lat * M_PER_DEG) / BIRD_CELL)
       const cLon = ((ci + 0.5) * BIRD_CELL) / (M_PER_DEG * cosRef), cLat = ((cj + 0.5) * BIRD_CELL) / M_PER_DEG
       geoToECEF(cLon, cLat, ground, birdGroup.position)
@@ -243,10 +246,16 @@ export const Traffic: FC = () => {
       birdGroup.visible = true
       const list = birds.current
       list.length = 0
-      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      if (birdDensity > 0.001) for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
         const start = list.length
         cellBirds(seed, ci + di, cj + dj, t, birdDensity, project.birdSpecies, list)
         for (let k = start; k < list.length; k++) { list[k].x += di * BIRD_CELL; list[k].y += dj * BIRD_CELL }
+      }
+      // hand-placed flocks, in the same local frame (metres from this cell's centre)
+      for (const pl of placedBirds) {
+        const x = pl.lon * M_PER_DEG * cosRef - (ci + 0.5) * BIRD_CELL, y = pl.lat * M_PER_DEG - (cj + 0.5) * BIRD_CELL
+        if (Math.abs(x) > 8000 || Math.abs(y) > 8000) continue
+        placedFlock(pl, x, y, pl.groundAlt + pl.height - ground, t, list)
       }
       const n = Math.min(MAX_BIRDS, list.length)
       const E = new Vector3(1, 0, 0), N = new Vector3(0, 1, 0), U = new Vector3(0, 0, 1)
@@ -279,9 +288,9 @@ export const Traffic: FC = () => {
     const planesList = planes.current
     planesList.length = 0
     let nL = 0, nT = 0
-    if (airDensity > 0.001) {
+    if (airDensity > 0.001 || placedAir.length > 0) {
       const ai = Math.floor((camGeo.lon * M_PER_DEG * cosRef) / AIR_CELL), aj = Math.floor((camGeo.lat * M_PER_DEG) / AIR_CELL)
-      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      if (airDensity > 0.001) for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
         const start = planesList.length
         cellAircraft(seed, ai + di, aj + dj, t, airDensity, planesList)
         const cLon = ((ai + di + 0.5) * AIR_CELL) / (M_PER_DEG * cosRef), cLat = ((aj + dj + 0.5) * AIR_CELL) / M_PER_DEG
@@ -289,6 +298,15 @@ export const Traffic: FC = () => {
           const g = offsetGeo(cLon, cLat, planesList[k].x, planesList[k].y)
           planesList[k].x = g.lon; planesList[k].y = g.lat // now lon/lat
         }
+      }
+
+      // hand-placed aircraft: positions come back as metres from the placed point, alt absolute
+      for (const pl of placedAir) {
+        const a = placedAircraft({ ...pl, t0: integratedTime(project.tracks, 'airSpeed', pl.t0, v.airSpeed ?? 1) }, t)
+        const g = offsetGeo(pl.lon, pl.lat, a.x, a.y)
+        a.x = g.lon; a.y = g.lat
+        if (a.kind !== 'airliner') a.alt -= ground
+        planesList.push(a)
       }
 
       // atmosphere: Koschmieder visibility from haze / fog / rain

@@ -448,3 +448,4 @@ body:has(.splitter.drag) * { user-select: none; }
 /* inline text buttons inside hints */
 button.link { background: none; border: none; padding: 0 2px; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; box-shadow: none; }
 button.link:disabled { opacity: .4; cursor: default; }
+.placed-life { border-top: 1px solid var(--line, rgba(255,255,255,0.08)); padding-top: 4px; margin-top: 4px; }

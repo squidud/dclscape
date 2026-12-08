@@ -8,12 +8,12 @@ import { getLens } from '../lib/lenses'
 import { RIGS, getRig } from '../sim/rigs'
 import { LOG_FORMATS } from '../lib/color'
 import { formatShutter } from '../lib/exposure'
-import { geoToECEF, readPose } from '../lib/geo'
+import { ecefToGeo, geoToECEF, readPose } from '../lib/geo'
 import { dofLimits, fmtDist } from '../lib/optics'
 import { Vector3 } from 'three'
 import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { LensThumb } from './LensModel'
-import { SPECIES } from '../sim/traffic'
+import { SPECIES, type PlacedLife } from '../sim/traffic'
 import { groundStatus } from '../render/GroundTraffic'
 
 export function useRuntime(): typeof runtime {
@@ -464,6 +464,87 @@ const GroundTrafficSection: FC = () => {
   )
 }
 
+const AIRCRAFT_TYPES = [
+  { value: 'light', label: 'Light aircraft', height: 300 },
+  { value: 'heli', label: 'Helicopter', height: 150 },
+  { value: 'approach', label: 'Airliner on approach', height: 600 },
+  { value: 'airliner', label: 'Airliner at cruise', height: 10500 },
+]
+
+function defaultHeight(kind: 'birds' | 'aircraft', type: string): number {
+  if (kind === 'aircraft') return AIRCRAFT_TYPES.find(a => a.value === type)?.height ?? 300
+  const sp = SPECIES.find(s => s.id === type)
+  return sp == null ? 30 : Math.round((sp.agl[0] + sp.agl[1]) / 2)
+}
+
+/** Click-to-place: drops a flock (or an aircraft) over the clicked point; it flies on by itself. */
+export function placeLifeAt(kind: 'birds' | 'aircraft', point: Vector3, inAir = false): void {
+  const st = getState()
+  const g = ecefToGeo(point)
+  // a point in the air keeps its height; the ground under it is estimated from the camera's
+  const groundAlt = inAir ? Math.min(g.alt, ecefToGeo((runtime.camera ?? runtime.rig ?? { position: point }).position).alt - Math.max(0, runtime.agl)) : g.alt
+  const cam = runtime.camera ?? runtime.rig
+  const camHeading = cam != null ? readPose(cam).heading : 0
+  const last = (st.project.placedLife ?? []).filter(l => l.kind === kind).at(-1)
+  const type = kind === 'birds'
+    ? (last?.type ?? (st.project.birdSpecies !== 'auto' ? st.project.birdSpecies : 'pigeon'))
+    : (last?.type ?? 'light')
+  const item: PlacedLife = {
+    id: 1 + Math.floor(Math.random() * 2_000_000_000), kind, type, lon: g.lon, lat: g.lat, groundAlt,
+    height: inAir ? Math.max(2, g.alt - groundAlt) : defaultHeight(kind, type), heading: ((camHeading + 90) % 360 + 360) % 360, t0: st.ui.time,
+  }
+  st.set(p => ({ placedLife: [...(p.placedLife ?? []), item] }))
+  st.setUI({ placeLife: null })
+}
+
+const PlacedLifeList: FC = () => {
+  const placed = useStore(s => s.project.placedLife) ?? []
+  const placing = useStore(s => s.ui.placeLife)
+  const set = useStore(s => s.set)
+  const setUI = useStore(s => s.setUI)
+  const update = (id: number, patch: Partial<PlacedLife>): void => set(p => ({ placedLife: (p.placedLife ?? []).map(l => (l.id === id ? { ...l, ...patch } : l)) }))
+  const remove = (id: number): void => set(p => ({ placedLife: (p.placedLife ?? []).filter(l => l.id !== id) }))
+  return (
+    <>
+      <Row label="Place">
+        <div className="btnrow tight">
+          <button className={placing === 'birds' ? 'on' : ''} onClick={() => setUI({ placeLife: placing === 'birds' ? null : 'birds' })}>{placing === 'birds' ? 'Placing…' : '+ Bird flock'}</button>
+          <button className={placing === 'aircraft' ? 'on' : ''} onClick={() => setUI({ placeLife: placing === 'aircraft' ? null : 'aircraft' })}>{placing === 'aircraft' ? 'Placing…' : '+ Aircraft'}</button>
+        </div>
+      </Row>
+      {placed.map((l, i) => (
+        <div key={l.id} className="placed-life">
+          <Row label={`${l.kind === 'birds' ? 'Flock' : 'Aircraft'} ${i + 1}`}>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', width: '100%' }}>
+              <div style={{ flex: 1, minWidth: 0 }}><Select value={l.type} onChange={v => update(l.id, { type: v, height: defaultHeight(l.kind, v) })}
+                options={l.kind === 'birds' ? SPECIES.map(s => ({ value: s.id, label: s.name })) : AIRCRAFT_TYPES.map(a => ({ value: a.value, label: a.label }))} /></div>
+              <button title="Remove" onClick={() => remove(l.id)}>✕</button>
+            </div>
+          </Row>
+          <Row label="Height">
+            <Slider value={l.height} min={l.kind === 'birds' ? 2 : 30} max={l.kind === 'birds' ? 400 : 13000} log onChange={v => update(l.id, { height: v })} format={v => `${Math.round(v)} m`} />
+          </Row>
+          {l.kind === 'aircraft' && (
+            <>
+              <Row label="Heading">
+                <Slider value={l.heading} min={0} max={359} step={1} onChange={v => update(l.id, { heading: v })} format={v => `${Math.round(v)}°`} />
+              </Row>
+              <Row label="Passes at">
+                <div className="btnrow tight"><span className="mono">{formatTime(l.t0)}</span><button onClick={() => update(l.id, { t0: getState().ui.time })}>Set to playhead</button></div>
+              </Row>
+            </>
+          )}
+        </div>
+      ))}
+    </>
+  )
+}
+
+function formatTime(t: number): string {
+  const m = Math.floor(t / 60), s = t - m * 60
+  return `${m}:${s.toFixed(1).padStart(4, '0')}`
+}
+
 const SkyLifeSection: FC = () => {
   const species = useStore(s => s.project.birdSpecies)
   const contrails = useStore(s => s.project.contrails)
@@ -477,11 +558,12 @@ const SkyLifeSection: FC = () => {
       </Row>
       <ParamRow id="aircraft" label="Air traffic" format={v => (v < 0.01 ? 'None' : `${Math.round(v * 100)}%`)} />
       <ParamRow id="airSpeed" label="Sim speed" min={0.1} max={120} log step={0.1} format={v => (v <= 1.01 && v >= 0.99 ? 'Real time' : `${v.toFixed(v < 10 ? 1 : 0)}×`)} hint="Speeds up birds and aircraft for timelapses (keyframe it for speed ramps)." />
+      <PlacedLifeList />
       <Row label="Contrails"><Toggle value={contrails} onChange={v => set(() => ({ contrails: v }))} /></Row>
       <Row label="Variation">
         <div className="btnrow tight"><span className="mono">#{seed}</span><button onClick={() => set(p => ({ trafficSeed: p.trafficSeed + 1 }))}>Reshuffle</button></div>
       </Row>
-      <p className="hint">Flocks fly with each species' real wingspan, wingbeat and flight style. Airliners cruise at 9.5–12 km with spreading contrails; approach traffic, light aircraft and helicopters fly lower. Nav lights, strobes, beacons and landing lights use real candela values, so they bloom and starburst at dusk and night.</p>
+      <p className="hint">Flocks fly with each species' real wingspan, wingbeat and flight style. Airliners cruise at 9.5–12 km with spreading contrails; approach traffic, light aircraft and helicopters fly lower. Nav lights, strobes, beacons and landing lights use real candela values, so they bloom and starburst at dusk and night. Placed flocks circle and wander around the spot you clicked; placed aircraft pass over it at the set time and fly on along their heading.</p>
     </Section>
   )
 }

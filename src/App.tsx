@@ -56,7 +56,7 @@ const App: FC = () => {
       if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); st.redo(); return }
       if (st.ui.viewMode !== 'orbit' && 'wasdqe123r'.includes(e.key.toLowerCase())) return
       if (e.key.toLowerCase() === 'f' && !mod) { st.setUI({ focusPick: !st.ui.focusPick }); return }
-      if (e.key === 'Escape' && (st.ui.focusPick || st.ui.placeSplat)) { st.setUI({ focusPick: false, placeSplat: false }); return }
+      if (e.key === 'Escape' && (st.ui.focusPick || st.ui.placeSplat || st.ui.placeLife != null)) { st.setUI({ focusPick: false, placeSplat: false, placeLife: null }); return }
       if (e.key === ' ') { e.preventDefault(); st.setUI({ playing: !st.ui.playing }); return }
       if (e.key.toLowerCase() === 'k') { keyCameraPose(); return }
       if (e.key === 'Delete' || e.key === 'Backspace') { if (st.ui.selectedKeys.length > 0) st.removeKeys(st.ui.selectedKeys); return }
