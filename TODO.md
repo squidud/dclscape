@@ -28,7 +28,12 @@ _(nothing)_. Installed desktop build: 0.5.6. The repo is git (branch master) on 
   - Residential: about 0.8–1.3 × 1.4 m.
   - Distant facades average about 25% (office) / 40% (residential) dimmer, because less of each wall is glass.
   - Needs real tiles at night (built, not verified).
-- [ ] Cloud render speed: options given to the user (cloud quality per render, skip clouds on settling/warm-up renders, share one cloud render across motion-blur sub-frames). Waiting for their pick.
+- [ ] Faster cloud renders (user picked options 1 and 2):
+  - Render dialog "Clouds: As preview / Ultra", default As preview, saved with the shot settings. Ultra was always on before.
+  - Tile-settling renders skip the cloud raymarch (Effects patches `clouds.update` while `runtime.exportSettling`). The warm-up renders that come after still re-converge the clouds' temporal history.
+  - Sandbox UHD, 4 frames, overcast, no tiles: 6.9 s before → 4.8 s now (5.6 s with Ultra). Saves more when tiles are streaming, because settling then takes many renders.
+  - Not yet compared: As preview vs Ultra quality on a real cloudy shot.
+  - Still open (user declined for now): sharing one cloud render across motion-blur sub-frames.
 
 ## 0.5.5 fixes (2026-12-08, user's Chicago Loop shot)
 

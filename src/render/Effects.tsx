@@ -52,12 +52,21 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const camera = useThree(s => s.camera) as PerspectiveCamera
   const exporting = useStore(s => s.ui.exporting)
   const previewMode = useStore(s => (s.ui.exporting ? 'final' : s.ui.previewMode))
-  const cloudsQuality = exporting ? 'ultra' : 'high'
+  const cloudsQuality = exporting ? runtime.exportClouds : 'high'
   const debugView = previewMode === 'unlit' || previewMode === 'normals' || previewMode === 'depth' || previewMode === 'wire'
   const showClouds = previewMode === 'final'
   const scene = useThree(s => s.scene)
   const cloudType = useStore(s => s.project.cloudType)
   const [clouds, setClouds] = useState<CloudsEffect | null>(null)
+  // Export: renders that only settle tiles are discarded, so the clouds'
+  // raymarch (most of the frame cost) is skipped on them; the composite keeps
+  // the last cloud image. Warm-up renders afterwards re-converge the history.
+  useEffect(() => {
+    if (clouds == null) return
+    const update = clouds.update.bind(clouds)
+    clouds.update = (...args: Parameters<CloudsEffect['update']>) => { if (!(runtime.exportMode && runtime.exportSettling)) update(...args) }
+    return () => { clouds.update = update }
+  }, [clouds])
   const composerRef = useRef<EffectComposerImpl>(null)
 
   const dof = useMemo(() => new DofPass(camera), [camera])

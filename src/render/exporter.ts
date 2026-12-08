@@ -32,6 +32,8 @@ export interface ExportOptions {
   waitForTiles: boolean
   tileQuality: number // errorTarget (lower = more detail)
   warmup: number // frames rendered before capture for temporal effects
+  /** volumetric clouds: 'high' as in the preview (default), 'ultra' finer steps near the camera and sharper cloud shadows */
+  cloudQuality?: 'high' | 'ultra'
   /** render one frame at `start` to a single image file */
   still?: boolean
   directory?: FileSystemDirectoryHandle
@@ -259,6 +261,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
   handles.setFrameloop('never')
   handles.setDpr(1)
   handles.setSize(w, h)
+  runtime.exportClouds = opts.cloudQuality ?? 'high' // read by Effects when `exporting` flips
   st.setUI({ exporting: true, playing: false })
   runtime.exportMode = true
   if (runtime.tiles != null) runtime.tiles.errorTarget = opts.tileQuality
@@ -285,6 +288,9 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
       ;(runtime as unknown as { jitter?: [number, number] }).jitter = [0, 0]
       runtime.exportWarm = true
       if (opts.waitForTiles) {
+        // these renders only stream tiles and are thrown away: skip the cloud
+        // raymarch (most of a render's cost). Warm-up below re-converges them.
+        runtime.exportSettling = true
         const deadline = performance.now() + 25000
         let calm = 0
         while (calm < 3 && performance.now() < deadline) {
@@ -298,6 +304,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
           onProgress({ frame: f, total, stage: runtime.tilesBusy() ? 'Streaming tiles' : placing ? 'Placing traffic' : 'Settling', eta: 0 })
         }
       }
+      runtime.exportSettling = false
       // 2. warm temporal effects at this time
       for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
       // auto exposure: frame 0 starts settled (as the paused preview is),
@@ -356,6 +363,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
     cam.outputTarget = null
     cam.params.mode = savedMode
     runtime.exportMode = false
+    runtime.exportSettling = false
     runtime.exportSubframes = 1
     runtime.exportWarm = false
     ;(runtime as unknown as { jitter?: [number, number] }).jitter = undefined

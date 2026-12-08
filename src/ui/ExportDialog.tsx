@@ -44,6 +44,7 @@ export const ExportDialog: FC = () => {
   const [quality, setQuality] = useState<keyof typeof QUALITY>(() => (Object.keys(QUALITY) as (keyof typeof QUALITY)[]).find(q => QUALITY[q].tileQuality === saved?.tileQuality) ?? 'high')
   const [samples, setSamples] = useState(saved?.motionSamples ?? QUALITY.high.motionSamples)
   const [waitTiles, setWaitTiles] = useState(saved?.waitForTiles ?? true)
+  const [cloudQ, setCloudQ] = useState<'high' | 'ultra'>(saved?.cloudQuality ?? 'high')
   const [progress, setProgress] = useState<ExportProgress | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -56,7 +57,7 @@ export const ExportDialog: FC = () => {
 
   useEffect(() => { void canEncodeH264(res.w, res.h).then(setH264) }, [res.w, res.h])
   const settings: ProjectExportSettings = {
-    format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, customRange: !still && trim != null, motionSamples: samples, waitForTiles: waitTiles,
+    format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, customRange: !still && trim != null, motionSamples: samples, waitForTiles: waitTiles, cloudQuality: cloudQ,
     tileQuality: QUALITY[quality].tileQuality, warmup: QUALITY[quality].warmup,
   }
 
@@ -125,6 +126,7 @@ export const ExportDialog: FC = () => {
               <Segmented value={quality} onChange={q => { const next = q as keyof typeof QUALITY; setQuality(next); setSamples(QUALITY[next].motionSamples) }} options={Object.entries(QUALITY).map(([k, v]) => ({ value: k, label: v.label }))} />
               <Row label="Motion blur samples" hint={`Sub-frames across the ${p.shutterAngle}° shutter; also anti-aliases`}><Slider value={samples} min={1} max={32} step={1} onChange={setSamples} /></Row>
               <Row label="Wait for full detail"><Toggle value={waitTiles} onChange={setWaitTiles} /></Row>
+              <Row label="Clouds" hint="Ultra marches finer close to the camera and sharpens cloud shadows; it costs several times the render time and rarely shows in aerials"><Segmented value={cloudQ} onChange={v => setCloudQ(v as 'high' | 'ultra')} options={[{ value: 'high', label: 'As preview' }, { value: 'ultra', label: 'Ultra' }]} /></Row>
               <p className="hint">Every frame streams map tiles to full detail, warms the volumetric clouds, then accumulates {samples} sub-frame{samples > 1 ? 's' : ''} in linear light for real {p.shutterAngle}° motion blur.</p>
             </Section>
             {error != null && <p className="hint warn">{error}</p>}

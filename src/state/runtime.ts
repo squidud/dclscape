@@ -48,6 +48,10 @@ export interface Runtime {
   exportSubframes: number
   /** export: this render is only settling tiles / warming temporal effects (its image is discarded) */
   exportWarm: boolean
+  /** export: this render only settles tiles (no clouds drawn; the next renders re-converge them) */
+  exportSettling: boolean
+  /** export: volumetric cloud quality preset for this render */
+  exportClouds: 'high' | 'ultra'
   /** loaded splat: local bounds (centres) and load state */
   splat: { box: Box3 | null; count: number; state: 'none' | 'loading' | 'ready' | 'error'; error: string }
   splatSamples: Vector3[]
@@ -94,6 +98,8 @@ export const runtime: Runtime = {
   poseOffKey: false,
   exportSubframes: 1,
   exportWarm: false,
+  exportSettling: false,
+  exportClouds: 'high',
   splat: { box: null, count: 0, state: 'none', error: '' },
   splatSamples: [],
   splatColors: [],
