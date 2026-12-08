@@ -281,7 +281,7 @@ export const useStore = create<Store>()(
           time: 0, playing: false, loop: true, selectedKeys: [], selectedParam: null, timelineView: 'dopesheet',
           rightTab: 'camera', leftTab: 'presets', lensEditor: false, exportOpen: false, helpOpen: false,
           pilot: false, autoKey: false, status: '', tilesProgress: 1, exporting: false,
-          previewMode: 'final', overlay: 'none', previewScale: 1, viewMode: 'orbit', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false,
+          previewMode: 'final', overlay: 'none', previewScale: 1, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false,
         },
         past: [],
         future: [],

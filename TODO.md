@@ -17,6 +17,7 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
 
 ## 0.5.7 (2026-12-08)
 
+- [x] The viewer opens in first-person (FPV) mode by default (user); Orbit set-up is one click away.
 - [ ] Traffic placement indicator. In the user's Chicago shot (dusk, Lake Shore Drive), distant cars floated while settling and nothing on screen said so.
   - The HUD's progress now counts road points in frame within car range (3.2 km), not within 1.5 km, and shows until all are placed (no 97% cutoff): "Placing traffic on the roads".
   - A new "Settling traffic" note shows while re-measured road heights in view move by more than 2.5 m (finer tiles arrived), until 1.5 s after the last move (`groundStatus.refining`). Sampling runs at the fast budget meanwhile.
