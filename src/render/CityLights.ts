@@ -31,6 +31,11 @@ import {
   CustomBlending,
   DoubleSide,
   OneFactor,
+  OneMinusDstColorFactor,
+  NearestFilter,
+  PlaneGeometry,
+  ZeroFactor,
+  NoBlending,
   BufferGeometry,
   Float32BufferAttribute,
   HalfFloatType,
@@ -189,7 +194,37 @@ varying float vA;
 void main() { gl_FragColor = vec4(1.0 - smoothstep(0.7, 1.0, abs(vA)), 0.0, 0.0, 1.0); }
 `
 
+// mapped water: a triangle from the map centre to each ring edge, inverting
+// what is there (1 - dst), fills every ring even-odd without assembling them
+const waterFillVert = /* glsl */ `
+uniform float half_;
+void main() { gl_Position = vec4(position.xy / half_, 0.0, 1.0); }
+`
+const waterFillFrag = /* glsl */ `
+void main() { gl_FragColor = vec4(1.0); }
+`
+const waterCutFrag = /* glsl */ `
+void main() { gl_FragColor = vec4(0.0); }
+`
+// adds one kind's fill into the map: r = any water, g/b/a = river/still/harbour
+const waterAddVert = /* glsl */ `
+varying vec2 vUv;
+void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }
+`
+const waterAddFrag = /* glsl */ `
+uniform sampler2D fill;
+uniform vec3 kind;
+varying vec2 vUv;
+void main() { float v = texture2D(fill, vUv).r; gl_FragColor = vec4(v, v * kind); }
+`
+
 export class StreetLightMap {
+  /** mapped water areas, bridge decks cut out: r = 1 on any water; g, b, a = river, still water (lakes, ponds), harbour / dock */
+  waterMap = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
+  private waterTmp = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter })
+  private waterAdd = new ShaderMaterial({ vertexShader: waterAddVert, fragmentShader: waterAddFrag, blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneFactor, blendDst: OneFactor, blendSrcAlpha: OneFactor, blendDstAlpha: OneFactor, depthTest: false, depthWrite: false, transparent: true, uniforms: { fill: new Uniform(null), kind: new Uniform(new Vector3()) } })
+  private waterFill = new ShaderMaterial({ vertexShader: waterFillVert, fragmentShader: waterFillFrag, blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneMinusDstColorFactor, blendDst: ZeroFactor, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
+  private waterCut = new ShaderMaterial({ vertexShader: waterFillVert, fragmentShader: waterCutFrag, blending: NoBlending, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
   target = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
   /** every mapped carriageway (lit or not), r = 1 on the road: snow cover keeps roads clear */
   roadMask = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
@@ -267,13 +302,73 @@ export class StreetLightMap {
     renderer.setRenderTarget(this.roadMask)
     renderer.clear(true, false, false)
     renderer.render(ms, this.cam)
+    this.buildWater(renderer, net)
     renderer.setRenderTarget(prevTarget)
     renderer.setClearAlpha(prevClear)
     g.dispose()
     mg.dispose()
   }
 
-  dispose(): void { this.target.dispose(); this.roadMask.dispose(); this.mat.dispose(); this.maskMat.dispose() }
+  private buildWater(renderer: WebGLRenderer, net: Network): void {
+    renderer.setRenderTarget(this.waterMap)
+    renderer.setClearColor(0x000000, 0)
+    renderer.clear(true, false, false)
+    const quad = new Mesh(new PlaneGeometry(2, 2), this.waterAdd)
+    quad.frustumCulled = false
+    const addScene = new Scene()
+    addScene.add(quad)
+    const kinds = [['river', [1, 0, 0]], ['still', [0, 1, 0]], ['harbour', [0, 0, 1]]] as const
+    for (const [kind, k] of kinds) {
+      const w = net.water?.[kind]
+      if (w == null || w.length === 0) continue
+      const tri = new Float32Array((w.length / 4) * 9)
+      for (let i = 0, j = 0; i < w.length; i += 4, j += 9) {
+        // pivot at the map centre (0, 0)
+        tri[j + 3] = w[i]; tri[j + 4] = w[i + 1]
+        tri[j + 6] = w[i + 2]; tri[j + 7] = w[i + 3]
+      }
+      const fg = new BufferGeometry()
+      fg.setAttribute('position', new Float32BufferAttribute(tri, 3))
+      const fm = new Mesh(fg, this.waterFill)
+      fm.frustumCulled = false
+      const fs = new Scene()
+      fs.add(fm)
+      renderer.setRenderTarget(this.waterTmp)
+      renderer.clear(true, false, false)
+      renderer.render(fs, this.cam)
+      fg.dispose()
+      this.waterAdd.uniforms.fill.value = this.waterTmp.texture
+      ;(this.waterAdd.uniforms.kind.value as Vector3).set(k[0], k[1], k[2])
+      renderer.setRenderTarget(this.waterMap)
+      renderer.render(addScene, this.cam)
+    }
+    quad.geometry.dispose()
+    const scene = new Scene()
+    // bridges over the water are not water: cut their decks back out
+    const cut: number[] = []
+    for (const p of [...net.roads, ...net.rails]) {
+      const half = 'lanes' in p ? Math.max(2, p.lanes.length) * 1.75 + 2.5 : 4
+      for (let i = 0; i + 1 < p.x.length; i++) {
+        if (p.elev[i] === 0 && p.elev[i + 1] === 0) continue
+        const x0 = p.x[i], y0 = p.y[i], x1 = p.x[i + 1], y1 = p.y[i + 1]
+        const len = Math.hypot(x1 - x0, y1 - y0)
+        if (len < 0.1) continue
+        const nx = -(y1 - y0) / len * half, ny = (x1 - x0) / len * half
+        cut.push(x0 - nx, y0 - ny, 0, x0 + nx, y0 + ny, 0, x1 + nx, y1 + ny, 0, x0 - nx, y0 - ny, 0, x1 + nx, y1 + ny, 0, x1 - nx, y1 - ny, 0)
+      }
+    }
+    const cg = new BufferGeometry()
+    cg.setAttribute('position', new Float32BufferAttribute(cut, 3))
+    const cm = new Mesh(cg, this.waterCut)
+    cm.frustumCulled = false
+    cm.renderOrder = 1
+    scene.add(cm)
+    renderer.setRenderTarget(this.waterMap)
+    renderer.render(scene, this.cam)
+    cg.dispose()
+  }
+
+  dispose(): void { this.target.dispose(); this.roadMask.dispose(); this.mat.dispose(); this.maskMat.dispose(); this.waterMap.dispose(); this.waterTmp.dispose(); this.waterFill.dispose(); this.waterCut.dispose(); this.waterAdd.dispose() }
 }
 
 // --- the effect ----------------------------------------------------------------------

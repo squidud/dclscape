@@ -459,6 +459,12 @@ function buildEnv(probe: LightProbe, sunColor: Color, up: Vector3, data: Float32
 
 // --- component ---------------------------------------------------------------------------
 const _m = new Matrix4(), _s = new Matrix4(), _f = new Vector3(), _r = new Vector3(), _u = new Vector3(), _v = new Vector3(), _w = new Vector3()
+// group-local -> clip space, this frame: an export waits only for vehicles it will show
+const _clip = new Matrix4(), _cv = new Vector3()
+const inFrame = (p: { x: number; y: number; z: number }): boolean => {
+  _cv.set(p.x, p.y, p.z).applyMatrix4(_clip)
+  return _cv.z > -1 && _cv.z < 1 && Math.abs(_cv.x) < 1.15 && Math.abs(_cv.y) < 1.15
+}
 const UP = new Vector3(0, 0, 1)
 const pA = { x: 0, y: 0, z: 0, sun: 1 }, pB = { x: 0, y: 0, z: 0, sun: 1 }
 
@@ -702,7 +708,8 @@ export const GroundTraffic: FC = () => {
       }
       const t0 = performance.now()
       // sample faster until the nearby roads are placed, then trickle
-      const budget = runtime.exportMode ? 10 : groundStatus.hDone < groundStatus.hTotal || groundStatus.refining === true ? 8 : 3
+      // (an export waiting for heights gets most of the frame: its renders are thrown away)
+      const budget = runtime.exportMode ? (runtime.exportSettling ? 250 : 10) : groundStatus.hDone < groundStatus.hTotal || groundStatus.refining === true ? 8 : 3
       const cosLat = Math.cos(n.lat0 * DEG)
       while (cursor.current < samples.current.length && performance.now() - t0 < budget) {
         const s = samples.current[cursor.current++]
@@ -834,6 +841,7 @@ export const GroundTraffic: FC = () => {
     const col = new Color()
     let carsDrawn = 0
     let unplaced = 0
+    _clip.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).multiply(group.matrixWorld)
     const LH = CD_TO_UNITS
     if (dCars > 0.001) {
       const dens = Math.pow(dCars, 1.2)
@@ -865,7 +873,7 @@ export const GroundTraffic: FC = () => {
             const rearSampled = pathPoint(road, aR, lane.dir, lane.offset, pB)
             // no measured road surface here yet: hide the car rather than float it
             // on a guessed height (exports wait for these, see groundStatus.unplaced)
-            if (runtime.tiles && !(frontSampled && rearSampled)) { unplaced++; continue }
+            if (runtime.tiles && !(frontSampled && rearSampled)) { if (inFrame(pA)) unplaced++; continue }
             const lift = depthLift(d2)
             pA.z += lift; pB.z += lift
             placeBetween(pA, pB, curv, _m)
@@ -930,7 +938,7 @@ export const GroundTraffic: FC = () => {
         const dx = pA.x - camX, dy = pA.y - camY
         const d2 = dx * dx + dy * dy
         if (d2 > VIEW_RAIL * VIEW_RAIL) continue
-        if (runtime.tiles && !(frontSampled && rearSampled)) { unplaced++; continue }
+        if (runtime.tiles && !(frontSampled && rearSampled)) { if (inFrame(pA)) unplaced++; continue }
         const dist = Math.sqrt(d2)
         const flip = c.flip[j] === 1
         const lift = depthLift(d2) - 0.03

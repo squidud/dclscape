@@ -2,13 +2,16 @@ import { Bird, Circle, Eye, EyeOff, Move, Plane, Square, Trash2 } from 'lucide-r
 import { placedLifeMenu, removePlacedLife } from './menus'
 import { useEffect, useState, type FC } from 'react'
 
-import { getState, useStore, type ExposureMode, type FocusMode } from '../state/store'
+import { defaultProject, getState, useStore, type ExposureMode, type FocusMode } from '../state/store'
 import { runtime } from '../state/runtime'
 import { BODIES, FRAME_RATES, RESOLUTIONS, SHUTTER_ANGLES, getBody } from '../lib/bodies'
 import { getLens } from '../lib/lenses'
 import { RIGS, getRig } from '../sim/rigs'
 import { LOG_FORMATS } from '../lib/color'
 import { formatShutter } from '../lib/exposure'
+
+/** defaults that double-clicking a slider restores */
+const DEF = defaultProject()
 import { geoToECEF, readPose } from '../lib/geo'
 import { dofLimits, fmtDist } from '../lib/optics'
 import { Vector3 } from 'three'
@@ -173,7 +176,7 @@ const CameraTab: FC = () => {
       <Section title="White Balance">
         <Row label="Auto WB"><Toggle value={p.wbAuto} onChange={b => set(() => ({ wbAuto: b }))} /></Row>
         <ParamRow id="kelvin" step={50} format={v => `${Math.round(v)}K`} disabled={p.wbAuto} />
-        <Row label="Tint"><Slider value={p.tint} min={-1} max={1} step={0.01} onChange={t => set(() => ({ tint: t }), false)} /></Row>
+        <Row label="Tint"><Slider value={p.tint} reset={0} min={-1} max={1} step={0.01} onChange={t => set(() => ({ tint: t }), false)} /></Row>
       </Section>
       <Section title="Lens & Focus">
         <ParamRow id="focal" label={zoom ? 'Zoom' : 'Focal (prime)'} min={lens.focalMin} max={Math.max(lens.focalMax, lens.focalMin + 0.1)} step={0.1} log format={v => `${v.toFixed(1)}mm`} disabled={!zoom} />
@@ -255,15 +258,15 @@ const LensTab: FC = () => {
         </Section>
       )}
       <Section title="Glare & Front Element">
-        <Row label="Diffraction glare" hint="Starburst and halo computed from the FFT of this lens's iris at the current stop"><Slider value={p.glare} min={0} max={3} onChange={v => set(() => ({ glare: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
-        <Row label="Scatter halo" hint="Wide veiling glow from internal scattering"><Slider value={p.bloom} min={0} max={2} onChange={v => set(() => ({ bloom: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
+        <Row label="Diffraction glare" hint="Starburst and halo computed from the FFT of this lens's iris at the current stop"><Slider value={p.glare} reset={DEF.glare} min={0} max={3} onChange={v => set(() => ({ glare: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
+        <Row label="Scatter halo" hint="Wide veiling glow from internal scattering"><Slider value={p.bloom} reset={DEF.bloom} min={0} max={2} onChange={v => set(() => ({ bloom: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
         <Row label="Lens dirt">
           <Select value={p.dirt} onChange={d => set(() => ({ dirt: d as typeof p.dirt }))} options={[
             { value: 'clean', label: 'Clean' }, { value: 'light', label: 'Light dust' }, { value: 'dusty', label: 'Dusty' },
             { value: 'smudged', label: 'Smudged' }, { value: 'fingerprint', label: 'Fingerprint' }, { value: 'droplets', label: 'Water droplets' },
           ]} />
         </Row>
-        <Row label="Dirt strength"><Slider value={p.dirtAmount} min={0} max={2} onChange={v => set(() => ({ dirtAmount: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
+        <Row label="Dirt strength"><Slider value={p.dirtAmount} reset={DEF.dirtAmount} min={0} max={2} onChange={v => set(() => ({ dirtAmount: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
       </Section>
     </>
   )
@@ -281,9 +284,9 @@ const PlatformControls: FC = () => {
         </p>
         <ParamRow id="shake" label="Mount motion" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <details className="advanced-motion"><summary>Fine-tune the shake</summary>
-        <Row label="Drift" hint="Slow float: position-hold wander, wind sway, breathing (scales with Wind)"><Slider value={p.shakeMix.drift} min={0} max={2} onChange={v => set(pr => ({ shakeMix: { ...pr.shakeMix, drift: v } }), false)} /></Row>
-        <Row label="Wobble" hint="Mid-frequency corrections: gimbal settling, prop wash, operator hands"><Slider value={p.shakeMix.sway} min={0} max={2} onChange={v => set(pr => ({ shakeMix: { ...pr.shakeMix, sway: v } }), false)} /></Row>
-        <Row label="Vibration" hint="Prop buzz, or the rotor's 2-per-rev shudder on helicopters"><Slider value={p.shakeMix.buzz} min={0} max={3} onChange={v => set(pr => ({ shakeMix: { ...pr.shakeMix, buzz: v } }), false)} /></Row>
+        <Row label="Drift" hint="Slow float: position-hold wander, wind sway, breathing (scales with Wind)"><Slider value={p.shakeMix.drift} reset={1} min={0} max={2} onChange={v => set(pr => ({ shakeMix: { ...pr.shakeMix, drift: v } }), false)} /></Row>
+        <Row label="Wobble" hint="Mid-frequency corrections: gimbal settling, prop wash, operator hands"><Slider value={p.shakeMix.sway} reset={1} min={0} max={2} onChange={v => set(pr => ({ shakeMix: { ...pr.shakeMix, sway: v } }), false)} /></Row>
+        <Row label="Vibration" hint="Prop buzz, or the rotor's 2-per-rev shudder on helicopters"><Slider value={p.shakeMix.buzz} reset={1} min={0} max={3} onChange={v => set(pr => ({ shakeMix: { ...pr.shakeMix, buzz: v } }), false)} /></Row>
         <Row label="Variation"><div className="btnrow tight"><span className="mono">{p.shakeSeed}</span><button onClick={() => set(pr => ({ shakeSeed: pr.shakeSeed + 1 }))}>Re-roll</button></div></Row>
         </details>
       </Section>
@@ -303,7 +306,7 @@ const MotionTab: FC = () => {
           <button className={ui.viewMode === 'orbit' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'orbit' })}>Orbit set-up</button>
         </div>
         <Row label="Fly speed" hint="Navigation multiplier on speed, climb and descent. Mouse wheel (Ctrl+wheel with a zoom lens, where the wheel zooms) or [ ] while flying.">
-          <Slider value={p.flySpeed ?? 1} min={0.1} max={20} log step={0.01} format={x => `×${x < 1 ? x.toFixed(2) : x.toFixed(1)}`} onChange={x => set(() => ({ flySpeed: x }), false)} />
+          <Slider value={p.flySpeed ?? 1} reset={1} min={0.1} max={20} log step={0.01} format={x => `×${x < 1 ? x.toFixed(2) : x.toFixed(1)}`} onChange={x => set(() => ({ flySpeed: x }), false)} />
         </Row>
         <Row label="Record flight" hint="Plays the timeline and records what you fly as keyframes (R)">
           <button className={ui.recording ? 'danger' : ''} disabled={ui.viewMode === 'orbit'} onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }))}>{ui.recording ? <><Square size={10} fill="currentColor" /> Stop</> : <><Circle size={10} fill="currentColor" className="rec-dot" /> Record</>}</button>
@@ -329,11 +332,11 @@ const EnvironmentTab: FC = () => {
     <>
       <Section title="Sun & Sky">
         <ParamRow id="timeOfDay" label="Local solar time" step={0.01} fine={0.01} hint="Drag: 100 px = 1 hour, hold Shift for 5x finer, arrow keys nudge, or type a time." format={v => `${String(Math.floor(v)).padStart(2, '0')}:${String(Math.floor((v % 1) * 60)).padStart(2, '0')}`} />
-        <Row label="Date"><Slider value={p.dayOfYear} min={1} max={365} step={1} format={d => dayLabel(d, p.year)} onChange={d => set(() => ({ dayOfYear: d }), false)} /></Row>
+        <Row label="Date"><Slider value={p.dayOfYear} reset={DEF.dayOfYear} min={1} max={365} step={1} format={d => dayLabel(d, p.year)} onChange={d => set(() => ({ dayOfYear: d }), false)} /></Row>
         <Row label="Year"><input type="number" value={p.year} onChange={e => set(() => ({ year: parseInt(e.target.value) || 2026 }))} /></Row>
         <Row label="Stars & moon"><Toggle value={p.stars} onChange={b => set(() => ({ stars: b }))} /></Row>
         <Row label="Building shadows" hint="Buildings cast shadows that follow the sun, instead of only the shadows baked into the map photos"><Toggle value={p.sunShadows ?? true} onChange={b => set(() => ({ sunShadows: b }))} /></Row>
-        <Row label="City lights" hint="Street lights from the real road network, lit windows and urban sky glow after dark. 100% is physically based; density follows how built-up the area is."><Slider value={p.cityLights ?? 1} min={0} max={2} onChange={x => set(() => ({ cityLights: x }), false)} format={x => `${Math.round(x * 100)}%`} /></Row>
+        <Row label="City lights" hint="Street lights from the real road network, lit windows and urban sky glow after dark. 100% is physically based; density follows how built-up the area is."><Slider value={p.cityLights ?? 1} reset={1} min={0} max={2} onChange={x => set(() => ({ cityLights: x }), false)} format={x => `${Math.round(x * 100)}%`} /></Row>
         <p className="hint">Sun elevation {rt.sunElevation.toFixed(1)}°</p>
       </Section>
       <Section title="Clouds">
@@ -395,8 +398,8 @@ const OutputTab: FC = () => {
             <Toggle value={p.codecSim} onChange={b => set(() => ({ codecSim: b }))} label={getBody(p.bodyId).codec?.name} />
           </Row>
         )}
-        <Row label="Sensor grain"><Slider value={p.grain} min={0} max={2} onChange={v => set(() => ({ grain: v }), false)} /></Row>
-        <Row label="Sharpening"><Slider value={p.sharpen} min={0} max={1} onChange={v => set(() => ({ sharpen: v }), false)} /></Row>
+        <Row label="Sensor grain"><Slider value={p.grain} reset={DEF.grain} min={0} max={2} onChange={v => set(() => ({ grain: v }), false)} /></Row>
+        <Row label="Sharpening"><Slider value={p.sharpen} reset={DEF.sharpen} min={0} max={1} onChange={v => set(() => ({ sharpen: v }), false)} /></Row>
         <Row label="Frame guides"><Select value={p.showGuides} onChange={g => set(() => ({ showGuides: g as typeof p.showGuides }))} options={[{ value: 'none', label: 'None' }, { value: 'thirds', label: 'Rule of thirds' }, { value: 'center', label: 'Centre cross' }, { value: 'safe', label: 'Title/action safe' }]} /></Row>
         <Row label="Burn map credit"><Toggle value={p.burnAttribution} onChange={b => set(() => ({ burnAttribution: b }))} /></Row>
         {!p.burnAttribution && <CreditCopy />}
@@ -493,7 +496,7 @@ const PlacedLifeSection: FC = () => {
           </Row>
           {l.kind === 'birds' && (
             <Row label="Flock size">
-              <Slider value={l.count ?? flockSizeRange(l.type).typical} min={1} max={flockSizeRange(l.type).max} log step={1} onChange={v => update(l.id, { count: Math.round(v) })} format={v => `${Math.round(v)} ${Math.round(v) === 1 ? 'bird' : 'birds'}`} />
+              <Slider value={l.count ?? flockSizeRange(l.type).typical} reset={flockSizeRange(l.type).typical} min={1} max={flockSizeRange(l.type).max} log step={1} onChange={v => update(l.id, { count: Math.round(v) })} format={v => `${Math.round(v)} ${Math.round(v) === 1 ? 'bird' : 'birds'}`} />
             </Row>
           )}
           {l.kind === 'aircraft' && (

@@ -23,19 +23,41 @@ import {
 import { enu } from '../lib/geo'
 
 const boltVert = /* glsl */ `
+#include <packing>
 attribute vec3 pa;      // segment start, view space (m)
 attribute vec3 pb;      // segment end
 attribute vec2 corner;  // x: 0 start / 1 end, y: -1..1 across
 attribute float widthM; // channel glow width (m)
 attribute float bright;
+attribute float mirror; // 1: the channel's reflection in water
+attribute vec3 preal;   // reflection: the real channel point this vertex mirrors (view space)
 uniform mat4 projMat;
+uniform sampler2D depthBuffer;
+uniform float cameraNear;
+uniform float cameraFar;
+varying float vOcc;
 uniform vec2 resolution;
 varying float vAcross;
 varying float vBright;
 varying float vDepth;
 varying float vWidthPx;
+varying float vMirror;
 void main() {
   vec3 a = pa, b = pb;
+  vMirror = mirror;
+  // reflection: hidden where the real channel point is hidden (shore,
+  // buildings); tested per vertex so it fades along the channel instead of
+  // breaking into specks along a jagged skyline
+  vOcc = 1.0;
+  if (mirror > 0.5) {
+    vec4 rc = projMat * vec4(preal, 1.0);
+    vec2 ruv = rc.xy / rc.w * 0.5 + 0.5;
+    if (rc.w > 0.0 && ruv.x > 0.0 && ruv.y > 0.0 && ruv.x < 1.0 && ruv.y < 1.0) {
+      float rd = textureLod(depthBuffer, ruv, 0.0).r;
+      float rz = rd >= 0.99999 ? 1e9 : -perspectiveDepthToViewZ(rd, cameraNear, cameraFar);
+      vOcc = -preal.z > rz ? 0.0 : 1.0;
+    }
+  }
   if (a.z > -1.0 && b.z > -1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec4 ca = projMat * vec4(a, 1.0), cb = projMat * vec4(b, 1.0);
   vec2 sa = ca.xy / ca.w * 0.5 * resolution, sb = cb.xy / cb.w * 0.5 * resolution;
@@ -62,19 +84,50 @@ uniform float cameraNear;
 uniform float cameraFar;
 uniform vec2 resolution;
 uniform vec3 boltColor;
+uniform sampler2D waterMask; // r: live-water coverage
+uniform float time;
+varying float vOcc;
+float rh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float rn(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(rh(i), rh(i + vec2(1.0, 0.0)), u.x), mix(rh(i + vec2(0.0, 1.0)), rh(i + vec2(1.0, 1.0)), u.x), u.y);
+}
 varying float vAcross;
 varying float vBright;
 varying float vDepth;
 varying float vWidthPx;
+varying float vMirror;
 void main() {
-  float d = texture2D(depthBuffer, gl_FragCoord.xy / resolution).r;
-  float sceneZ = d >= 0.99999 ? 1e9 : -perspectiveDepthToViewZ(d, cameraNear, cameraFar);
-  if (vDepth > sceneZ) discard;
+  vec2 uv = gl_FragCoord.xy / resolution;
   float x = abs(vAcross);
-  // a thin white-hot core (about a pixel) inside a violet-blue glow
   float corePx = 1.2 / vWidthPx;
   float core = 1.0 - smoothstep(corePx * 0.5, corePx, x);
   float glow = exp(-x * x * 9.0);
+  if (vMirror > 0.5) {
+    // the mirror image lies under the surface, behind the water's own depth:
+    // show it only where the frame sees water (anything else in front of
+    // the water, buildings or shore, isn't masked as water). Waves break the
+    // core up into a softer, wider glow.
+    float wm = texture2D(waterMask, uv).r;
+    if (wm < 0.05) discard;
+    // (for a camera near the water the mirrored viewpoint is close to the
+    // real one, so what hides the channel's foot hides its reflection too)
+    wm *= vOcc;
+    if (wm < 0.02) discard;
+    // ripples break the mirror image into short horizontal glints that
+    // shimmer: bright where a wave facet tilts the channel into view, dark
+    // between (energy kept on average)
+    vec2 q = gl_FragCoord.xy / resolution.y * vec2(18.0, 110.0);
+    float rip = rn(q + vec2(time * 0.7, time * 2.3)) * 0.65 + rn(q * 2.3 + vec2(-time * 1.1, time * 3.1)) * 0.35;
+    float glit = smoothstep(0.55, 0.72, rip) * 3.0;
+    gl_FragColor = vec4(boltColor * vBright * wm * glit * (core * 1.2 + glow * 0.8), 1.0);
+    return;
+  }
+  float d = texture2D(depthBuffer, uv).r;
+  float sceneZ = d >= 0.99999 ? 1e9 : -perspectiveDepthToViewZ(d, cameraNear, cameraFar);
+  if (vDepth > sceneZ) discard;
+  // a thin white-hot core (about a pixel) inside a violet-blue glow
   gl_FragColor = vec4(boltColor * vBright * (core * 6.0 + glow * 0.6) + vec3(0.0), 1.0);
 }
 `
@@ -122,10 +175,42 @@ void main() {
       col += alb * flashColor * (flashLux * k / 3.14159265) * cdUnits;
     }
   }
-  col += texture2D(bolts, vUv).rgb * cdUnits;
   gl_FragColor = vec4(col, 1.0);
 }
 `
+// The channels go on after the live water: its sky reflection reads sky
+// pixels from the frame as if infinitely far, and smeared a bolt drawn
+// before it into a bright blob away from the strike. The bolts draw their own
+// reflection instead (mirrored about the water at the strike).
+const boltsCompFrag = /* glsl */ `
+uniform sampler2D inputBuffer;
+uniform sampler2D bolts;
+uniform float cdUnits;
+varying vec2 vUv;
+void main() {
+  gl_FragColor = vec4(texture2D(inputBuffer, vUv).rgb + texture2D(bolts, vUv).rgb * cdUnits, 1.0);
+}
+`
+
+/** Adds the lightning channels (rendered by LightningPass) to the frame. */
+export class LightningBoltsPass extends Pass {
+  readonly material: ShaderMaterial
+  constructor(bolts: Texture) {
+    super('LightningBoltsPass')
+    this.needsSwap = true
+    this.material = new ShaderMaterial({
+      vertexShader: compVert, fragmentShader: boltsCompFrag, depthTest: false, depthWrite: false, blending: NoBlending,
+      uniforms: { inputBuffer: new Uniform(null), bolts: new Uniform(bolts), cdUnits: new Uniform(1) },
+    })
+    this.fullscreenMaterial = this.material
+  }
+  override render(renderer: WebGLRenderer, inputBuffer: WebGLRenderTarget, outputBuffer: WebGLRenderTarget): void {
+    this.material.uniforms.inputBuffer.value = inputBuffer.texture
+    renderer.setRenderTarget(this.renderToScreen ? null : outputBuffer)
+    renderer.render(this.scene, this.camera)
+  }
+  override dispose(): void { super.dispose(); this.material.dispose() }
+}
 
 interface Strike {
   id: number
@@ -207,6 +292,8 @@ export class LightningPass extends Pass {
   params: LightningParams = { rate: 0, time: 0, seed: 1, agl: 100, cdUnits: 1, normalBuffer: null, albedoMask: null }
   private viewCamera: PerspectiveCamera
   private boltTarget = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
+  /** composite the channels with this, after the water */
+  readonly boltsPass = new LightningBoltsPass(this.boltTarget.texture)
   private boltMat: ShaderMaterial
   private comp: ShaderMaterial
   private boltGeo = new BufferGeometry()
@@ -227,6 +314,7 @@ export class LightningPass extends Pass {
       uniforms: {
         projMat: new Uniform(new Matrix4()), resolution: new Uniform({ x: 1, y: 1 }), depthBuffer: new Uniform(null),
         cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), boltColor: new Uniform(new Vector3(0.82, 0.86, 1.0)),
+        waterMask: new Uniform(null), time: new Uniform(0),
       },
     })
     const mesh = new Mesh(this.boltGeo, this.boltMat)
@@ -276,6 +364,9 @@ export class LightningPass extends Pass {
     const cu = this.comp.uniforms
     cu.inputBuffer.value = inputBuffer.texture
     cu.cdUnits.value = p.cdUnits
+    this.boltsPass.material.uniforms.cdUnits.value = p.cdUnits
+    this.boltMat.uniforms.waterMask.value = p.albedoMask
+    this.boltMat.uniforms.time.value = p.time
     cu.albedoMask.value = p.albedoMask
     cu.normalBuffer.value = p.normalBuffer
     cu.cameraNear.value = cam.near
@@ -289,7 +380,7 @@ export class LightningPass extends Pass {
     // forget strikes that are over
     for (const id of [...this.strikes.keys()]) if (!live.some(l => l.id === id)) this.strikes.delete(id)
     let lux = 0, sky = 0, fill = 0, best = -1
-    const segA: number[] = [], segB: number[] = [], corner: number[] = [], wid: number[] = [], bri: number[] = []
+    const segA: number[] = [], segB: number[] = [], corner: number[] = [], wid: number[] = [], bri: number[] = [], mir: number[] = [], real: number[] = []
     const view = this._m.copy(cam.matrixWorldInverse)
     for (const l of live) {
       let s = this.strikes.get(l.id)
@@ -331,12 +422,27 @@ export class LightningPass extends Pass {
       if (s.ground) {
         const sg = s.segs
         const bright = env * 4e5 // cd/m² of the channel glow region (clips, blooms)
-        for (let i = 0; i < sg.length; i += 8) {
-          const a = this._w.set(sg[i], sg[i + 1], sg[i + 2]).applyMatrix3(s.basis).add(s.pos).applyMatrix4(view)
-          const ax = a.x, ay = a.y, az = a.z
-          const b = this._w.set(sg[i + 3], sg[i + 4], sg[i + 5]).applyMatrix3(s.basis).add(s.pos).applyMatrix4(view)
-          for (const [cx, cy] of [[0, -1], [0, 1], [1, 1], [0, -1], [1, 1], [1, -1]]) {
-            segA.push(ax, ay, az); segB.push(b.x, b.y, b.z); corner.push(cx, cy); wid.push(sg[i + 6]); bri.push(sg[i + 7] * bright)
+        // its reflection: the channel mirrored about the ground plane at the
+        // strike (where water is, that is the water level). Water reflects
+        // little looking down and most at grazing angles (Fresnel), and waves
+        // scatter part of it away.
+        const cosI = Math.max(0.0, p.agl) / Math.hypot(Math.max(0.0, p.agl), d)
+        const fres = (0.02 + 0.98 * Math.pow(1 - cosI, 5)) * 0.45
+        for (const m of [0, 1]) {
+          const zs = m === 1 ? -1 : 1
+          for (let i = 0; i < sg.length; i += 8) {
+            const a = this._w.set(sg[i], sg[i + 1], sg[i + 2] * zs).applyMatrix3(s.basis).add(s.pos).applyMatrix4(view)
+            const ax = a.x, ay = a.y, az = a.z
+            const ra = this._w.set(sg[i], sg[i + 1], sg[i + 2]).applyMatrix3(s.basis).add(s.pos).applyMatrix4(view).toArray()
+            const rb = this._w.set(sg[i + 3], sg[i + 4], sg[i + 5]).applyMatrix3(s.basis).add(s.pos).applyMatrix4(view).toArray()
+            const b = this._w.set(sg[i + 3], sg[i + 4], sg[i + 5] * zs).applyMatrix3(s.basis).add(s.pos).applyMatrix4(view)
+            const w = sg[i + 6] * (m === 1 ? 5 : 1)
+            const br = sg[i + 7] * bright * (m === 1 ? fres : 1)
+            for (const [cx, cy] of [[0, -1], [0, 1], [1, 1], [0, -1], [1, 1], [1, -1]]) {
+              segA.push(ax, ay, az); segB.push(b.x, b.y, b.z); corner.push(cx, cy); wid.push(w); bri.push(br); mir.push(m)
+              const r = cx === 0 ? ra : rb
+              real.push(r[0], r[1], r[2])
+            }
           }
         }
       }
@@ -357,6 +463,8 @@ export class LightningPass extends Pass {
       g.setAttribute('corner', new Float32BufferAttribute(corner, 2))
       g.setAttribute('widthM', new Float32BufferAttribute(wid, 1))
       g.setAttribute('bright', new Float32BufferAttribute(bri, 1))
+      g.setAttribute('mirror', new Float32BufferAttribute(mir, 1))
+      g.setAttribute('preal', new Float32BufferAttribute(real, 3))
       // three needs a position attribute for the draw count
       g.setAttribute('position', new Float32BufferAttribute(new Float32Array(segA.length), 3))
       const bu = this.boltMat.uniforms
@@ -375,5 +483,6 @@ export class LightningPass extends Pass {
     this.boltMat.dispose()
     this.comp.dispose()
     this.boltGeo.dispose()
+    this.boltsPass.dispose()
   }
 }

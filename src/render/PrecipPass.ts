@@ -66,6 +66,7 @@ uniform float dropSize;     // m
 uniform float cocK;         // CoC px = cocK * |1/focus - 1/z|
 uniform float focusDist;
 uniform float isSnow;
+uniform float represent;   // real drops each drawn particle stands for
 varying vec2 vLocal;
 varying float vAlpha;
 varying float vDepth;
@@ -129,11 +130,15 @@ void main() {
   vDepth = mix(-va.z, -vb.z, u);
   // energy conservation: the drop's own area spread over the drawn area
   float own = max(sizePx, floorPx);
-  vAlpha = clamp((own * own) / (w * (len + w)) * (isSnow > 0.5 ? 1.0 : 0.9), 0.0, 1.0);
+  // (each particle stands for several real drops: heavy rain has hundreds
+  // per m³, far more than can be drawn, and its visibility on camera is the
+  // sum of all those faint streaks)
+  vAlpha = clamp((own * own) / (w * (len + w)) * (isSnow > 0.5 ? 1.0 : 0.9) * represent, 0.0, 1.0);
   // A raindrop whose motion during the exposure isn't resolved is a few-pixel
-  // speck, and a field of bright specks reads as snow. On real footage those
-  // distant drops merge into the grey rain haze; only resolved streaks show.
-  if (isSnow < 0.5) vAlpha *= smoothstep(1.6, 4.0, len / w);
+  // speck, and a field of bright specks reads as snow, so those are dimmer —
+  // but not gone: looking straight down (or flying with the rain) every drop
+  // falls along the line of sight, and the rain used to vanish entirely.
+  if (isSnow < 0.5) vAlpha *= mix(0.35, 1.0, smoothstep(1.6, 4.0, len / w));
   // distance fade inside the box so the wrap is never visible
   float rad = length(p / (boxSize * 0.5));
   vAlpha *= 1.0 - smoothstep(0.7, 1.0, rad);
@@ -186,6 +191,19 @@ uniform float time;
 uniform float pxAngle;
 varying vec2 vUv;
 vec3 tap(vec2 uv) { return texture2D(inputBuffer, clamp(uv, 0.001, 0.999)).rgb; }
+// The sky the drops see (they refract the bright dome above). Read from sky
+// pixels near the top of the frame when there are any; looking down there
+// are none (those taps were ground, and the drops took the colour of the
+// ground behind them and vanished): then estimate the dome from the ground
+// it lights, which an overcast sky outshines about 3x.
+vec3 skyDome(vec3 around) {
+  vec2 t[3]; t[0] = vec2(0.3, 0.92); t[1] = vec2(0.7, 0.92); t[2] = vec2(0.5, 0.97);
+  vec3 acc = vec3(0.0); float n = 0.0;
+  for (int i = 0; i < 3; i++) {
+    if (texture2D(depthBuffer, t[i]).r >= 0.99999) { acc += tap(t[i]); n += 1.0; }
+  }
+  return n > 0.0 ? acc / n : around * 3.0;
+}
 float rHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float rNoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
@@ -235,7 +253,7 @@ vec3 rainVolume(vec3 col, vec3 env) {
 void main() {
   vec3 col = texture2D(inputBuffer, vUv).rgb;
   if (rainVol > 0.0) {
-    vec3 skyC = (tap(vec2(0.3, 0.92)) + tap(vec2(0.7, 0.92)) + tap(vec2(0.5, 0.97))) / 3.0;
+    vec3 skyC = skyDome((tap(vec2(0.25, 0.5)) + tap(vec2(0.75, 0.5)) + tap(vec2(0.5, 0.25)) + tap(vec2(0.5, 0.75))) * 0.25);
     // big drops scatter neutrally (Mie) and are lit by the grey cloud base, not the blue sky
     vec3 envR = mix(vec3(dot(skyC, vec3(0.2126, 0.7152, 0.0722))), skyC, 0.35) * 0.6;
     col = rainVolume(col, envR);
@@ -249,10 +267,11 @@ void main() {
     float a = float(i) * 1.047;
     env += tap(vUv + vec2(cos(a), sin(a)) * 0.08);
   }
-  env = env / 6.0 * 0.5 + (tap(vec2(0.3, 0.92)) + tap(vec2(0.7, 0.92)) + tap(vec2(0.5, 0.97))) / 3.0 * 0.5;
-  float L = dot(env, vec3(0.2126, 0.7152, 0.0722));
+  env /= 6.0;
   // drops act as tiny wide-angle lenses: they show the bright sky dome
-  vec3 sky = (tap(vec2(0.3, 0.92)) + tap(vec2(0.7, 0.92)) + tap(vec2(0.5, 0.97))) / 3.0;
+  vec3 sky = skyDome(env);
+  env = env * 0.5 + sky * 0.5;
+  float L = dot(env, vec3(0.2126, 0.7152, 0.0722));
   vec3 lit = isSnow > 0.5 ? vec3(max(L, dot(sky, vec3(0.2126, 0.7152, 0.0722)))) * 1.2 : mix(col, max(env, sky), 0.65);
   vec3 dropCol = lit * brightness * (p.rgb / max(p.a, 1e-4));
   gl_FragColor = vec4(mix(col, dropCol, clamp(p.a, 0.0, 1.0)), 1.0);
@@ -321,7 +340,7 @@ export class PrecipPass extends Pass {
         boxSize: new Uniform(new Vector3(40, 40, 30)), layerOffset: new Uniform(new Vector3()), downpour: new Uniform(0),
         camLocal: new Uniform(new Vector3()), fallVel: new Uniform(new Vector3()),
         camVel: new Uniform(new Vector3()), time: new Uniform(0), shutter: new Uniform(1 / 48), enuToView: new Uniform(new Matrix3()),
-        projMat: new Uniform(new Matrix4()), resolution: new Uniform(new Vector2(1, 1)), density: new Uniform(0), dropSize: new Uniform(0.002),
+        projMat: new Uniform(new Matrix4()), resolution: new Uniform(new Vector2(1, 1)), density: new Uniform(0), dropSize: new Uniform(0.002), represent: new Uniform(1),
         cocK: new Uniform(0), focusDist: new Uniform(1000), isSnow: new Uniform(0), depthBuffer: new Uniform(null),
         cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), tint: new Uniform(new Vector3(1, 1, 1)),
       },
@@ -397,6 +416,9 @@ export class PrecipPass extends Pass {
         ;(u.layerOffset.value as Vector3).set(i * 0.37, i * 0.61, i * 0.23)
         ;(u.boxSize.value as Vector3).set(L.box[0], L.box[1], L.box[2])
         u.density.value = L.d
+        // heavy rain: ~600 drops/m³ of a millimetre or more; snow: drawn 1:1
+        const vol = L.box[0] * L.box[1] * L.box[2]
+        u.represent.value = snow ? 1 : Math.min(10, Math.max(1, 600 * amount * vol / (COUNT * L.d)))
         renderer.render(this.pScene, this.pCam)
       }
       renderer.autoClear = ac

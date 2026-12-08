@@ -565,16 +565,16 @@ const SourceTab: FC<{ tab: 'source' | 'splats' }> = ({ tab }) => {
               <button onClick={sitSplatOnGround} title="Drop the splat so its lowest point sits on the map surface">Sit on ground</button>
               <button onClick={() => set(p => ({ subject: { lon: splat.lon, lat: splat.lat, alt: splat.alt }, values: { ...p.values, tLon: splat.lon, tLat: splat.lat, tAlt: splat.alt } }))} title="Make the splat the subject, so presets and Track focus use it">Make subject</button>
             </div>
-            <Row label="Heading"><Slider value={splat.heading} min={-180} max={180} step={0.5} onChange={h => setSource({ splat: { ...splat, heading: h } })} /></Row>
+            <Row label="Heading"><Slider value={splat.heading} reset={0} min={-180} max={180} step={0.5} onChange={h => setSource({ splat: { ...splat, heading: h } })} /></Row>
             <Row label="Scale"><Slider value={splat.scale} min={0.01} max={100} log step={0.001} onChange={s => setSource({ splat: { ...splat, scale: s } })} /></Row>
             <Row label="Altitude"><Slider value={splat.alt} min={splat.alt - 200} max={splat.alt + 200} step={0.1} onChange={a => setSource({ splat: { ...splat, alt: a } })} /></Row>
-            <Row label="Tilt"><Slider value={splat.tilt ?? 0} min={-180} max={180} step={0.5} onChange={a => setSource({ splat: { ...splat, tilt: a } })} /></Row>
-            <Row label="Roll"><Slider value={splat.roll ?? 0} min={-180} max={180} step={0.5} onChange={a => setSource({ splat: { ...splat, roll: a } })} /></Row>
-            <Row label="Splat opacity"><Slider value={splat.opacity ?? 1} min={0} max={1} step={0.01} onChange={opacity => setSource({ splat: { ...splat, opacity } })} /></Row>
-            <Row label="Feather edges"><Slider value={splat.feather ?? 0} min={0} max={0.5} step={0.01} onChange={feather => setSource({ splat: { ...splat, feather } })} /></Row>
+            <Row label="Tilt"><Slider value={splat.tilt ?? 0} reset={0} min={-180} max={180} step={0.5} onChange={a => setSource({ splat: { ...splat, tilt: a } })} /></Row>
+            <Row label="Roll"><Slider value={splat.roll ?? 0} reset={0} min={-180} max={180} step={0.5} onChange={a => setSource({ splat: { ...splat, roll: a } })} /></Row>
+            <Row label="Splat opacity"><Slider value={splat.opacity ?? 1} reset={1} min={0} max={1} step={0.01} onChange={opacity => setSource({ splat: { ...splat, opacity } })} /></Row>
+            <Row label="Feather edges"><Slider value={splat.feather ?? 0} reset={0} min={0} max={0.5} step={0.01} onChange={feather => setSource({ splat: { ...splat, feather } })} /></Row>
             {(['Red', 'Green', 'Blue'] as const).map((channel, i) => (
               <Row key={channel} label={channel + ' gain'}>
-                <Slider value={splat.colorGain?.[i] ?? 1} min={0.5} max={2} step={0.01} onChange={value => {
+                <Slider value={splat.colorGain?.[i] ?? 1} reset={1} min={0.5} max={2} step={0.01} onChange={value => {
                   const colorGain: [number, number, number] = [...(splat.colorGain ?? [1, 1, 1])]
                   colorGain[i] = value
                   setSource({ splat: { ...splat, colorGain } })

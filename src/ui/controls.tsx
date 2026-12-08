@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, Diamond } from 'lucide-react'
 import { useRef, useState, type FC, type ReactNode } from 'react'
-import { beginGesture, getState, useStore } from '../state/store'
+import { DEFAULT_VALUES, beginGesture, getState, useStore } from '../state/store'
 import { PARAM_MAP, evaluateTrack } from '../lib/timeline'
 
 export const Section: FC<{ title: string; children: ReactNode; right?: ReactNode; collapsed?: boolean }> = ({ title, children, right, collapsed = false }) => {
@@ -28,14 +28,16 @@ export const Row: FC<{ label: string; children: ReactNode; hint?: string }> = ({
 export const Slider: FC<{
   value: number; min: number; max: number; step?: number; onChange: (v: number) => void
   format?: (v: number) => string; onCommit?: () => void; log?: boolean; disabled?: boolean; fine?: number
-}> = ({ value, min, max, step = 0.01, onChange, format, log = false, disabled = false, fine }) => {
+  /** double-click sets this value (the control's default) */
+  reset?: number
+}> = ({ value, min, max, step = 0.01, onChange, format, log = false, disabled = false, fine, reset }) => {
   const toPos = (v: number): number => (log ? Math.log(v / min) / Math.log(max / min) : (v - min) / (max - min))
   const fromPos = (p: number): number => (log ? min * Math.pow(max / min, p) : min + p * (max - min))
   const pos = Math.max(0, Math.min(1, toPos(value)))
   const drag = useRef<{ x: number; value: number } | null>(null)
   const apply = (v: number): void => onChange(Math.min(max, Math.max(min, step > 0 ? Math.round(v / step) * step : v)))
   return (
-    <div className="slider">
+    <div className="slider" title={reset != null && !disabled ? 'Double-click to reset' : undefined}>
       <input
         type="range" disabled={disabled} min={0} max={1} step={0.0005} value={pos} style={{ '--p': `${(pos * 100).toFixed(2)}%` } as React.CSSProperties}
         onChange={e => apply(fromPos(parseFloat(e.target.value)))}
@@ -55,6 +57,11 @@ export const Slider: FC<{
           apply(drag.current.value)
         }}
         onLostPointerCapture={() => { drag.current = null }}
+        onDoubleClick={() => {
+          if (reset == null || disabled) return
+          beginGesture()
+          onChange(Math.min(max, Math.max(min, reset)))
+        }}
         onKeyDown={e => {
           if (fine == null || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return
           e.preventDefault(); e.stopPropagation()
@@ -91,6 +98,8 @@ export const Toggle: FC<{ value: boolean; onChange: (v: boolean) => void; label?
   </button>
 )
 
+const NO_RESET = new Set(['lon', 'lat', 'alt', 'heading', 'pitch', 'tLon', 'tLat', 'tAlt'])
+
 /** A keyframeable parameter row: slider + diamond key button. */
 export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: number; step?: number; fine?: number; log?: boolean; format?: (v: number) => string; disabled?: boolean; hint?: string; onEdit?: () => void }> = ({ id, label, min, max, step, fine, log, format, disabled, hint, onEdit }) => {
   const def = PARAM_MAP[id]
@@ -101,6 +110,8 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
   const animated = (keys?.length ?? 0) > 0
   const onKey = keys?.find(k => Math.abs(k.t - time) < 1 / 60)
   const shown = animated ? evaluateTrack(keys, time, def.angle === true) ?? value : value
+  // the camera's position and aim have no meaningful default to reset to
+  const reset = NO_RESET.has(id) ? undefined : DEFAULT_VALUES[id]
   return (
     <Row label={label ?? def.label} hint={hint}>
       <div className={`param ${disabled === true ? 'disabled' : ''}`} onPointerDown={() => getState().set(() => ({}), true)}>
@@ -108,6 +119,7 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
           value={shown} min={min ?? def.min} max={max ?? def.max} step={step ?? def.step} log={log}
           disabled={disabled}
           fine={fine}
+          reset={reset}
           format={format ?? (v => `${v.toFixed((step ?? def.step) >= 1 ? 0 : (step ?? def.step) >= 0.1 ? 1 : 2)}${def.unit !== '' ? ' ' + def.unit : ''}`)}
           onChange={v => { onEdit?.(); setValue(id, v, false) }}
         />

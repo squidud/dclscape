@@ -14,17 +14,40 @@
 
 import { BlendFunction, Effect, EffectAttribute, Pass } from 'postprocessing'
 import {
-  Camera, Matrix3, Matrix4, ShaderMaterial, Texture, Uniform, UnsignedByteType, Vector2, Vector3, WebGLRenderTarget,
+  Camera, Matrix3, Matrix4, ShaderMaterial, Texture, Uniform, UnsignedByteType, Vector2, Vector3, Vector4, WebGLRenderTarget,
   type WebGLRenderer,
 } from 'three'
 import { enu, geoToECEF } from '../lib/geo'
 
 const maskFrag = /* glsl */ `
+#include <packing>
 uniform sampler2D inputBuffer;
 uniform sampler2D normalBuffer;
 uniform vec3 upView;
 uniform vec2 texel;
+// mapped water (OpenStreetMap areas) in the street map's ENU frame
+uniform sampler2D depthBuffer;
+uniform float cameraNear;
+uniform float cameraFar;
+uniform mat4 projInv;
+uniform sampler2D waterMap;
+uniform mat3 viewToEnu;
+uniform vec3 camEnu;
+uniform vec4 mapRect; // z: half size, w: has map
 varying vec2 vUv;
+
+float mappedAt(vec2 uv) {
+  if (mapRect.w < 0.5) return 0.0;
+  float d = texture(depthBuffer, uv).r;
+  if (d >= 0.99999) return 0.0;
+  float vz = perspectiveDepthToViewZ(d, cameraNear, cameraFar);
+  vec4 r = projInv * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+  vec3 dir = r.xyz / r.w;
+  vec3 pE = camEnu + viewToEnu * (dir * (vz / dir.z));
+  vec2 m = pE.xy / (2.0 * mapRect.z) + 0.5;
+  if (m.x <= 0.0 || m.y <= 0.0 || m.x >= 1.0 || m.y >= 1.0) return 0.0;
+  return texture(waterMap, m).r;
+}
 
 float waterAt(vec2 uv) {
   vec3 a = texture(inputBuffer, uv).rgb;
@@ -36,7 +59,10 @@ float waterAt(vec2 uv) {
   float notLeaf = step(a.g, a.b * 1.3 + 0.01);
   float dark = 1.0 - smoothstep(0.24, 0.4, lum);
   float flat_ = smoothstep(0.985, 0.998, dot(n, upView));
-  return blue * notLeaf * dark * flat_;
+  // water the map knows about, whatever its colour (the Thames is brown):
+  // still flat and not bright (boats, foam, piers)
+  float mapped = smoothstep(0.4, 0.9, mappedAt(uv)) * (1.0 - smoothstep(0.38, 0.55, lum));
+  return max(blue * dark, mapped) * notLeaf * flat_;
 }
 
 void main() {
@@ -65,6 +91,14 @@ export class WaterMaskPass extends Pass {
       normalBuffer: new Uniform(null),
       upView: new Uniform(new Vector3(0, 1, 0)),
       texel: new Uniform(new Vector2(1, 1)),
+      depthBuffer: new Uniform(null),
+      cameraNear: new Uniform(1),
+      cameraFar: new Uniform(1e7),
+      projInv: new Uniform(new Matrix4()),
+      waterMap: new Uniform(null),
+      viewToEnu: new Uniform(new Matrix3()),
+      camEnu: new Uniform(new Vector3()),
+      mapRect: new Uniform(new Vector4()),
     },
     depthTest: false,
     depthWrite: false,
@@ -74,6 +108,25 @@ export class WaterMaskPass extends Pass {
     super('WaterMaskPass')
     this.fullscreenMaterial = this.material
     this.needsSwap = false
+    this.needsDepthTexture = true
+  }
+
+  override setDepthTexture(depthTexture: Texture): void { this.material.uniforms.depthBuffer.value = depthTexture }
+
+  /** the street map (mapped water) and its frame, shared with the city lights */
+  useMap(o: { waterMap: Texture; viewToEnu: Uniform; camEnu: Uniform; mapRect: Uniform }): void {
+    const u = this.material.uniforms
+    u.waterMap.value = o.waterMap
+    u.viewToEnu = o.viewToEnu
+    u.camEnu = o.camEnu
+    u.mapRect = o.mapRect
+  }
+
+  setCamera(cam: { near: number; far: number; projectionMatrixInverse: Matrix4 }): void {
+    const u = this.material.uniforms
+    u.cameraNear.value = cam.near
+    u.cameraFar.value = cam.far
+    ;(u.projInv.value as Matrix4).copy(cam.projectionMatrixInverse)
   }
 
   override render(renderer: WebGLRenderer, inputBuffer: WebGLRenderTarget): void {
@@ -110,6 +163,12 @@ uniform mat4 dclShadowView0;
 uniform mat4 dclShadowView1;
 uniform vec2 dclShadowRadius;
 uniform float dclShadowTexel;
+// mapped water by kind (street map frame): r any, g river, b still, a harbour
+uniform sampler2D waterMap;
+uniform mat3 viewToEnuM;
+uniform vec3 camEnuM;
+uniform vec4 mapRectM;  // z: half size, w: has map
+uniform float ocean;    // 1: the sea is near, so unmapped open water is ocean
 
 const float PI_ = 3.14159265;
 
@@ -202,8 +261,23 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   // Peak wavelength of a fetch-limited sea grows with wind; the slope budget
   // follows Cox & Munk (sigma^2 ≈ 0.003 + 0.00512 U). Waves shorter than a few
   // pixels are not drawn but widen the glint instead (their slope variance).
-  float lp = clamp(0.35 * windSpeed * windSpeed, 1.5, 60.0) * mix(0.6, 1.0, min(waveHeight, 1.0)) * (1.0 + 0.25 * max(waveHeight - 1.0, 0.0));
-  float sigma2 = (0.003 + 0.00512 * windSpeed) * waveHeight * waveHeight;
+  //
+  // Each kind of water builds different waves: wind raises them over the
+  // fetch (open water it blows across), so a pond only ripples, a river has
+  // short chop, a harbour is sheltered, a big lake gets a steep short wind sea
+  // and the ocean adds long swell rolling in from far away.
+  vec4 kindW = vec4(0.0);
+  if (mapRectM.w > 0.5) {
+    vec3 pM = camEnuM + viewToEnuM * viewPos;
+    vec2 mu = pM.xy / (2.0 * mapRectM.z) + 0.5;
+    if (mu.x > 0.0 && mu.y > 0.0 && mu.x < 1.0 && mu.y < 1.0) kindW = texture(waterMap, mu);
+  }
+  float wRiver = kindW.g, wStill = kindW.b, wHarb = kindW.a;
+  float wOpen = max(0.0, 1.0 - wRiver - wStill - wHarb);
+  float lpMax = wRiver * 3.5 + wStill * 1.0 + wHarb * 5.0 + wOpen * mix(16.0, 60.0, ocean);
+  float sigK = wRiver * 0.55 + wStill * 0.2 + wHarb * 0.6 + wOpen * mix(1.1, 1.0, ocean);
+  float lp = clamp(min(0.35 * windSpeed * windSpeed, lpMax), 0.5, 60.0) * mix(0.6, 1.0, min(waveHeight, 1.0)) * (1.0 + 0.25 * max(waveHeight - 1.0, 0.0));
+  float sigma2 = (0.003 + 0.00512 * windSpeed) * waveHeight * waveHeight * sigK;
   const int NW = 16;
   float amp = sqrt(2.0 * sigma2 / float(NW));
   // the pixel's footprint on the water, stretched at grazing angles
@@ -217,6 +291,24 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   vec2 pw = pE.xy + warp;
   vec2 slope = vec2(0.0);
   float unresolved = 0.0;
+  // ocean swell: long-crested waves (~60-140 m) from a distant storm, at an
+  // angle to the local wind, under the wind sea
+  float sw = ocean * wOpen * min(waveHeight, 2.0);
+  if (sw > 0.0) {
+    vec2 sd = normalize(windDir + vec2(-windDir.y, windDir.x) * 0.45);
+    for (int j = 0; j < 3; j++) {
+      float fj = float(j);
+      float lambda = 140.0 * pow(0.68, fj);
+      float k = 2.0 * PI_ / lambda;
+      float w = sqrt(9.81 * k);
+      float ang = (fj - 1.0) * 0.12;
+      vec2 d = vec2(sd.x * cos(ang) - sd.y * sin(ang), sd.x * sin(ang) + sd.y * cos(ang));
+      float vis = 1.0 - smoothstep(0.06, 0.13, foot / lambda);
+      float a = 0.045 * sw * (1.0 - 0.22 * fj);
+      slope += d * a * cos(k * dot(d, pE.xy + warp * 0.3) - w * time + fj * 2.1) * vis;
+      unresolved += a * a * 0.5 * (1.0 - vis);
+    }
+  }
   for (int i = 0; i < NW; i++) {
     float fi = float(i);
     float lambda = lp * pow(0.74, fi) * mix(0.85, 1.15, fract(sin(fi * 3.17) * 917.3));
@@ -339,6 +431,11 @@ export class WaterEffect extends Effect {
         ['dclShadowView1', new Uniform(new Matrix4())],
         ['dclShadowRadius', new Uniform(new Vector2(1, 1))],
         ['dclShadowTexel', new Uniform(1 / 2048)],
+        ['waterMap', new Uniform(null)],
+        ['viewToEnuM', new Uniform(new Matrix3())],
+        ['camEnuM', new Uniform(new Vector3())],
+        ['mapRectM', new Uniform(new Vector4())],
+        ['ocean', new Uniform(0)],
       ]),
     })
   }
@@ -352,8 +449,17 @@ export class WaterEffect extends Effect {
     waveHeight: number; waveDirDeg: number
     sunWorld: Vector3; sunE: { r: number; g: number; b: number }
     shadow: { [k: string]: Uniform } | null
+    /** mapped water by kind, in the street map frame (uniform values shared with the city lights) */
+    map?: { waterMap: Texture; viewToEnu: Matrix3; camEnu: Vector3; mapRect: Vector4; ocean: boolean }
   }): void {
     const cam = o.camera
+    if (o.map != null) {
+      this.set('waterMap', o.map.waterMap)
+      this.u<Matrix3>('viewToEnuM').copy(o.map.viewToEnu)
+      this.u<Vector3>('camEnuM').copy(o.map.camEnu)
+      this.u<Vector4>('mapRectM').copy(o.map.mapRect)
+      this.set('ocean', o.map.ocean ? 1 : 0)
+    } else this.u<Vector4>('mapRectM').set(0, 0, 1, 0)
     this.set('waterMask', o.mask)
     this.u<Matrix4>('proj').copy(cam.projectionMatrix)
     this.u<Matrix4>('projInv').copy(cam.projectionMatrixInverse)

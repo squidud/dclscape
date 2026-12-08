@@ -265,6 +265,12 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
   st.setUI({ exporting: true, playing: false })
   runtime.exportMode = true
   if (runtime.tiles != null) runtime.tiles.errorTarget = opts.tileQuality
+  // Tile parsing is latency-bound (decode runs off-thread): 5 at a time
+  // managed ~12 tiles/s, 64 ~60/s. And only load what the frame shows: no
+  // ancestor fallbacks or off-screen siblings (they only smooth camera moves).
+  const tq = runtime.tiles as unknown as { parseQueue: { maxJobs: number }; loadAncestors: boolean; loadSiblings: boolean } | null
+  const prevTiles = tq == null ? null : { jobs: tq.parseQueue.maxJobs, anc: tq.loadAncestors, sib: tq.loadSiblings }
+  if (tq != null) { tq.parseQueue.maxJobs = 64; tq.loadAncestors = false; tq.loadSiblings = false }
   const accum = CameraPass.createFloatTarget(w, h)
   const out = CameraPass.createFloatTarget(w, h)
   exportTargets.accum = accum
@@ -278,6 +284,9 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
 
   try {
     await sleep(50)
+    // cars the previous frame could not place (no surface under them): the
+    // next frame doesn't wait for those again
+    let stuck = 0
     for (let f = 0; f < total; f++) {
       if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
       const t = opts.start + f / fps
@@ -292,20 +301,42 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         // raymarch (most of a render's cost). Warm-up below re-converges them.
         runtime.exportSettling = true
         const settleStart = performance.now()
-        const deadline = settleStart + 25000
+        // the first frame loads the whole view from cold (a minute or more at
+        // 4K); later frames only add what the move reveals
+        const deadline = settleStart + (f === 0 ? 120000 : 25000)
         let calm = 0
+        let lastRender = -Infinity
+        // some cars can never be placed (no tile surface under that stretch
+        // of road: over water, off the loaded area): wait while placement is
+        // still making progress, not until every last one is placed. That
+        // wait used to run the full 25 s on every frame.
+        let lastUnplaced = Infinity, progressAt = performance.now()
         while (calm < 3 && performance.now() < deadline) {
-          step(1000 / fps)
-          await sleep(16)
+          // a full-size render costs ~0.4 s of main thread at 4K, and tile
+          // parsing needs that same thread: rendering every pass starved it to
+          // a few tiles a second. Render (to refresh traffic and the tile set)
+          // about once a second and otherwise just let the tiles stream.
+          // (traffic heights are measured during renders: render every pass
+          // once the tiles are in)
+          if (performance.now() - lastRender > 1000 || calm > 0 || !runtime.tilesBusy()) {
+            step(1000 / fps)
+            lastRender = performance.now()
+          } else {
+            runtime.tiles?.update()
+          }
+          await sleep(50)
           // traffic: cars in view are hidden until their road height is measured
           // from the tiles; wait for that too so they don't pop in mid-shot
           // and for heights still moving as finer tiles arrive (capped: a moving
           // camera keeps refining tiles, and that must not stall every frame)
-          const placing = (groundStatus.unplaced ?? 0) > 0 || (groundStatus.refining === true && performance.now() - settleStart < 4000)
+          const un = groundStatus.unplaced ?? 0
+          if (un < lastUnplaced || runtime.tilesBusy()) { if (un < lastUnplaced) lastUnplaced = un; progressAt = performance.now() }
+          const placing = (un > stuck && performance.now() - progressAt < 1500) || (groundStatus.refining === true && performance.now() - settleStart < 4000)
           calm = runtime.tilesBusy() || placing ? 0 : calm + 1
           if (signal.aborted) break
           onProgress({ frame: f, total, stage: runtime.tilesBusy() ? 'Streaming tiles' : placing ? 'Placing traffic' : 'Settling', eta: 0 })
         }
+        stuck = groundStatus.unplaced ?? 0
       }
       runtime.exportSettling = false
       // 2. warm temporal effects at this time
@@ -371,6 +402,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
     runtime.exportWarm = false
     ;(runtime as unknown as { jitter?: [number, number] }).jitter = undefined
     if (runtime.tiles != null) runtime.tiles.errorTarget = prevError
+    if (tq != null && prevTiles != null) { tq.parseQueue.maxJobs = prevTiles.jobs; tq.loadAncestors = prevTiles.anc; tq.loadSiblings = prevTiles.sib }
     accum.dispose()
     out.dispose()
     exportTargets.accum = null

@@ -71,6 +71,24 @@ export interface Network {
   leftHand: boolean
   americas: boolean
   stats: { roadKm: number; railKm: number; stations: number }
+  /**
+   * Mapped water areas (rivers, docks, ponds) as edges of closed rings, local
+   * metres: [x0, y0, x1, y1, ...]. Filled even-odd, so rings need no assembly
+   * or orientation. The photographed water isn't always blue (the Thames is
+   * brown), so colour alone can't find it.
+   */
+  water: { river: Float32Array; still: Float32Array; harbour: Float32Array }
+  /** the sea is near (an OSM coastline): open water that isn't mapped as an area is ocean, not a big lake */
+  coast: boolean
+}
+
+export type WaterKind = 'river' | 'still' | 'harbour'
+/** what kind of water an OSM water area is, which sets how its surface moves */
+function waterKind(t: Record<string, string>): WaterKind {
+  const w = t.water ?? ''
+  if (t.waterway === 'riverbank' || /^(river|canal|oxbow|stream|rapids|ditch|drain)$/.test(w)) return 'river'
+  if (/^(harbour|dock|lagoon|bay|marina)$/.test(w) || t.leisure === 'marina') return 'harbour'
+  return 'still' // lakes, ponds, reservoirs, basins, fountains, moats
 }
 
 // --- road vehicles ------------------------------------------------------------------
@@ -386,12 +404,14 @@ export function filterHeights(p: Path, grade: number, fallback: number): void {
 // --- OSM fetch + network build -------------------------------------------------------
 interface OsmWay { type: 'way'; id: number; nodes: number[]; geometry: { lat: number; lon: number }[]; tags?: Record<string, string> }
 interface OsmNode { type: 'node'; id: number; lat: number; lon: number; tags?: Record<string, string> }
+interface OsmRelation { type: 'relation'; id: number; members?: { type: string; ref: number; role: string; geometry?: ({ lat: number; lon: number } | null)[] }[]; tags?: Record<string, string> }
+type OsmEl = OsmWay | OsmNode | OsmRelation
 
 // Public Overpass servers, tried in this order (a server that is resting goes last).
 // overpass-api.de bans heavy users outright; the others are community mirrors.
 const ENDPOINTS = [
-  'https://overpass.private.coffee/api/interpreter',
   'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
 ]
@@ -407,7 +427,8 @@ function restServer(url: string, ms: number | null): void {
   else restUntil.set(url, Date.now() + ms)
   try { localStorage.setItem(REST_KEY, JSON.stringify(Object.fromEntries(restUntil))) } catch { /* storage unavailable */ }
 }
-const BANNED_REST = 30 * 86400000
+// (overpass-api.de lifted one within days: try it again daily, last)
+const BANNED_REST = 86400000
 
 export type OsmErrorKind = 'busy' | 'rate' | 'offline' | 'other'
 /** A failed OpenStreetMap request: what went wrong and how long the servers asked us to wait. */
@@ -429,9 +450,10 @@ function retryAfter(res: Response): number {
 const CACHE_TTL = 7 * 86400000
 /** a cached area this close to a new centre covers it well enough: reuse it instead of downloading */
 const CACHE_REUSE_M = 1000
-const cacheUrl = (lon0: number, lat0: number): string => `https://osm-cache.dclscape.local/v2?lon=${lon0.toFixed(5)}&lat=${lat0.toFixed(5)}`
+// v3: with water areas (older entries have none and are downloaded again)
+const cacheUrl = (lon0: number, lat0: number): string => `https://osm-cache.dclscape.local/v3?lon=${lon0.toFixed(5)}&lat=${lat0.toFixed(5)}`
 
-export const RADIUS = { major: 2600, minor: 1000, rail: 4000 }
+export const RADIUS = { major: 2600, minor: 1000, rail: 4000, water: 2600 }
 
 export async function fetchNetwork(lon0: number, lat0: number, seed: number, signal?: AbortSignal): Promise<Network> {
   // bounding boxes are much cheaper for Overpass than around: filters
@@ -446,7 +468,16 @@ export async function fetchNetwork(lon0: number, lat0: number, seed: number, sig
   way["railway"~"^(rail|subway|light_rail|tram|narrow_gauge)$"](${bb(RADIUS.rail)});
   node["railway"~"^(station|halt|stop|tram_stop)$"](${bb(RADIUS.rail)});
 );
-out body geom qt;`
+out body geom qt;
+(
+  relation["natural"="water"]["water"~"^(river|canal|harbour|dock|basin|reservoir|oxbow|lagoon|pond|reflecting_pool|moat)$"](${bb(RADIUS.water)});
+  way["natural"="water"](${bb(RADIUS.water)});
+  way["waterway"="riverbank"](${bb(RADIUS.water)});
+  way["landuse"~"^(reservoir|basin)$"](${bb(RADIUS.water)});
+);
+out body geom qt;
+way["natural"="coastline"](${bb(RADIUS.water + 4000)});
+out tags 1;`
   // Cached locally for a week, keyed by the area's centre: the public Overpass
   // servers are shared and overloaded. Any cached area within CACHE_REUSE_M is
   // reused (anchored at its own centre), so small camera moves never download again.
@@ -456,20 +487,16 @@ out body geom qt;`
     for (const req of await store.keys().catch(() => [] as readonly Request[])) {
       const u = new URL(req.url)
       let lon: number, lat: number
-      if (u.pathname.endsWith('/v2')) { lon = Number(u.searchParams.get('lon')); lat = Number(u.searchParams.get('lat')) }
-      else {
-        // older entries were keyed by the whole query: its bounding boxes share the area's centre
-        const m = /\((-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\)/.exec(u.searchParams.get('q') ?? '')
-        if (m == null) continue
-        lat = (Number(m[1]) + Number(m[3])) / 2; lon = (Number(m[2]) + Number(m[4])) / 2
-      }
+      // older entries have no water areas: download those again
+      if (!u.pathname.endsWith('/v3')) { void store.delete(req); continue }
+      lon = Number(u.searchParams.get('lon')); lat = Number(u.searchParams.get('lat'))
       const d = Math.hypot((lon - lon0) * DEG * R_EARTH * Math.cos(lat0 * DEG), (lat - lat0) * DEG * R_EARTH)
       if (d < CACHE_REUSE_M && (best == null || d < best.d)) best = { req, d, lon, lat }
     }
     const cached = best != null ? await store.match(best.req) : undefined
     if (best != null && cached != null) {
       if (Date.now() - Number(cached.headers.get('x-saved') ?? 0) < CACHE_TTL) {
-        const json = await cached.json() as { elements: (OsmWay | OsmNode)[] }
+        const json = await cached.json() as { elements: OsmEl[] }
         return buildNetwork(json.elements, best.lon, best.lat, seed)
       }
       void store.delete(best.req)
@@ -495,8 +522,8 @@ out body geom qt;`
       if (!res.ok) throw new OsmError(`OpenStreetMap server: HTTP ${res.status}`, 'other', 0)
       if (!(res.headers.get('content-type') ?? '').includes('json')) throw new OsmError('OpenStreetMap server returned an error page', 'busy', 0)
       const text = await res.text()
-      const json = JSON.parse(text) as { elements?: (OsmWay | OsmNode)[]; remark?: string; error?: string }
-      // a server that has banned this connection says so in a JSON error: leave it alone for a month
+      const json = JSON.parse(text) as { elements?: OsmEl[]; remark?: string; error?: string }
+      // a server that has banned this connection says so in a JSON error: leave it alone for a day
       if (json.elements == null) {
         const msg = json.error ?? json.remark ?? 'no data'
         if (/ban/i.test(msg)) { restServer(url, BANNED_REST); throw new OsmError('An OpenStreetMap server has blocked this connection', 'other', 0) }
@@ -541,9 +568,41 @@ function speedTag(s: string | undefined): number | null {
   return m[2] != null ? v * 0.44704 : v / 3.6
 }
 
-function buildNetwork(els: (OsmWay | OsmNode)[], lon0: number, lat0: number, seed: number): Network {
+const isWater = (t: Record<string, string>): boolean =>
+  t.natural === 'water' || t.waterway === 'riverbank' || t.landuse === 'reservoir' || t.landuse === 'basin'
+
+function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: number): Network {
   const cosLat = Math.cos(lat0 * DEG)
   const toXY = (lon: number, lat: number): [number, number] => [(lon - lon0) * DEG * R_EARTH * cosLat, (lat - lat0) * DEG * R_EARTH]
+  // water areas: every ring edge. A way that is a relation's member and also
+  // tagged as water itself is drawn once: twice would cancel in the even-odd
+  // fill. (A boundary two relations share is meant to cancel: that merges them.)
+  const water: Record<WaterKind, number[]> = { river: [], still: [], harbour: [] }
+  const memberOf = new Set<number>()
+  for (const e of all) if (e.type === 'relation' && isWater(e.tags ?? {})) for (const m of e.members ?? []) if (m.type === 'way') memberOf.add(m.ref)
+  const addLine = (g: ({ lat: number; lon: number } | null)[] | undefined, kind: WaterKind): void => {
+    if (g == null || g.length < 2) return
+    const out = water[kind]
+    let prev: [number, number] | null = null
+    for (const n of g) {
+      if (n == null) { prev = null; continue }
+      const p = toXY(n.lon, n.lat)
+      if (prev != null) out.push(prev[0], prev[1], p[0], p[1])
+      prev = p
+    }
+  }
+  const els: (OsmWay | OsmNode)[] = []
+  let coast = false
+  for (const e of all) {
+    if (e.tags?.natural === 'coastline') { coast = true; continue }
+    if (e.type === 'relation') {
+      if (isWater(e.tags ?? {})) for (const m of e.members ?? []) if (m.type === 'way' && (m.role === 'outer' || m.role === 'inner' || m.role === '')) addLine(m.geometry, waterKind(e.tags ?? {}))
+    } else if (e.type === 'way' && isWater(e.tags ?? {}) && e.tags?.highway == null && e.tags?.railway == null) {
+      // only closed ways are areas (a stray open way would flood the fill)
+      const g = e.geometry
+      if (g != null && g.length > 3 && !memberOf.has(e.id) && g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon) addLine(g, waterKind(e.tags ?? {}))
+    } else els.push(e)
+  }
   const leftHand = LEFT_HAND.some(([a, b, c, d]) => lon0 >= a && lon0 <= c && lat0 >= b && lat0 <= d)
   const americas = lon0 < -30
 
@@ -795,7 +854,7 @@ function buildNetwork(els: (OsmWay | OsmNode)[], lon0: number, lat0: number, see
     else r.dir = hash(seed, r.id, 77) < 0.5 ? 1 : -1
   }
 
-  return { lon0, lat0, roads, rails, leftHand, americas, stats: { roadKm, railKm, stations: nStations } }
+  return { lon0, lat0, roads, rails, leftHand, americas, stats: { roadKm, railKm, stations: nStations }, water: { river: new Float32Array(water.river), still: new Float32Array(water.still), harbour: new Float32Array(water.harbour) }, coast }
 }
 
 // --- per-frame evaluation ------------------------------------------------------------

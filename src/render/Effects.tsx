@@ -207,8 +207,11 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       lp.normalBuffer = np?.renderTarget.texture ?? null
       lp.albedoMask = waterMask.target.texture
       lightning.enabled = lp.rate > 0 && !debugView
+      lightning.boltsPass.enabled = lightning.enabled
       // live water
       const wm = waterMask.material.uniforms
+      waterMask.useMap({ waterMap: cityLights.map.waterMap.texture, viewToEnu: cityLights.uniforms.get('viewToEnu')!, camEnu: cityLights.uniforms.get('camEnu')!, mapRect: cityLights.uniforms.get('mapRect')! })
+      waterMask.setCamera(camera as PerspectiveCamera)
       wm.normalBuffer.value = np?.renderTarget.texture ?? null
       ;(wm.upView.value as Vector3).copy(up).transformDirection(camera.matrixWorldInverse)
       const sd = sunDirection.current
@@ -222,6 +225,11 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         strength: (project.liveWater ?? true) && np != null ? 1 : 0,
         sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
         shadow: (project.sunShadows ?? true) ? sunShadows.uniforms : null,
+        map: {
+          waterMap: cityLights.map.waterMap.texture,
+          viewToEnu: cityLights.uniforms.get('viewToEnu')!.value as Matrix3, camEnu: cityLights.uniforms.get('camEnu')!.value as Vector3,
+          mapRect: cityLights.uniforms.get('mapRect')!.value as Vector4, ocean: cityNet.net?.coast === true,
+        },
       })
     }
     meter.gain = runtime.preExposure
@@ -583,6 +591,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         {!debugView && <primitive object={cityLightsPass} />}
         {!debugView && <primitive object={lightning} />}
         {!debugView && <primitive object={waterPass} />}
+        {!debugView && <primitive object={lightning.boltsPass} />}
         <primitive object={preExpose} />
         <primitive object={skyPass} />
         {/* meter the scene itself, before rain, lens blur and glare */}
