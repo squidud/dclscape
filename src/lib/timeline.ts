@@ -51,6 +51,7 @@ export const PARAMS: ParamDef[] = [
   { id: 'rain', label: 'Rain', group: 'Environment', unit: '', min: 0, max: 1, step: 0.01, color: '#91a7ff' },
   { id: 'snowCover', label: 'Snow Cover', group: 'Environment', unit: '', min: 0, max: 1, step: 0.01, color: '#f8f9fa' },
   { id: 'snow', label: 'Snowfall', group: 'Environment', unit: '', min: 0, max: 1, step: 0.01, color: '#edf2ff' },
+  { id: 'lightning', label: 'Lightning', group: 'Environment', unit: '', min: 0, max: 1, step: 0.01, color: '#b197fc' },
   { id: 'wind', label: 'Wind', group: 'Environment', unit: '', min: 0, max: 1, step: 0.01, color: '#99e9f2' },
   { id: 'birds', label: 'Birds', group: 'Environment', unit: '', min: 0, max: 1, step: 0.01, color: '#ffd8a8' },
   { id: 'cars', label: 'Road Traffic', group: 'Environment', unit: '', min: 0, max: 1, step: 0.01, color: '#ffa8a8' },

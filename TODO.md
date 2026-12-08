@@ -33,7 +33,12 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - Sandbox (boxes, no tiles): depth build-up works.
   - Shafts and sheets not judged on a real low-angle shot (built, not verified).
   - Note: at very fast shutters (1/10000) the near drops are hidden as unresolved specks by design.
-- [ ] Lightning / storm FX (user). Not started.
+- [ ] Lightning (user): new keyframable "Lightning" rate (LightningPass, before the water and pre-exposure, in scene units).
+  - Strikes are deterministic from timeline time and trafficSeed (1 s slots), up to ~30/min. 40% are cloud-to-ground: a branching channel fixed in the world, 1.5–11.5 km away, 60% of them toward the view, depth-tested. The rest flash inside the clouds.
+  - 3–5 return strokes per flash.
+  - Each flash lights the scene: about 4 lux at 5 km, using the unlit albedo that WaterMaskPass now stores in g,b,a (sqrt-encoded), weighted toward roofs. The cloud base glows about 60 cd/m² at 5 km.
+  - Sandbox at night: bolt, branches, glow and flash verified. Not checked on tiles; tune brightness on a real night shot.
+  - Known: a strike is placed relative to the camera when it is first evaluated (scrubbing into the middle of a strike can place it slightly differently).
 - [ ] Flight path editor (user: "should be a functional fully featured editor like curves and dopesheet"). FlightPath.tsx is now plan view + altitude profile + inspector column:
   - Camera keys (lon/lat/alt columns) are draggable points on the OSM map (Shift mid-drag locks an axis); click / Shift/Ctrl+click / marquee select; selection is `ui.selectedKeys`, shared with the dopesheet and curves. Every drag or field edit is one undo step.
   - Double-click the map (or right-click → Key camera here) keys the full camera pose at the playhead at that spot. Delete, Ctrl+Z and the transport's interp menu work as in the timeline.

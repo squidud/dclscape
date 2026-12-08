@@ -16,6 +16,7 @@ import { CityLightsEffect, cityNet } from './CityLights'
 import { SunShadows } from './SunShadows'
 import { WaterEffect, WaterMaskPass } from './WaterEffect'
 import { SnowEffect } from './SnowEffect'
+import { LightningPass } from './LightningPass'
 import { LightingMaskPass } from '@takram/three-atmosphere'
 import { K_CAL } from '../lib/exposure'
 import { SkyTrafficPass, skyTraffic } from './SkyTrafficPass'
@@ -88,6 +89,8 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   // fallen snow: whitens the tiles' colours before they are lit
   const snow = useMemo(() => new SnowEffect(), [])
   const snowPass = useMemo(() => new EffectPass(camera, snow), [camera, snow])
+  const lightning = useMemo(() => new LightningPass(camera), [camera])
+  useEffect(() => () => lightning.dispose(), [lightning])
   useEffect(() => () => snowPass.dispose(), [snowPass])
   const sunShadows = useMemo(() => new SunShadows(), [])
   useEffect(() => { if (import.meta.env.DEV) (window as unknown as { __dclShadows?: SunShadows }).__dclShadows = sunShadows }, [sunShadows])
@@ -194,6 +197,16 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         roadMask: cityLights.map.roadMask.texture, street: cityLights.uniforms,
       })
       snowPass.enabled = (v.snowCover ?? 0) > 0 && lm != null
+      // lightning (deterministic from the timeline time and the project seed)
+      const lp = lightning.params
+      lp.rate = v.lightning ?? 0
+      lp.time = t
+      lp.seed = project.trafficSeed
+      lp.agl = runtime.agl
+      lp.cdUnits = 1.44 / K_CAL
+      lp.normalBuffer = np?.renderTarget.texture ?? null
+      lp.albedoMask = waterMask.target.texture
+      lightning.enabled = lp.rate > 0 && !debugView
       // live water
       const wm = waterMask.material.uniforms
       wm.normalBuffer.value = np?.renderTarget.texture ?? null
@@ -568,6 +581,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         />}
         {!debugView && <AerialPerspective sky sunLight skyLight correctGeometricError albedoScale={2 / Math.PI} stbnTexture="/assets/core/stbn.bin" />}
         {!debugView && <primitive object={cityLightsPass} />}
+        {!debugView && <primitive object={lightning} />}
         {!debugView && <primitive object={waterPass} />}
         <primitive object={preExpose} />
         <primitive object={skyPass} />

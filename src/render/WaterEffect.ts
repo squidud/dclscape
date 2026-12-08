@@ -44,7 +44,10 @@ void main() {
   float m = waterAt(vUv) * 0.4
     + (waterAt(vUv + vec2(texel.x, 0.0)) + waterAt(vUv - vec2(texel.x, 0.0))
      + waterAt(vUv + vec2(0.0, texel.y)) + waterAt(vUv - vec2(0.0, texel.y))) * 0.15;
-  gl_FragColor = vec4(waterAt(vUv) * smoothstep(0.55, 0.85, m), 0.0, 0.0, 1.0);
+  // g,b,a: the unlit tile colour (sqrt-encoded for 8 bits), used as albedo
+  // by later passes (lightning flashes)
+  vec3 alb = sqrt(clamp(texture(inputBuffer, vUv).rgb, 0.0, 1.0));
+  gl_FragColor = vec4(waterAt(vUv) * smoothstep(0.55, 0.85, m), alb);
 }`
 
 const maskVert = /* glsl */ `
