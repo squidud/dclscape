@@ -76,6 +76,7 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
     - Placed flocks have a Flock size slider (1 to a per-species max, log scale; defaults to the species' typical size). Placed flocks circle a tighter loop (half the scattered radius).
     - Not yet tested: a placed item in a shot where it should be clearly visible, in the user's real project.
   - 0.6.2: changing a placed item's species or aircraft type keeps its height (the user found the reset annoying); flock size is kept, clamped to the new species' max.
+- [ ] Frame guides (0.6.4): the user said they were too thin to see. Thirds, centre cross and safe areas are now solid/dashed 2 px lines with a faint dark outline, readable on sky and ground.
 - [ ] Undo (0.6.2). Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y were ignored whenever a slider or dropdown had focus (i.e. right after using one). They now work everywhere except text fields. A slider drag is one undo step (`beginGesture` in store.ts), not one per tick.
 - [ ] Aircraft models rebuilt (0.6.2, src/render/aircraftModels.ts; the user said they "look pretty bad"). Lofted fuselages, NACA-section wings and tails with taper/sweep/dihedral.
   - Airliner: narrow-body twinjet with nacelles on pylons, winglets, cabin window band and flight-deck windows. "Approach" is the same with gear down.

@@ -200,15 +200,15 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .hud-empty p { color: var(--muted); line-height: 1.5; }
 .tiles-progress { position: absolute; left: 0; right: 0; top: 0; height: 2px; background: rgba(255,255,255,.08); }
 .tiles-progress div { height: 100%; background: var(--accent); transition: width .3s; }
-.guide { position: absolute; inset: 0; }
-.guide.thirds { background:
-  linear-gradient(to right, transparent calc(33.33% - .5px), rgba(255,255,255,.35) 33.33%, transparent calc(33.33% + .5px), transparent calc(66.66% - .5px), rgba(255,255,255,.35) 66.66%, transparent calc(66.66% + .5px)),
-  linear-gradient(to bottom, transparent calc(33.33% - .5px), rgba(255,255,255,.35) 33.33%, transparent calc(33.33% + .5px), transparent calc(66.66% - .5px), rgba(255,255,255,.35) 66.66%, transparent calc(66.66% + .5px)); }
-.guide.center::before, .guide.center::after { content: ''; position: absolute; left: 50%; top: 50%; background: rgba(255,255,255,.6); }
-.guide.center::before { width: 30px; height: 1px; transform: translate(-50%, -50%); }
-.guide.center::after { width: 1px; height: 30px; transform: translate(-50%, -50%); }
-.guide.safe { border: 1px dashed rgba(255,255,255,.25); inset: 5%; }
-.guide.safe div { position: absolute; inset: 5.5%; border: 1px dashed rgba(255,255,255,.4); }
+.guide { position: absolute; inset: 0; pointer-events: none; --g: rgba(255,255,255,.78); --gw: 2px; filter: drop-shadow(0 0 1px rgba(0,0,0,.7)); }
+.guide.thirds::before, .guide.thirds::after { content: ''; position: absolute; }
+.guide.thirds::before { top: 0; bottom: 0; left: 33.333%; width: 33.333%; border-left: var(--gw) solid var(--g); border-right: var(--gw) solid var(--g); transform: translateX(calc(var(--gw) / -2)); }
+.guide.thirds::after { left: 0; right: 0; top: 33.333%; height: 33.333%; border-top: var(--gw) solid var(--g); border-bottom: var(--gw) solid var(--g); transform: translateY(calc(var(--gw) / -2)); }
+.guide.center::before, .guide.center::after { content: ''; position: absolute; left: 50%; top: 50%; background: var(--g); }
+.guide.center::before { width: 44px; height: var(--gw); transform: translate(-50%, -50%); }
+.guide.center::after { width: var(--gw); height: 44px; transform: translate(-50%, -50%); }
+.guide.safe { border: var(--gw) dashed rgba(255,255,255,.6); inset: 5%; }
+.guide.safe div { position: absolute; inset: 5.5%; border: var(--gw) dashed var(--g); }
 
 /* timeline */
 .timeline { height: 260px; background: var(--bg1); border-top: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; padding-right: 16px; }
