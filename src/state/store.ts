@@ -36,6 +36,7 @@ import { LOCATIONS } from '../lib/locations'
 import { LEGACY_SHAKE_TO_RIG } from '../sim/rigs'
 import type { ExportOptions } from '../render/exporter'
 import type { PlacedLife } from '../sim/traffic'
+import { getSettings } from './settings'
 
 export type SourceType = 'google' | 'ion' | 'url' | 'splat'
 export type ExposureMode = 'auto' | 'aperture' | 'shutter' | 'manual'
@@ -176,9 +177,9 @@ export const defaultProject = (): Project => ({
   sharpen: 0.3,
   values: { ...DEFAULT_VALUES },
   tracks: {},
-  duration: 10,
-  fps: 24,
-  resolutionId: 'uhd',
+  duration: getSettings().defaultDuration,
+  fps: getSettings().defaultFps,
+  resolutionId: getSettings().defaultResolutionId,
   showGuides: 'none',
   burnAttribution: true,
   rigId: 'gimbal-pro',
@@ -269,6 +270,10 @@ interface Store {
   removeKeys: (refs: string[]) => void
   moveKeys: (refs: string[], dt: number) => void
   setKey: (param: string, keyId: string, patch: Partial<Keyframe>) => void
+  /** patch several keys ("param:id") in one undo step */
+  patchKeys: (refs: string[], patch: Partial<Omit<Keyframe, 'id'>>) => void
+  /** add keys (replacing any within half a frame on the same track) in one undo step; selects them */
+  insertKeys: (keys: { param: string; t: number; v: number; interp: Interp }[]) => void
   clearTrack: (param: string) => void
   replaceTracks: (tracks: Tracks, history?: boolean) => void
   loadProject: (p: Project) => void
@@ -293,7 +298,7 @@ export const useStore = create<Store>()(
           time: 0, playing: false, loop: true, selectedKeys: [], selectedParam: null, timelineView: 'dopesheet',
           rightTab: 'camera', leftTab: 'presets', lensEditor: false, exportOpen: false, helpOpen: false,
           pilot: false, autoKey: false, status: '', tilesProgress: 1, exporting: false,
-          previewMode: 'final', overlay: 'none', previewScale: 1, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false, placeLife: null, placeLifeId: null, lifeFocus: null, showLifeMarkers: true,
+          previewMode: 'final', overlay: 'none', previewScale: getSettings().previewScale, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false, placeLife: null, placeLifeId: null, lifeFocus: null, showLifeMarkers: true,
         },
         past: [],
         future: [],
@@ -363,6 +368,28 @@ export const useStore = create<Store>()(
         setKey: (param, keyId, patch) => {
           const p = get().project
           commit({ ...p, tracks: { ...p.tracks, [param]: sortKeys((p.tracks[param] ?? []).map(k => (k.id === keyId ? { ...k, ...patch } : k))) } })
+        },
+        patchKeys: (refs, patch) => {
+          const p = get().project
+          const tracks: Tracks = { ...p.tracks }
+          const byParam = new Map<string, Set<string>>()
+          for (const r of refs) { const [param, id] = r.split(':'); if (!byParam.has(param)) byParam.set(param, new Set()); byParam.get(param)!.add(id) }
+          byParam.forEach((ids, param) => { if (tracks[param] != null) tracks[param] = sortKeys(tracks[param].map(k => (ids.has(k.id) ? { ...k, ...patch } : k))) })
+          commit({ ...p, tracks })
+        },
+        insertKeys: keys => {
+          const p = get().project
+          const tracks: Tracks = { ...p.tracks }
+          const eps = 0.5 / p.fps
+          const refs: string[] = []
+          for (const k of keys) {
+            const t = Math.max(0, k.t)
+            const id = newKeyId()
+            tracks[k.param] = sortKeys([...(tracks[k.param] ?? []).filter(q => Math.abs(q.t - t) >= eps), { id, t, v: k.v, interp: k.interp }])
+            refs.push(`${k.param}:${id}`)
+          }
+          commit({ ...p, tracks })
+          set({ ui: { ...get().ui, selectedKeys: refs } })
         },
         clearTrack: param => {
           const p = get().project

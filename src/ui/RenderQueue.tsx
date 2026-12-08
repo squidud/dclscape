@@ -5,6 +5,8 @@ import { FORMATS, STILL_FORMATS } from './ExportDialog'
 import { currentProduction, selectShot } from '../state/production'
 import { getState, type ShotEntry } from '../state/store'
 import { Section } from './controls'
+import { openContextMenu } from './ContextMenu'
+import { Clapperboard, FolderOpen, ListChecks, ListPlus, ListX } from 'lucide-react'
 
 type JobState = { label: string; failed?: boolean }
 /** short name for a format, e.g. "MP4 · H.264" or "PNG 8-bit" */
@@ -76,7 +78,19 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
   const failed = shots.filter(s => statuses[s.id]?.failed).map(s => s.id)
   return (
     <Section title="Batch Render" collapsed>
-      {shots.map(shot => <div key={shot.id} className="queue-row">
+      {shots.map(shot => <div key={shot.id} className="queue-row" onContextMenu={e => {
+        const queuedOne = selected.includes(shot.id)
+        const busy = locked || running
+        openContextMenu(e, [
+          { label: 'Render this shot…', icon: Clapperboard, disabled: busy, onSelect: () => void render([shot.id]) },
+          { label: queuedOne ? 'Remove from queue' : 'Add to queue', icon: queuedOne ? ListX : ListPlus, disabled: busy, onSelect: () => setSelected(prev => queuedOne ? prev.filter(id => id !== shot.id) : [...prev, shot.id]) },
+          'sep',
+          { label: 'Open shot', icon: FolderOpen, disabled: busy || currentProduction().active === shot.id, onSelect: () => selectShot(shot.id) },
+          'sep',
+          { label: 'Queue all', icon: ListChecks, disabled: busy || selected.length === shots.length, onSelect: () => setSelected(shots.map(s => s.id)) },
+          { label: 'Clear queue', icon: ListX, disabled: busy || selected.length === 0, onSelect: () => setSelected([]) },
+        ], shot.project.name)
+      }}>
         <label><input type="checkbox" disabled={locked || running} checked={selected.includes(shot.id)}
           onChange={e => setSelected(prev => e.target.checked ? [...prev, shot.id] : prev.filter(id => id !== shot.id))} /> {shot.project.name}</label>
         <span className={statuses[shot.id]?.failed ? 'warn' : 'muted'}

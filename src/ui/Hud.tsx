@@ -1,3 +1,4 @@
+import { fmtDistance, fmtHeight } from '../state/settings'
 import type { FC } from 'react'
 import { Raycaster, Vector2 } from 'three'
 
@@ -59,7 +60,7 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
     const st = getState()
     if (st.project.focusMode !== 'manual') st.set(() => ({ focusMode: 'manual' }), false)
     st.setValue('focus', d)
-    st.setUI({ status: `Focused at ${d >= 1000 ? (d / 1000).toFixed(2) + ' km' : d.toFixed(1) + ' m'}` })
+    st.setUI({ status: `Focused at ${fmtDistance(d)}` })
     return
   }
   if (runtime.tiles == null) return
@@ -70,7 +71,7 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
   const g = ecefToGeo(hit.point)
   const st = getState()
   st.set(p => ({ subject: { lon: g.lon, lat: g.lat, alt: g.alt }, values: { ...p.values, tLon: g.lon, tLat: g.lat, tAlt: g.alt } }))
-  st.setUI({ status: `Subject set · ${g.alt.toFixed(0)} m` })
+  st.setUI({ status: `Subject set · ${fmtHeight(g.alt)}` })
 }
 
 export const Hud: FC = () => {
@@ -99,7 +100,7 @@ export const Hud: FC = () => {
       </div>
       <div className="hud-bl">
         <span>ALT {(rt.values.alt ?? 0).toFixed(0)} m</span>
-        <span>AGL {rt.agl.toFixed(0)} m</span>
+        <span>AGL {fmtHeight(rt.agl)}</span>
         <span className={ui.focusPick ? 'focus-on' : ''}>{p.focusMode === 'auto' ? 'AF' : p.focusMode === 'target' ? 'TRK' : p.focusMode === 'manual' ? 'MF' : '∞'} {fmtDist(rt.autoFocus)}</span>
         <span title="Depth of field: everything between these distances is acceptably sharp">DOF {fmtDist(dof.near)}–{fmtDist(dof.far)}</span>
         <span>SUN {rt.sunElevation.toFixed(0)}°</span>
