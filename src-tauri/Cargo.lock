@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "dclscape"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "block2",
  "log",
