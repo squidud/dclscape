@@ -284,13 +284,31 @@ void main() {
   if (medium == 1) {
     float mono = dot(c, vec3(0.24, 0.67, 0.09));
     c = vec3(max(0.0, mono - 0.009) * 1.12);
-  } else if (medium >= 2 && mode == 0) {
-    // Standard-definition video, as it looks transferred to progressive today.
-    // Resolution, not noise, is what reads as "tape": 480 lines tall, about 340
-    // lines of usable detail after deinterlacing; luma bandwidth ~4 MHz for
-    // component ENG (Betacam SP) vs ~3 MHz for a composite camcorder; colour
-    // far softer on composite tape (~0.5 MHz) and offset a touch to the right.
-    bool composite = medium == 2;
+  } else if (medium == 3 && mode == 0) {
+    // 2009 HD news camera (2/3" 3-CCD, 1080i, 1440x1080 XDCAM/HDCAM): crisp,
+    // slightly undersampled horizontally, 4:2:0 chroma. Fields are woven by
+    // the interlace path (fieldLines 1080), so motion combs.
+    vec2 hx = vec2(0.5 / 1440.0, 0.0);
+    vec3 l3 = c * 0.5 + (readAcc(vUv + hx) + readAcc(vUv - hx)) * 0.25;
+    vec2 cx = vec2(1.0 / 960.0, 0.0);
+    vec3 ch = c * 0.5 + (readAcc(vUv + cx) + readAcc(vUv - cx)) * 0.25;
+    c = max(vec3(lumA(l3)) + (ch - lumA(ch)) * 1.08, vec3(0.0));
+    // CCD vertical smear: charge from an overexposed point (the sun, a
+    // floodlight) bleeds along its whole column during readout, a bright
+    // vertical line through the frame, the signature of CCD news footage
+    float sm = 0.0;
+    for (int k = 0; k < 64; k++) {
+      vec3 s = readAcc(vec2(vUv.x, (float(k) + 0.5) / 64.0));
+      sm += max(lumA(s) - clipLevel * 4.0, 0.0); // only far-overexposed cores, not their glow
+    }
+    // a column through the sun reads as a bright streak, short of clipped white
+    c += vec3(0.95, 0.97, 1.0) * clipLevel * 0.09 * (1.0 - exp(-sm / 64.0 * 0.05 / clipLevel));
+  } else if (medium == 2 && mode == 0) {
+    // Standard-definition composite video, as it looks transferred to
+    // progressive today. Resolution, not noise, is what reads as "tape":
+    // about 340 lines of usable detail, luma bandwidth ~3 MHz, colour far
+    // softer (~0.5 MHz) and offset a touch to the right.
+    bool composite = true;
     // composite tape: tiny per-line timebase wobble (ENG decks had a TBC: none)
     float line = floor((1.0 - vUv.y) * 480.0);
     float wob = composite ? (hash3(vec3(line, floor(time * 29.97), 17.0)) - 0.5) * 0.0004 : 0.0;
@@ -341,12 +359,24 @@ void main() {
       }
     }
     if (srgbOut) o = vec3(srgbEnc(o.r), srgbEnc(o.g), srgbEnc(o.b));
-    if (medium >= 2) {
+    if (medium == 3) {
+      // Camera detail (aperture) correction: broadcast cameras sharpen in
+      // the video domain, leaving thin light/dark outlines on hard edges;
+      // coring keeps it off fine noise and texture
+      vec3 bl = toDisplay((readAt(px + vec2(1.5, 0.0)) + readAt(px - vec2(1.5, 0.0)) + readAt(px + vec2(0.0, 1.5)) + readAt(px - vec2(0.0, 1.5))) * 0.25);
+      vec3 d = o - bl;
+      float core = smoothstep(0.035, 0.11, abs(lumA(d)));
+      o = clamp(o + d * core * 0.7, 0.0, 1.0);
+      // fine CCD noise, new each field, mostly in the shadows; rises with gain
+      float fld = floor(time * 59.94);
+      float n = hash3(vec3(floor(vUv * vec2(1440.0, 1080.0)), fld)) - 0.5;
+      o = clamp(o + n * (1.0 - 0.7 * smoothstep(0.15, 0.7, lumA(o))) * min(grain, 2.0) * 0.012, 0.0, 1.0);
+    } else if (medium == 2) {
       // Video noise, added to the signal after the transfer curve. Tape noise is
       // band-limited like the signal, so it runs in short horizontal streaks
       // rather than per-pixel speckle, and shows mostly in flat, darker areas.
       // Kept faint: a well-exposed SD frame is clean; it rises with gain (ISO).
-      bool composite = medium == 2;
+      bool composite = true;
       float row = floor((1.0 - vUv.y) * 480.0);
       float tf = floor(time * 29.97);
       float nx = vUv.x * (composite ? 330.0 : 470.0);

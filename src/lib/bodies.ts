@@ -53,7 +53,7 @@ export const BODIES: CameraBody[] = [
   { id: 'cinema-s35-43', name: 'Cinema S35 · 4:3 sensor', platform: 'cinema', sensorWidth: 24.89, sensorHeight: 18.66, baseISO: 800, maxISO: 12800, noise: 0.6, dynamicRange: 15, defaultLens: 'ana-c40', defaultShake: 'heli-door', defaultRig: 'heli-door', readout: 14 },
   { id: 'film-16-bw', name: '16 mm B&W film', platform: 'cinema', medium: 1, sensorWidth: 10.26, sensorHeight: 7.49, baseISO: 160, maxISO: 800, noise: 1.9, dynamicRange: 9, defaultLens: 'vintage-16-zoom', defaultShake: 'heli-door', defaultRig: 'heli-door', readout: 0 },
   { id: 'tape-composite', name: 'Composite Tape Camcorder · 1/3"', platform: 'cinema', medium: 2, sensorWidth: 4.8, sensorHeight: 3.6, baseISO: 100, maxISO: 1600, noise: 2.3, dynamicRange: 8, defaultLens: 'camcorder-zoom', defaultShake: 'heli-door', defaultRig: 'heli-door', readout: 0 },
-  { id: 'eng-interlaced', name: 'Interlaced ENG CCD · 2/3"', platform: 'heli', medium: 3, sensorWidth: 8.8, sensorHeight: 6.6, baseISO: 320, maxISO: 3200, noise: 1.4, dynamicRange: 10, defaultLens: 'eng-servo-zoom', defaultShake: 'heli-gimbal', defaultRig: 'heli-gimbal', readout: 0 },
+  { id: 'eng-interlaced', name: 'HD ENG 3-CCD · 2/3" 1080i', platform: 'heli', medium: 3, sensorWidth: 9.6, sensorHeight: 5.4, baseISO: 320, maxISO: 3200, noise: 1.4, dynamicRange: 10, defaultLens: 'eng-servo-zoom', defaultShake: 'heli-gimbal', defaultRig: 'heli-gimbal', readout: 0 },
 ]
 
 export function getBody(id: string): CameraBody {

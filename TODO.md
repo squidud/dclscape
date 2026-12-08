@@ -13,7 +13,17 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 ## In progress
 
-_(nothing)_. Installed desktop build: 0.5.5. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
+_(nothing)_. Installed desktop build: 0.5.6. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
+
+## 0.5.6 (2026-12-08)
+
+- [ ] ENG news camera is now a 2009 HD 1080i 2/3" 3-CCD body, not SD tape. The user said the SD version looked like VHS and asked for the combing back. Tape (medium 2) stays progressive SD; the user is happy with it.
+  - Effects.tsx: fieldLines 1080 (480 for SD outputs).
+  - CameraPass: 1440-wide luma, 4:2:0 chroma, +8% saturation, cored detail correction (edge outlines), fine per-field CCD noise, and CCD vertical smear from far-overexposed sources (a light streak, capped well below white).
+  - bodies: sensor 9.6×5.4 mm (16:9). The lookEng preset is now "2009 HD News Helicopter" at HD.
+  - Sandbox chart: moving edges comb, static ones stay whole, no shader errors.
+  - Judge on real footage (built, not verified).
+- [ ] Cloud render speed: options given to the user (cloud quality per render, skip clouds on settling/warm-up renders, share one cloud render across motion-blur sub-frames). Waiting for their pick.
 
 ## 0.5.5 fixes (2026-12-08, user's Chicago Loop shot)
 

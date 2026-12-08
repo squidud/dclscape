@@ -399,11 +399,12 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     c.wind = v.wind ?? 0
     c.time = t
     c.medium = body.medium ?? 0
-    // Tape and ENG cameras recorded 60i, but footage is seen today transferred to
-    // progressive (deinterlaced). Weaving the two fields showed combing on every
-    // moving frame, which read as noise (user, 2026-12-08). The SD raster's
-    // softness is simulated in CameraPass instead; no field weave.
-    c.fieldLines = 0
+    // The tape camcorder looks transferred to progressive (the user found its
+    // combing read as noise, 2026-12-08); the 2009 HD news camera keeps its
+    // 1080i field weave, so motion combs (user, 2026-12-08).
+    // (SD deliveries of it weave the 480-line raster instead)
+    const outH = (RESOLUTIONS.find(r => r.id === project.resolutionId) ?? RESOLUTIONS[0]).h
+    c.fieldLines = c.medium === 3 ? (outH <= 576 ? 480 : 1080) : 0
     const iso = ex?.iso ?? 100
     c.grain = project.grain * body.noise * Math.sqrt(iso / body.baseISO) * 0.6
     c.sharpen = project.sharpen * (0.5 + lens.sharpness * 0.5)
