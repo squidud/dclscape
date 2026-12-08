@@ -50,6 +50,8 @@ export interface Runtime {
   exportWarm: boolean
   /** export: this render only settles tiles (no clouds drawn; the next renders re-converge them) */
   exportSettling: boolean
+  /** a placement click just happened: the click that follows must not start flying (performance.now ms) */
+  ignoreClickUntil: number
   /** export: volumetric cloud quality preset for this render */
   exportClouds: 'high' | 'ultra'
   /** loaded splat: local bounds (centres) and load state */
@@ -99,6 +101,7 @@ export const runtime: Runtime = {
   exportSubframes: 1,
   exportWarm: false,
   exportSettling: false,
+  ignoreClickUntil: 0,
   exportClouds: 'high',
   splat: { box: null, count: 0, state: 'none', error: '' },
   splatSamples: [],

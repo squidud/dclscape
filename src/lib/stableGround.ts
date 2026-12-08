@@ -18,7 +18,8 @@ export function stableGround(lon: number, lat: number, camAlt: number, agl: numb
   const cosRef = Math.cos(Math.floor(lat / 5) * 5 * Math.PI / 180 + 2.5 * Math.PI / 180)
   const key = `${Math.floor((lon * M_PER_DEG * cosRef) / CELL)},${Math.floor((lat * M_PER_DEG) / CELL)}`
   let g = cells.get(key)
-  if (g == null && sample && agl > 0) {
+  // only plausible readings (a ray through a tile gap, or a broken pose, can read kilometres)
+  if (g == null && sample && agl > 0 && Number.isFinite(camAlt - agl) && camAlt - agl > -450 && camAlt - agl < 9000) {
     g = camAlt - agl
     cells.set(key, g)
     if (cells.size > 4096) cells.clear()

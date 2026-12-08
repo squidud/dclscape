@@ -29,6 +29,7 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
     raycaster.setFromCamera(new Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), runtime.camera ?? runtime.rig!)
     const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]
     e.stopPropagation(); e.preventDefault()
+    runtime.ignoreClickUntil = performance.now() + 800
     if (hit != null) placeSplatAt(hit.point)
     return
   }
@@ -38,6 +39,7 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
     raycaster.setFromCamera(new Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), cam)
     const hit = runtime.tiles != null ? raycaster.intersectObject(runtime.tiles.group, true)[0] : undefined
     e.stopPropagation(); e.preventDefault()
+    runtime.ignoreClickUntil = performance.now() + 800
     if (hit != null) placeLifeAt(st0.ui.placeLife, hit.point)
     else {
       // clicked the sky: put it out along that line of sight, at the clicked height

@@ -8,9 +8,9 @@ import { getLens } from '../lib/lenses'
 import { RIGS, getRig } from '../sim/rigs'
 import { LOG_FORMATS } from '../lib/color'
 import { formatShutter } from '../lib/exposure'
-import { ecefToGeo, geoToECEF, readPose } from '../lib/geo'
+import { ecefToGeo, geoToECEF, offsetGeo, readPose } from '../lib/geo'
 import { dofLimits, fmtDist } from '../lib/optics'
-import { Vector3 } from 'three'
+import { Raycaster, Vector3 } from 'three'
 import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { LensThumb } from './LensModel'
 import { SPECIES, type PlacedLife } from '../sim/traffic'
@@ -477,6 +477,24 @@ function defaultHeight(kind: 'birds' | 'aircraft', type: string): number {
   return sp == null ? 30 : Math.round((sp.agl[0] + sp.agl[1]) / 2)
 }
 
+const _rc = new Raycaster()
+/** Highest surface (m, ellipsoidal) within `radius` of a point: rooftops a flock or aircraft must clear. */
+function highestAround(lon: number, lat: number, radius: number): number | null {
+  if (runtime.tiles == null) return null
+  let top: number | null = null
+  const a = new Vector3(), b = new Vector3()
+  for (const r of [0, radius * 0.3, radius * 0.6, radius]) {
+    for (let k = 0; k < (r === 0 ? 1 : 8); k++) {
+      const g = offsetGeo(lon, lat, r * Math.sin(k * Math.PI / 4), r * Math.cos(k * Math.PI / 4))
+      geoToECEF(g.lon, g.lat, 9000, a); geoToECEF(g.lon, g.lat, -600, b)
+      _rc.set(a, b.sub(a).normalize()); _rc.far = 12000
+      const hit = _rc.intersectObject(runtime.tiles.group, true)[0]
+      if (hit != null) { const h = ecefToGeo(hit.point).alt; if (top == null || h > top) top = h }
+    }
+  }
+  return top
+}
+
 /** Click-to-place: drops a flock (or an aircraft) over the clicked point; it flies on by itself. */
 export function placeLifeAt(kind: 'birds' | 'aircraft', point: Vector3, inAir = false): void {
   const st = getState()
@@ -491,10 +509,18 @@ export function placeLifeAt(kind: 'birds' | 'aircraft', point: Vector3, inAir = 
     : (last?.type ?? 'light')
   const item: PlacedLife = {
     id: 1 + Math.floor(Math.random() * 2_000_000_000), kind, type, lon: g.lon, lat: g.lat, groundAlt,
-    height: inAir ? Math.max(2, g.alt - groundAlt) : defaultHeight(kind, type), heading: ((camHeading + 90) % 360 + 360) % 360, t0: st.ui.time,
+    height: inAir ? Math.max(2, g.alt - groundAlt) : clearHeight(kind, type, g.lon, g.lat, g.alt), heading: ((camHeading + 90) % 360 + 360) % 360, t0: st.ui.time,
   }
   st.set(p => ({ placedLife: [...(p.placedLife ?? []), item] }))
   st.setUI({ placeLife: null })
+}
+
+/** Default height above the clicked surface, raised to clear the rooftops the flock circles over (or the aircraft flies past). */
+function clearHeight(kind: 'birds' | 'aircraft', type: string, lon: number, lat: number, alt: number): number {
+  const h = defaultHeight(kind, type)
+  const top = highestAround(lon, lat, kind === 'birds' ? 170 : 600)
+  if (top == null) return h
+  return Math.max(h, Math.round(top - alt + (kind === 'birds' ? 15 : 150)))
 }
 
 const PlacedLifeList: FC = () => {
@@ -516,7 +542,7 @@ const PlacedLifeList: FC = () => {
         <div key={l.id} className="placed-life">
           <Row label={`${l.kind === 'birds' ? 'Flock' : 'Aircraft'} ${i + 1}`}>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', width: '100%' }}>
-              <div style={{ flex: 1, minWidth: 0 }}><Select value={l.type} onChange={v => update(l.id, { type: v, height: defaultHeight(l.kind, v) })}
+              <div style={{ flex: 1, minWidth: 0 }}><Select value={l.type} onChange={v => update(l.id, { type: v, height: clearHeight(l.kind, v, l.lon, l.lat, l.groundAlt) })}
                 options={l.kind === 'birds' ? SPECIES.map(s => ({ value: s.id, label: s.name })) : AIRCRAFT_TYPES.map(a => ({ value: a.value, label: a.label }))} /></div>
               <button title="Remove" onClick={() => remove(l.id)}>✕</button>
             </div>

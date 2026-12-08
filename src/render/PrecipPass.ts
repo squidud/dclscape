@@ -236,7 +236,9 @@ void main() {
   vec3 col = texture2D(inputBuffer, vUv).rgb;
   if (rainVol > 0.0) {
     vec3 skyC = (tap(vec2(0.3, 0.92)) + tap(vec2(0.7, 0.92)) + tap(vec2(0.5, 0.97))) / 3.0;
-    col = rainVolume(col, skyC * 0.8);
+    // big drops scatter neutrally (Mie) and are lit by the grey cloud base, not the blue sky
+    vec3 envR = mix(vec3(dot(skyC, vec3(0.2126, 0.7152, 0.0722))), skyC, 0.35) * 0.6;
+    col = rainVolume(col, envR);
   }
   vec4 p = texture2D(particles, vUv);
   if (p.a <= 0.0) { gl_FragColor = vec4(col, 1.0); return; }

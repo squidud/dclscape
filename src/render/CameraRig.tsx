@@ -131,7 +131,7 @@ export const CameraRig: FC = () => {
     const blur = (): void => keys.clear()
     const move = (e: MouseEvent): void => { if (document.pointerLockElement === el) addMouse(e.movementX, e.movementY) }
     const click = (e: MouseEvent): void => {
-      if (e.altKey || e.ctrlKey || getState().ui.focusPick || getState().ui.placeSplat) return
+      if (e.altKey || e.ctrlKey || getState().ui.focusPick || getState().ui.placeSplat || getState().ui.placeLife != null || performance.now() < runtime.ignoreClickUntil) return
       if (getState().ui.viewMode !== 'orbit' && document.pointerLockElement !== el) void el.requestPointerLock?.()
     }
     // mouse wheel while flying: zoom lenses zoom (like a zoom rocker); with a

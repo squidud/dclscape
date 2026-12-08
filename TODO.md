@@ -26,18 +26,19 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
     - non-tile objects, via the takram lighting mask (tiles = 1).
   - Canopy holds about half.
   - Sandbox (test plane, no tiles or roads): coverage, dusting and bare walls look right.
-  - Not checked: the road exclusion and the look on real tiles (built, not verified).
+  - Real tiles (Chicago Loop, 70%): roofs and sidewalks covered; streets stay clear and dark-wet with cars on them. Verified.
 - [ ] Heavy rain looked flat / "two dimensional" (user). Particles covered only about 50 m around the camera, then a uniform haze.
   - PrecipPass now raymarches a world-anchored rain volume from 50 m to 4 km (14 steps): denser in shafts (700/260 m noise) that drift and lean with the wind, plus falling sheets resolved up close, fading above about 1 km.
   - Half of rain's uniform cloud-haze term moved into it.
   - Sandbox (boxes, no tiles): depth build-up works.
-  - Shafts and sheets not judged on a real low-angle shot (built, not verified).
+  - Real tiles (Chicago, 90% rain, 95% cover): the volume read as bright blue-white fog, like a blizzard. Its radiance (a tap of the frame's top, usually sky) is now desaturated 65% and dimmed to 0.6 (big drops scatter neutrally, lit by the grey cloud base). Now grey, with buildings fading by depth. Shafts aren't distinct at this angle; judge on a low-angle shot (built, not verified).
+  - Pale paths and plazas in Grant Park read as white patches under heavy rain. That's the tile content once contrast flattens, not snow or a pass (checked by disabling passes).
   - Note: at very fast shutters (1/10000) the near drops are hidden as unresolved specks by design.
 - [ ] Lightning (user): new keyframable "Lightning" rate (LightningPass, before the water and pre-exposure, in scene units).
   - Strikes are deterministic from timeline time and trafficSeed (1 s slots), up to ~30/min. 40% are cloud-to-ground: a branching channel fixed in the world, 1.5–11.5 km away, 60% of them toward the view, depth-tested. The rest flash inside the clouds.
   - 3–5 return strokes per flash.
   - Each flash lights the scene: about 4 lux at 5 km, using the unlit albedo that WaterMaskPass now stores in g,b,a (sqrt-encoded), weighted toward roofs. The cloud base glows about 60 cd/m² at 5 km.
-  - Sandbox at night: bolt, branches, glow and flash verified. Not checked on tiles; tune brightness on a real night shot.
+  - Sandbox at night: bolt, branches, glow and flash verified. Real tiles (Chicago dusk storm, manual exposure): flashes light the whole city grey-white through the rain and a bolt shows behind a tower. Verified; brightness looks plausible.
   - Known: a strike is placed relative to the camera when it is first evaluated (scrubbing into the middle of a strike can place it slightly differently).
 - [ ] Flight path editor (user: "should be a functional fully featured editor like curves and dopesheet"). FlightPath.tsx is now plan view + altitude profile + inspector column:
   - Camera keys (lon/lat/alt columns) are draggable points on the OSM map (Shift mid-drag locks an axis); click / Shift/Ctrl+click / marquee select; selection is `ui.selectedKeys`, shared with the dopesheet and curves. Every drag or field edit is one undo step.
@@ -46,7 +47,8 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - Altitude profile (distance along path, or time for a pure vertical move): drag keys up/down (Shift = fine), ground profile from `groundAlt` when tiles are loaded, AGL readout.
   - Inspector: time (retime), lat, lon, alt, heading, tilt, ease; with nothing selected, path stats. Right-click menu: go to key, interpolation, frame, delete.
   - Wheel zoom at cursor, middle/Alt-drag pan, F frame selected, A frame all, L follow camera, Ctrl+A select all, Esc deselect (pane-local keys when the pane has focus). Click/drag on the path or camera marker scrubs. Second ticks along the path show speed; FOV wedge at the camera; OSM attribution shown.
-  - Checked in the sandbox (no tiles): drag + undo, add, alt drag, inspector edit, delete/undo, heading, interp menu, scrub, selection sync. Not checked: with real tiles/roads (ground profile), on the user's own shots (built, not verified).
+  - Checked in the sandbox (no tiles): drag + undo, add, alt drag, inspector edit, delete/undo, heading, interp menu, scrub, selection sync. Real tiles: double-click keys, smooth path, ground profile and inspector work. Not checked on the user's own shots.
+  - At 1600 px wide the timeline toolbar (Dopesheet / Curves / Flight Path) overflows to the right; clicking the tab scrolls the timeline sideways. Check at the user's window size.
   - No per-key tangent/bezier handles: the curves editor has none either (only interpolation modes). Add them to both if the user wants them.
 - [ ] Hand-placed bird flocks and aircraft (user): "+ Bird flock" / "+ Aircraft" in Simulation › Birds & Air Traffic, then click the view.
   - Project field `placedLife`; UI mode `placeLife` (Esc cancels).
@@ -54,7 +56,10 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - Flocks circle and wander within 35–125 m of the spot (half the scattered flocks' radius); this works even with Birds at None.
   - Aircraft fly over the spot at "Passes at" (timeline time, adjusted for sim speed) and keep going along their heading. Light aircraft and helicopters meander; approach traffic descends at 3°.
   - Per item you can set the type, height and heading, or remove it.
-  - Sandbox check (no tiles): placement, sky-click, flock and plane rendering, and the panel all work. Clicking real Google tiles isn't tested; it uses the same raycast as splat placement.
+  - Sandbox check (no tiles): placement, sky-click, flock and plane rendering, and the panel all work.
+  - Real tiles (Chicago Loop): clicking roofs and streets places it correctly. A street click put pigeons 30 m up a street canyon, circling through buildings. Fixed: a surface click now samples the rooftops within the flock's circle (170 m; 600 m for aircraft) and lifts it to 15 m (150 m) above the tallest. Changing the type keeps that clearance.
+  - The placement click also started fly mode (pointer lock), because the mode was cleared on pointer-down before the click. Splat placement had the same bug. Fixed with `runtime.ignoreClickUntil`.
+  - stableGround cached an impossible ground (−5.7 km) from one bad AGL reading, which hid all birds in that 700 m cell for the session. It now ignores readings outside −450…9000 m.
 
 ## 0.5.7 (2026-12-08)
 
@@ -63,7 +68,7 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - The HUD's progress now counts road points in frame within car range (3.2 km), not within 1.5 km, and shows until all are placed (no 97% cutoff): "Placing traffic on the roads".
   - A new "Settling traffic" note shows while re-measured road heights in view move by more than 2.5 m (finer tiles arrived), until 1.5 s after the last move (`groundStatus.refining`). Sampling runs at the fast budget meanwhile.
   - Exports also wait up to 4 s per frame for settling.
-  - Not visible in the sandbox (no key); check on the user's shot (built, not verified).
+  - Real tiles (Chicago Loop): "Roads loaded · waiting for 3D tiles", then "Placing traffic on the roads" with a progress bar counting up. Verified. Sampling pauses while the window is hidden (no frames).
   - Decided (user, 2026-12-08): keep the indicator only. Don't hide cars while their road height settles.
 
 ## 0.5.6 (2026-12-08)
