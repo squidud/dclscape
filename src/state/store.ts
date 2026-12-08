@@ -276,11 +276,22 @@ interface Store {
 
 const MAX_HISTORY = 120
 
+// A pointer gesture (dragging a slider) is one undo step: the first change in
+// the gesture records history, the rest of the drag updates in place.
+let gesture: 'off' | 'open' | 'taken' = 'off'
+export function beginGesture(): void {
+  gesture = 'open'
+  window.addEventListener('pointerup', () => { gesture = 'off' }, { once: true, capture: true })
+  window.addEventListener('pointercancel', () => { gesture = 'off' }, { once: true, capture: true })
+}
+
 export const useStore = create<Store>()(
   persist(
     (set, get) => {
       const commit = (next: Project, history = true): void => {
         const { project, past } = get()
+        if (history && gesture === 'taken') history = false
+        else if (history && gesture === 'open') gesture = 'taken'
         if (history) set({ project: next, past: [...past.slice(-MAX_HISTORY), project], future: [] })
         else set({ project: next })
       }

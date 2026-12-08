@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, Diamond } from 'lucide-react'
 import { useRef, useState, type FC, type ReactNode } from 'react'
-import { getState, useStore } from '../state/store'
+import { beginGesture, getState, useStore } from '../state/store'
 import { PARAM_MAP, evaluateTrack } from '../lib/timeline'
 
 export const Section: FC<{ title: string; children: ReactNode; right?: ReactNode; collapsed?: boolean }> = ({ title, children, right, collapsed = false }) => {
@@ -40,6 +40,7 @@ export const Slider: FC<{
         type="range" disabled={disabled} min={0} max={1} step={0.0005} value={pos} style={{ '--p': `${(pos * 100).toFixed(2)}%` } as React.CSSProperties}
         onChange={e => apply(fromPos(parseFloat(e.target.value)))}
         onPointerDown={e => {
+          beginGesture()
           if (fine == null || e.button !== 0) return
           e.preventDefault()
           e.currentTarget.focus()

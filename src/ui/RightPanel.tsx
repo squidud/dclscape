@@ -14,7 +14,7 @@ import { Vector3 } from 'three'
 import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { LensThumb } from './LensModel'
 import { SPECIES, flockSizeRange, type PlacedLife } from '../sim/traffic'
-import { AIRCRAFT_TYPES, cancelPlacing, clearHeight, startPlacing } from './lifePlacement'
+import { AIRCRAFT_TYPES, cancelPlacing, startPlacing } from './lifePlacement'
 import { groundStatus } from '../render/GroundTraffic'
 
 export function useRuntime(): typeof runtime {
@@ -482,7 +482,7 @@ const PlacedLifeSection: FC = () => {
         <div key={l.id} className={`placed-life${focus === l.id ? ' focus' : ''}`} onMouseEnter={() => setUI({ lifeFocus: l.id })} onMouseLeave={() => setUI({ lifeFocus: null })}>
           <div className="placed-head">
             <span className="life-badge">{i + 1}</span>
-            <div className="grow"><Select value={l.type} onChange={v => update(l.id, { type: v, count: undefined, height: clearHeight(l.kind, v, l.lon, l.lat, l.groundAlt).height })}
+            <div className="grow"><Select value={l.type} onChange={v => update(l.id, { type: v, count: l.count == null ? undefined : Math.min(l.count, flockSizeRange(v).max) })}
               options={l.kind === 'birds' ? SPECIES.map(s => ({ value: s.id, label: s.name })) : AIRCRAFT_TYPES.map(a => ({ value: a.value, label: a.label }))} /></div>
             <button className={movingId === l.id ? 'icon on' : 'icon'} title="Move: click a new spot in the view" onClick={() => (movingId === l.id ? cancelPlacing() : startPlacing(l.kind, l.id))}><Move size={14} /></button>
             <button className="icon" title="Remove" onClick={() => remove(l.id)}><Trash2 size={14} /></button>

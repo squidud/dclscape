@@ -5,7 +5,7 @@
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useMemo, useRef, type FC } from 'react'
 import {
-  BoxGeometry, BufferAttribute, BufferGeometry, Color, CylinderGeometry, DoubleSide, Float32BufferAttribute, Group, InstancedMesh, Matrix4,
+  BufferAttribute, BufferGeometry, Color, CylinderGeometry, DoubleSide, Float32BufferAttribute, Group, InstancedMesh, Matrix4,
   Mesh, MeshBasicMaterial, Object3D, PerspectiveCamera, SphereGeometry, Vector3,
 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -18,6 +18,7 @@ import { ecefToGeo, enu, geoToECEF, offsetGeo } from '../lib/geo'
 import { K_CAL } from '../lib/exposure'
 import { AIR_CELL, BIRD_CELL, SPECIES, cellAircraft, cellBirds, placedAircraft, placedFlock, type Aircraft, type AircraftKind, type BirdPose } from '../sim/traffic'
 import { MAX_LIGHTS, MAX_TRAIL_VERTS, skyTraffic } from './SkyTrafficPass'
+import { aircraftModel } from './aircraftModels'
 
 const MAX_BIRDS = 4000
 const CD_TO_UNITS = 1.44 / K_CAL // 1 cd/m² in renderer radiance units
@@ -72,76 +73,6 @@ function birdGeometries(): { body: BufferGeometry; inR: BufferGeometry; inL: Buf
   const inR = plate([[0.02, -0.055], [0.27, -0.045], [0.27, 0.075], [0.02, 0.11]])
   const outR = plate([[0, -0.045], [0.17, -0.02], [0.235, 0.035], [0.2, 0.07], [0, 0.075]])
   return { body, inR, inL: mirrorX(inR), outR, outL: mirrorX(outR) }
-}
-
-interface LightDef { p: [number, number, number]; kind: 'red' | 'green' | 'tail' | 'strobe' | 'beacon' | 'landing' }
-interface AircraftModel { geo: BufferGeometry; rotor?: BufferGeometry; rotorPos?: [number, number, number]; lights: LightDef[] }
-
-function aircraftModel(kind: AircraftKind): AircraftModel {
-  const parts: BufferGeometry[] = []
-  const add = (g: BufferGeometry, albedo: number | [number, number, number]): void => { parts.push(prep(g, albedo)) }
-  const sweptWing = (len: number, thick: number, chord: number, sign: number, sweep: number, dihedral: number): BoxGeometry => {
-    const g = new BoxGeometry(len, thick, chord)
-    g.translate(sign * (len / 2 + 1.6), 0, 0)
-    const sh = new Matrix4().set(1, 0, 0, 0, sign * dihedral, 1, 0, 0, sign * sweep, 0, 1, 0, 0, 0, 0, 1)
-    g.applyMatrix4(sh)
-    return g
-  }
-  if (kind === 'airliner' || kind === 'approach') {
-    add(new CylinderGeometry(1.95, 1.95, 29, 18).rotateX(Math.PI / 2), 0.8)
-    add(new CylinderGeometry(1.95, 0.35, 5, 18).rotateX(Math.PI / 2).translate(0, 0, 17), 0.8) // tail cone (narrow aft)
-    add(new SphereGeometry(1, 16, 8).scale(1.95, 1.9, 3.6).translate(0, -0.05, -14.5), 0.78) // nose
-    add(new BoxGeometry(1.4, 0.4, 0.5).translate(0, 0.9, -16.6), 0.08) // cockpit windows
-    for (const s of [1, -1]) {
-      add(sweptWing(16.5, 0.45, 5.2, s, 0.47, 0.09).translate(0, -1.0, 0.5), 0.6)
-      add(new CylinderGeometry(1.05, 0.85, 4.4, 14).rotateX(Math.PI / 2).translate(s * 5.8, -2.1, -3.2), 0.68)
-      add(new CylinderGeometry(0.98, 0.98, 0.1, 14).rotateX(Math.PI / 2).translate(s * 5.8, -2.1, -5.45), 0.05) // intake
-      add(sweptWing(4.6, 0.22, 2.6, s, 0.62, 0.05).translate(0, 0.6, 15.8), 0.75)
-    }
-    add(new BoxGeometry(0.35, 6.2, 4.4).applyMatrix4(new Matrix4().set(1, 0, 0, 0, 0, 1, 0, 0, 0, 0.75, 1, 0, 0, 0, 0, 1)).translate(0, 4.6, 14.2), [0.62, 0.66, 0.72])
-    return {
-      geo: mergeGeometries(parts),
-      lights: [
-        { p: [-18.1, 0.5, 8.2], kind: 'red' }, { p: [18.1, 0.5, 8.2], kind: 'green' }, { p: [0, 1.0, 19.6], kind: 'tail' },
-        { p: [-18.1, 0.5, 8.6], kind: 'strobe' }, { p: [18.1, 0.5, 8.6], kind: 'strobe' }, { p: [0, 1.0, 19.7], kind: 'strobe' },
-        { p: [0, 2.05, 2], kind: 'beacon' }, { p: [0, -2.05, 1], kind: 'beacon' },
-        { p: [-3.2, -1.3, -1.2], kind: 'landing' }, { p: [3.2, -1.3, -1.2], kind: 'landing' },
-      ],
-    }
-  }
-  if (kind === 'light') {
-    add(new CylinderGeometry(0.62, 0.35, 7.2, 12).rotateX(Math.PI / 2).translate(0, 0, 0.6), 0.85)
-    add(new SphereGeometry(1, 10, 6).scale(0.62, 0.6, 1.2).translate(0, 0, -3), 0.85)
-    add(new BoxGeometry(0.9, 0.5, 1.4).translate(0, 0.55, -1.4), 0.12) // cabin glass
-    add(new BoxGeometry(11, 0.14, 1.5).translate(0, 0.9, -0.9), 0.88)
-    add(new BoxGeometry(3.4, 0.08, 0.9).translate(0, 0.1, 3.9), 0.85)
-    add(new BoxGeometry(0.08, 1.3, 1.1).translate(0, 0.75, 3.9), [0.7, 0.15, 0.12])
-    add(new BoxGeometry(1.9, 0.06, 0.12).translate(0, 0, -4.25), 0.1) // prop (blurred)
-    return {
-      geo: mergeGeometries(parts),
-      lights: [
-        { p: [-5.5, 0.9, -0.9], kind: 'red' }, { p: [5.5, 0.9, -0.9], kind: 'green' }, { p: [0, 1.4, 4.4], kind: 'tail' },
-        { p: [-5.55, 0.9, -0.8], kind: 'strobe' }, { p: [5.55, 0.9, -0.8], kind: 'strobe' }, { p: [0, 1.45, 3.9], kind: 'beacon' },
-        { p: [-1.5, 0.8, -1.6], kind: 'landing' },
-      ],
-    }
-  }
-  // helicopter
-  add(new SphereGeometry(1, 14, 8).scale(1.25, 1.3, 3.0).translate(0, 0, -0.6), [0.14, 0.17, 0.24])
-  add(new BoxGeometry(1.5, 0.6, 1.2).translate(0, 0.35, -2.6), 0.06)
-  add(new CylinderGeometry(0.38, 0.18, 6.5, 10).rotateX(Math.PI / 2).translate(0, 0.35, 5), [0.14, 0.17, 0.24])
-  add(new BoxGeometry(0.1, 1.5, 0.9).translate(0, 1.0, 8.1), [0.14, 0.17, 0.24])
-  add(new BoxGeometry(2.0, 0.08, 0.5).translate(0, 0.4, 7.4), [0.14, 0.17, 0.24])
-  for (const s of [1, -1]) add(new BoxGeometry(0.1, 0.1, 3.6).translate(s * 1.0, -1.55, -0.4), 0.2)
-  add(new CylinderGeometry(0.2, 0.25, 0.6, 8).translate(0, 1.5, -0.4), 0.2)
-  const rotor = mergeGeometries([0, 1, 2, 3].map(i => prep(new BoxGeometry(5.6, 0.05, 0.36).translate(2.8, 0, 0).rotateY((i * Math.PI) / 2), 0.08)))
-  return {
-    geo: mergeGeometries(parts), rotor, rotorPos: [0, 1.82, -0.4],
-    lights: [
-      { p: [-1.3, 0.2, 0], kind: 'red' }, { p: [1.3, 0.2, 0], kind: 'green' }, { p: [0, 0.8, 8.6], kind: 'tail' },
-      { p: [0, 2.0, 1.0], kind: 'beacon' }, { p: [0, -1.4, -0.5], kind: 'beacon' }, { p: [0, -1.2, -3.0], kind: 'landing' },
-    ],
-  }
 }
 
 // Luminous intensities (cd) and chromaticities normalised to unit luminance.

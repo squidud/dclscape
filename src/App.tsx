@@ -48,12 +48,16 @@ const App: FC = () => {
   // global shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]') != null) return
       if (document.querySelector('[aria-modal="true"]') != null) return
       const st = getState()
       const mod = e.ctrlKey || e.metaKey
-      if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) st.redo(); else st.undo(); return }
-      if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); st.redo(); return }
+      // Undo/redo work everywhere except while typing: a slider or dropdown keeps
+      // focus after you use it, and Ctrl+Z there should undo that change.
+      const typing = e.target instanceof HTMLElement && (e.target.closest('textarea,[contenteditable]') != null ||
+        (e.target instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button', 'color'].includes(e.target.type)))
+      if (mod && !typing && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.target as HTMLElement).blur?.(); if (e.shiftKey) st.redo(); else st.undo(); return }
+      if (mod && !typing && e.key.toLowerCase() === 'y') { e.preventDefault(); (e.target as HTMLElement).blur?.(); st.redo(); return }
+      if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]') != null) return
       if (st.ui.viewMode !== 'orbit' && 'wasdqe123r'.includes(e.key.toLowerCase())) return
       if (e.key.toLowerCase() === 'f' && !mod) { st.setUI({ focusPick: !st.ui.focusPick }); return }
       if (e.key === 'Escape' && (st.ui.focusPick || st.ui.placeSplat || st.ui.placeLife != null)) { st.setUI({ focusPick: false, placeSplat: false, placeLife: null, placeLifeId: null }); return }

@@ -63,6 +63,14 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
     - A line-of-sight check against the tiles draws the marker faint with an amber mountain glyph when a ridge or building hides the item (the user found the text "behind terrain from here" too wordy). Items under 4 px say "tiny from here".
     - Placed flocks have a Flock size slider (1 to a per-species max, log scale; defaults to the species' typical size). Placed flocks circle a tighter loop (half the scattered radius).
     - Not yet tested: a placed item in a shot where it should be clearly visible, in the user's real project.
+  - 0.6.2: changing a placed item's species or aircraft type keeps its height (the user found the reset annoying); flock size is kept, clamped to the new species' max.
+- [ ] Undo (0.6.2). Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y were ignored whenever a slider or dropdown had focus (i.e. right after using one). They now work everywhere except text fields. A slider drag is one undo step (`beginGesture` in store.ts), not one per tick.
+- [ ] Aircraft models rebuilt (0.6.2, src/render/aircraftModels.ts; the user said they "look pretty bad"). Lofted fuselages, NACA-section wings and tails with taper/sweep/dihedral.
+  - Airliner: narrow-body twinjet with nacelles on pylons, winglets, cabin window band and flight-deck windows. "Approach" is the same with gear down.
+  - Light: high-wing single with struts, fixed gear, spinner and prop.
+  - Helicopter: pod, cowling, tail boom, fins, skids and a three-blade rotor.
+  - Checked close up in a lit test render. Not yet seen in a real shot.
+  - Windows are vertex-painted, so they're soft-edged up close.
   - Real tiles (Chicago lakefront): preview, flock ring, aircraft track, drag-to-aim (heading follows the drag) and markers all work. Not checked: Move, and the wheel at the user's window size.
   - Earlier real-tile fixes still apply: rooftop clearance, ignoreClickUntil, stableGround plausibility.
 - [ ] Explanatory hint paragraphs removed (user: "unnecessary"): sky life, road traffic, clouds, flare, fly controls, water, sources, splats, capture, export and presets text. Kept: live readouts (sensor, focus/DoF, sun elevation, AGL, road stats), errors, the LUT note, "Needs a Google Cloud API key with the Map Tiles API enabled", and the map-credit copy box. Row tooltips are unchanged.
