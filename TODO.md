@@ -34,7 +34,15 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - Shafts and sheets not judged on a real low-angle shot (built, not verified).
   - Note: at very fast shutters (1/10000) the near drops are hidden as unresolved specks by design.
 - [ ] Lightning / storm FX (user). Not started.
-- [ ] Flight path editor overhaul into a real editor like the curves/dopesheet (user). Offered as its own session.
+- [ ] Flight path editor (user: "should be a functional fully featured editor like curves and dopesheet"). FlightPath.tsx is now plan view + altitude profile + inspector column:
+  - Camera keys (lon/lat/alt columns) are draggable points on the OSM map (Shift mid-drag locks an axis); click / Shift/Ctrl+click / marquee select; selection is `ui.selectedKeys`, shared with the dopesheet and curves. Every drag or field edit is one undo step.
+  - Double-click the map (or right-click → Key camera here) keys the full camera pose at the playhead at that spot. Delete, Ctrl+Z and the transport's interp menu work as in the timeline.
+  - Heading handle on selected keys (free aim; Shift = 15° steps); aim lines to the target in target mode; the Target marker is draggable (keys tLon/tLat at the playhead when they're animated).
+  - Altitude profile (distance along path, or time for a pure vertical move): drag keys up/down (Shift = fine), ground profile from `groundAlt` when tiles are loaded, AGL readout.
+  - Inspector: time (retime), lat, lon, alt, heading, tilt, ease; with nothing selected, path stats. Right-click menu: go to key, interpolation, frame, delete.
+  - Wheel zoom at cursor, middle/Alt-drag pan, F frame selected, A frame all, L follow camera, Ctrl+A select all, Esc deselect (pane-local keys when the pane has focus). Click/drag on the path or camera marker scrubs. Second ticks along the path show speed; FOV wedge at the camera; OSM attribution shown.
+  - Checked in the sandbox (no tiles): drag + undo, add, alt drag, inspector edit, delete/undo, heading, interp menu, scrub, selection sync. Not checked: with real tiles/roads (ground profile), on the user's own shots (built, not verified).
+  - No per-key tangent/bezier handles: the curves editor has none either (only interpolation modes). Add them to both if the user wants them.
 - [ ] Place bird flocks and aircraft by hand (user): put one at a spot and let it behave naturally, with no keyframed path.
 
 ## 0.5.7 (2026-12-08)

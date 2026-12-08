@@ -126,27 +126,82 @@
 .tracks .label .x { display: inline-flex; }
 .ruler-head, .playhead { background: var(--text); box-shadow: none; }
 .ruler-head::before { border-top-color: var(--text); }
-.flight-path { flex: 1; min-height: 0; position: relative; background: var(--bg0); }
-.flight-path svg { width: 100%; height: 100%; display: block; touch-action: none; }
+/* flight path editor: plan view + altitude profile */
+.flight-path { flex: 1; min-height: 0; position: relative; background: var(--bg0); display: flex; outline: none; }
+.flight-path:focus-visible { box-shadow: inset 0 0 0 1px var(--line-2); }
+.fp-plan { flex: 1 1 auto; min-width: 0; position: relative; overflow: hidden; cursor: crosshair; }
+.fp-plan.dragging { cursor: grabbing; }
+.fp-profile { flex: 0 0 clamp(150px, 24%, 380px); position: relative; border-left: 1px solid var(--line); overflow: hidden; cursor: ew-resize; }
+.flight-path svg { position: absolute; inset: 0; display: block; touch-action: none; user-select: none; }
 .flight-path text { fill: var(--text-2); font: 10px var(--mono); }
-.flight-path p { position: absolute; inset: auto 0 28px; text-align: center; color: var(--muted); pointer-events: none; }
-.flight-route { fill: none; stroke: var(--text); stroke-width: 1.6; }
-.flight-key { fill: var(--key); stroke: #fff5d0; stroke-width: 1; cursor: grab; }
-.flight-key:hover, .flight-key:focus-visible { r: 7px; }
+.flight-route { fill: none; stroke: var(--text); stroke-width: 1.6; stroke-linejoin: round; }
 .flight-route.done { stroke-width: 2.6; stroke: #fff; }
 .flight-route:not(.done) { opacity: .5; stroke-dasharray: 4 3; }
+.fp-route-hit { fill: none; stroke: transparent; stroke-width: 12; cursor: ew-resize; pointer-events: stroke; }
+.fp-tick { stroke: rgba(236, 235, 230, .45); stroke-width: 1; }
+.fp-tick.major { stroke: var(--text); stroke-width: 1.4; }
+.flight-key { cursor: grab; }
+.flight-key rect { fill: #22252c; stroke: var(--key); stroke-width: 1.6; }
+.flight-key:hover rect { filter: brightness(1.4); }
+.flight-key.part rect { fill: #6b5a33; }
+.flight-key.sel rect { fill: var(--key); stroke: #fff3d6; filter: drop-shadow(0 0 4px rgba(255, 194, 75, .7)); }
+.flight-key .fp-klabel { fill: var(--muted); font-size: 9px; paint-order: stroke; stroke: var(--bg0); stroke-width: 3px; pointer-events: none; }
+.flight-key.sel .fp-klabel { fill: var(--key); }
+.fp-handle line { stroke: rgba(242, 181, 68, .45); stroke-width: 1.2; pointer-events: none; }
+.fp-handle.on line { stroke: var(--key); stroke-width: 1.4; }
+.fp-handle circle { fill: var(--bg0); stroke: var(--key); stroke-width: 1.6; cursor: alias; }
+.fp-handle circle:hover { fill: var(--key); }
+.fp-aim { stroke: rgba(143, 179, 255, .35); stroke-width: 1; stroke-dasharray: 2 3; }
+.flight-camera { cursor: ew-resize; }
+.flight-camera .fov { fill: rgba(236, 235, 230, .08); stroke: rgba(236, 235, 230, .35); stroke-width: 1; }
 .flight-camera .halo { fill: rgba(236, 235, 230, .14); stroke: var(--text); stroke-width: 1.2; }
 .flight-camera .dot { fill: #fff; stroke: var(--bg0); stroke-width: 1.5; }
-.flight-camera text { fill: #fff; font-weight: 500; paint-order: stroke; stroke: var(--bg0); stroke-width: 3px; }
+.flight-camera text { fill: #fff; font-weight: 500; paint-order: stroke; stroke: var(--bg0); stroke-width: 3px; pointer-events: none; }
 .fp-road { fill: none; stroke: rgba(255, 255, 255, .14); stroke-linecap: round; stroke-linejoin: round; }
 .fp-road.major { stroke: rgba(242, 181, 68, .32); }
 .fp-rail { fill: none; stroke: rgba(143, 179, 255, .45); stroke-width: 1.2; stroke-dasharray: 5 3; }
 .fp-station { fill: var(--bg0); stroke: var(--accent2); stroke-width: 1.2; }
-.fp-target path, .fp-target circle { fill: none; stroke: var(--accent2); stroke-width: 1.4; }
-.fp-target text { fill: var(--accent2); }
+.fp-target { cursor: move; }
+.fp-target .hit { fill: transparent; stroke: none; }
+.fp-target path, .fp-target circle:not(.hit) { fill: none; stroke: var(--accent2); stroke-width: 1.4; }
+.fp-target text { fill: var(--accent2); pointer-events: none; }
 .fp-north path { fill: var(--text-2); }
-.flight-path .fp-dim { fill: var(--muted); }
 .fp-scale path { fill: none; stroke: var(--text-2); stroke-width: 1; }
+.flight-path .cmarquee { fill: rgba(122, 168, 255, .1); stroke: var(--accent2); }
+.fp-tools { position: absolute; top: 6px; left: 6px; display: flex; gap: 2px; padding: 2px; background: rgba(11, 11, 12, .82); border: 1px solid var(--line); border-radius: 5px; }
+.fp-tools button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 22px; padding: 0; border: 1px solid transparent; background: transparent; color: var(--text-2); border-radius: 3px; }
+.fp-tools button:hover { background: var(--bg3); color: var(--text); }
+.fp-tools button.on { background: var(--bg4); border-color: var(--line-2); color: var(--text); }
+.fp-readout { position: absolute; left: 8px; bottom: 22px; display: flex; gap: 10px; font: 10px var(--mono); color: var(--text-2); pointer-events: none; text-shadow: 0 0 3px var(--bg0), 0 0 3px var(--bg0); }
+.fp-attrib { position: absolute; right: 4px; bottom: 3px; font: 9px var(--sans); color: var(--muted); background: rgba(11, 11, 12, .7); padding: 1px 5px; border-radius: 3px; }
+.fp-attrib a { color: var(--text-2); }
+.fp-empty { position: absolute; inset: auto 0 44px; text-align: center; color: var(--muted); pointer-events: none; margin: 0; }
+.fp-inspector { flex: 0 0 176px; min-width: 0; padding: 7px 8px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; scrollbar-width: none; border-left: 1px solid var(--line); background: var(--bg1); cursor: default; }
+.fp-inspector header { font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--key); margin-bottom: 1px; }
+.fp-field { display: grid; grid-template-columns: 32px 1fr 12px; align-items: center; gap: 4px; font-size: 10px; color: var(--muted); }
+.fp-field input, .fp-field select { min-width: 0; height: 17px; padding: 0 4px; font: 10.5px var(--mono); background: var(--bg3); border: 1px solid var(--line); border-radius: 3px; color: var(--text); }
+.fp-field select { grid-column: 2 / 4; font-family: var(--sans); }
+.fp-field input:focus { border-color: var(--accent2); outline: none; }
+.fp-field i { font-style: normal; }
+.fp-note { font-size: 10px; color: var(--accent2); }
+.fp-inspector dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 0; font-size: 10px; }
+.fp-inspector dt { color: var(--muted); }
+.fp-inspector dd { margin: 0; text-align: right; font-family: var(--mono); color: var(--text-2); }
+.fp-hint { margin: 6px 0 0; font-size: 9.5px; line-height: 1.4; color: var(--muted); }
+.fp-menu { position: absolute; z-index: 20; min-width: 180px; padding: 4px; display: flex; flex-direction: column; background: var(--bg2); border: 1px solid var(--line-2); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
+.fp-menu button { display: flex; justify-content: space-between; gap: 16px; text-align: left; padding: 4px 8px; border: 0; background: transparent; color: var(--text); border-radius: 3px; font-size: 11.5px; }
+.fp-menu button:hover { background: var(--bg4); }
+.fp-menu button.danger { color: var(--danger); }
+.fp-menu kbd { font: 10px var(--mono); color: var(--muted); }
+.fp-menu .sep { height: 1px; background: var(--line); margin: 3px 2px; }
+.fp-profile .grid { stroke: rgba(255, 255, 255, .05); }
+.fp-profile .axis { fill: var(--muted); font-size: 9px; }
+.fp-profile .ckey { fill: #22252c; stroke: var(--key); stroke-width: 1.6; cursor: ns-resize; }
+.fp-profile .ckey.part { fill: #6b5a33; }
+.fp-profile .ckey.sel { fill: var(--key); stroke: #fff3d6; }
+.fp-ground { fill: rgba(127, 212, 160, .1); stroke: rgba(127, 212, 160, .45); stroke-width: 1; }
+.fp-phead { stroke: var(--text); stroke-width: 1; opacity: .7; }
+.fp-pdot { fill: #fff; stroke: var(--bg0); stroke-width: 1.5; }
 
 /* misc */
 .splitter.x::before { left: -6px; width: 12px; }
