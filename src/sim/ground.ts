@@ -58,6 +58,10 @@ export interface Rail extends Path {
   stations: number[] // arc positions of stops (in vertex order)
   passenger: boolean
   dir: 1 | -1
+  /** mostly electrified (OSM electrified=*): in the Americas these run as bilevel EMUs (Metra Electric, South Shore) */
+  electric: boolean
+  /** line speed from OSM maxspeed (m/s, length-weighted), if tagged */
+  vmax?: number
 }
 
 export interface Network {
@@ -189,7 +193,11 @@ function consist(rail: Rail, k: number, americas: boolean, seed: number): Consis
     add(RC.tram, pick([[0.6, 0.6, 0.58], [0.55, 0.4, 0.03], [0.45, 0.05, 0.04], [0.05, 0.25, 0.1]], r(2)))
     speed = 11
   } else if (rail.passenger) {
-    if (americas) {
+    if (americas && rail.electric) {
+      // electric bilevel multiple units (Metra Electric Highliners, South Shore): no locomotive
+      const m = 2 * (2 + Math.floor(r(1) * 3))
+      for (let i = 0; i < m; i++) add(RC.bilevel, stainless, i === m - 1 ? 1 : 0)
+    } else if (americas) {
       const m = 4 + Math.floor(r(1) * 5)
       const pushPull = r(3) < 0.5
       if (!pushPull) add(RC.cmLoco, pick(LOCO_LIVERIES, r(4)))
@@ -201,6 +209,8 @@ function consist(rail: Rail, k: number, americas: boolean, seed: number): Consis
       for (let i = 0; i < m; i++) add(RC.emu, livery, i === m - 1 ? 1 : 0)
     }
     speed = americas ? 30 : 33
+    // line speed where mapped (approaches into downtown terminals are slow)
+    if (rail.vmax != null) speed = Math.max(8, Math.min(speed, rail.vmax * 0.95))
   } else {
     lights = 'freight'
     if (americas) {
@@ -537,7 +547,13 @@ function buildNetwork(els: (OsmWay | OsmNode)[], lon0: number, lat0: number, see
   const leftHand = LEFT_HAND.some(([a, b, c, d]) => lon0 >= a && lon0 <= c && lat0 >= b && lat0 <= d)
   const americas = lon0 < -30
 
-  interface W { id: number; nodes: number[]; pts: number[][]; elev: number; group: string; tags: Record<string, string>; oneway: boolean }
+  interface W {
+    id: number; nodes: number[]; pts: number[][]; elev: number; group: string; tags: Record<string, string>; oneway: boolean
+    /** rail only: OSM railway:traffic_mode etc. (+1 passenger or mixed, -1 freight, 0 untagged) */
+    mode: number
+    /** rail only: railway:preferred_direction along `pts` (+1 / -1, 0 both or untagged) */
+    pref: number
+  }
   const ways: W[] = []
   const stationsRaw: { x: number; y: number; tram: boolean; metro: boolean }[] = []
   for (const e of els) {
@@ -568,9 +584,19 @@ function buildNetwork(els: (OsmWay | OsmNode)[], lon0: number, lat0: number, see
     }
     let pts = e.geometry.map(g => toXY(g.lon, g.lat))
     let nodes = e.nodes
-    if (t.oneway === '-1') { pts = pts.reverse(); nodes = [...nodes].reverse() }
+    const rev = t.oneway === '-1'
+    if (rev) { pts = pts.reverse(); nodes = [...nodes].reverse() }
     const elev = (t.bridge != null && t.bridge !== 'no') || layer > 0 ? 1 : 0
-    ways.push({ id: e.id, nodes, pts, elev, group, tags: t, oneway })
+    // what runs on a main line: railway:traffic_mode is widely mapped (Chicago: Metra,
+    // Amtrak and the freight subdivisions all carry it); usage=industrial and
+    // passenger=no are freight-only
+    const tm = t['railway:traffic_mode']
+    const mode = t.highway != null ? 0
+      : tm === 'passenger' || tm === 'mixed' || (t.passenger != null && t.passenger !== 'no') ? 1
+      : tm === 'freight' || t.usage === 'industrial' || t.passenger === 'no' ? -1 : 0
+    const pd = t['railway:preferred_direction']
+    const pref = (pd === 'forward' ? 1 : pd === 'backward' ? -1 : 0) * (rev ? -1 : 1)
+    ways.push({ id: e.id, nodes, pts, elev, group, tags: t, oneway, mode, pref })
   }
 
   // --- chain ways through junctions ---
@@ -585,7 +611,7 @@ function buildNetwork(els: (OsmWay | OsmNode)[], lon0: number, lat0: number, see
     const L = Math.hypot(dx, dy) || 1
     return [dx / L, dy / L]
   }
-  interface Chain { pts: number[][]; elev: number[]; first: W }
+  interface Chain { pts: number[][]; elev: number[]; first: W; members: { w: W; rev: boolean }[] }
   const chains: Chain[] = []
   for (let i = 0; i < ways.length; i++) {
     if (used[i]) continue
@@ -594,6 +620,7 @@ function buildNetwork(els: (OsmWay | OsmNode)[], lon0: number, lat0: number, see
     let pts = w0.pts.slice()
     let elev = pts.map(() => w0.elev)
     let endNode = w0.nodes[w0.nodes.length - 1], startNode = w0.nodes[0]
+    const members = [{ w: w0, rev: false }]
     for (const forward of [true, false]) {
       for (let guard = 0; guard < 2000; guard++) {
         const node = forward ? endNode : startNode
@@ -619,16 +646,19 @@ function buildNetwork(els: (OsmWay | OsmNode)[], lon0: number, lat0: number, see
         const wj = ways[best]
         const p = bestRev ? [...wj.pts].reverse() : wj.pts
         const n = bestRev ? [...wj.nodes].reverse() : wj.nodes
+        members.push({ w: wj, rev: bestRev })
         if (forward) { pts = pts.concat(p.slice(1)); elev = elev.concat(p.slice(1).map(() => wj.elev)); endNode = n[n.length - 1] }
         else { pts = p.slice(0, -1).concat(pts); elev = p.slice(0, -1).map(() => wj.elev).concat(elev); startNode = n[0] }
       }
     }
-    chains.push({ pts, elev, first: w0 })
+    chains.push({ pts, elev, first: w0, members })
   }
 
   // --- roads ---
   const roads: Road[] = []
   const rails: Rail[] = []
+  /** per rail chain: length-weighted traffic mode (+1 passenger … -1 freight) and preferred direction votes */
+  const votes = new Map<Rail, { mode: number; pref: number }>()
   let roadKm = 0, railKm = 0
   let pid = 0
   for (const c of chains) {
@@ -680,7 +710,25 @@ function buildNetwork(els: (OsmWay | OsmNode)[], lon0: number, lat0: number, see
       const path = makePath(pid++, c.pts, c.elev, 15)
       if (path.len < 150) continue
       railKm += path.len / 1000
-      rails.push({ ...path, kind, stations: [], passenger: kind !== 'main', dir: 1 })
+      // length-weighted votes over the chain's OSM ways
+      let mode = 0, pref = 0, elec = 0, total = 0, vSum = 0, vLen = 0
+      for (const { w, rev } of c.members) {
+        let L = 0
+        for (let i = 1; i < w.pts.length; i++) L += Math.hypot(w.pts[i][0] - w.pts[i - 1][0], w.pts[i][1] - w.pts[i - 1][1])
+        total += L
+        mode += w.mode * L
+        pref += w.pref * (rev ? -1 : 1) * L
+        const el = w.tags.electrified
+        if (el != null && el !== 'no') elec += L
+        const v = speedTag(w.tags.maxspeed)
+        if (v != null && v > 3) { vSum += v * L; vLen += L }
+      }
+      const rail: Rail = {
+        ...path, kind, stations: [], passenger: kind !== 'main', dir: 1, electric: elec > 0.5 * total,
+        vmax: vLen > 0.3 * total ? vSum / vLen : undefined,
+      }
+      votes.set(rail, { mode: mode / (total || 1), pref: pref / (total || 1) })
+      rails.push(rail)
     }
   }
 
@@ -706,7 +754,11 @@ function buildNetwork(els: (OsmWay | OsmNode)[], lon0: number, lat0: number, see
     const minGap = r.kind === 'tram' ? 150 : 300
     for (const a of hits) if (r.stations.length === 0 || a - r.stations[r.stations.length - 1] > minGap) r.stations.push(a)
     nStations += r.stations.length
-    if (r.kind === 'main' && r.stations.length > 0) r.passenger = true
+    if (r.kind === 'main') {
+      // tagged traffic mode wins; untagged lines carry passengers if they have stops
+      const vote = votes.get(r)?.mode ?? 0
+      r.passenger = vote > 0.15 ? true : vote < -0.15 ? false : r.stations.length > 0
+    }
   }
 
   // --- running direction: on double track, trains keep to one side ---
@@ -737,7 +789,9 @@ function buildNetwork(els: (OsmWay | OsmNode)[], lon0: number, lat0: number, see
     }
     // right-hand running: if the other track is on our left we run in vertex order
     const rh = !leftHand
-    if (left + right > 2) r.dir = (left > right) === rh ? 1 : -1
+    const pv = votes.get(r)?.pref ?? 0
+    if (Math.abs(pv) > 0.3) r.dir = pv > 0 ? 1 : -1 // OSM railway:preferred_direction
+    else if (left + right > 2) r.dir = (left > right) === rh ? 1 : -1
     else r.dir = hash(seed, r.id, 77) < 0.5 ? 1 : -1
   }
 
@@ -776,7 +830,7 @@ export function railTrains(net: Network, r: Rail, t: number, transit: number, fr
     if (e == null) {
       const c = consist(r, k, net.americas, seed)
       // freight on one chain runs at one speed so trains never catch up
-      if (!passenger) c.speed = 12 + hash(seed, r.id, 5) * 10
+      if (!passenger) c.speed = Math.min(12 + hash(seed, r.id, 5) * 10, Math.max(6, (r.vmax ?? 99) * 0.95))
       const dwell = r.kind === 'main' ? 45 : r.kind === 'tram' ? 18 : 25
       const profile = buildProfile(passenger ? stopsFor(r) : [], c.speed, dwell)
       const tExit = profileTimeAt(profile, r.len + c.len)

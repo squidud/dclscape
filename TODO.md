@@ -27,6 +27,17 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - Imperial units only cover the HUD AGL, focus/subject status and the placement markers. Sliders, the flight path readout and inspector still show metres.
   - Not checked in the desktop app: UI scale via webview zoom, autosave, Check now.
 
+## Passenger trains on real lines (2026-12-08)
+
+- [ ] Commuter rail (Metra, S-Bahn, RER, JR …) was already drawn by GroundTraffic (Transit slider, consists from `consist()` in src/sim/ground.ts), but a main line only counted as passenger if a station node lay within 40 m of that chain. Around the Chicago Loop that left 83 of 123 km of main line as freight, so Metra approach tracks ran 100-car freights. Now each rail chain takes length-weighted votes from its OSM ways:
+  - `railway:traffic_mode` passenger/mixed (or `passenger=*`) means passenger; freight, `usage=industrial` or `passenger=no` means freight; untagged falls back to the station test. Chicago: 107 km passenger, 7 km freight, 71 km 'L'.
+  - `railway:preferred_direction` sets the running direction where mapped (else the double-track side heuristic).
+  - `maxspeed` caps the line speed (slow terminal approaches).
+  - Electrified Americas lines (Metra Electric, South Shore) run as 4–8 car bilevel EMUs without a locomotive.
+  - Sandbox (Chicago, cached OSM, real tiles): ME bilevels run, brake for stops and follow the curve with lit window bands. Not checked: the user's own Chicago project, or a European city's tagging.
+  - Mixed lines carry no freight now. Running freight in the passenger headway gaps would bring it back without trains overlapping.
+  - Many approach chains are short (<800 m, split at junctions) and get no trains. Joining across crossovers, or letting a train hand over to the next chain, would fill the throat tracks near Union Station and Ogilvie.
+
 ## 0.5.8 (2026-12-08)
 
 - [ ] Snow cover (user request): new keyframable "Snow Cover" (Time & Weather; the falling-snow slider is now "Snowfall").
