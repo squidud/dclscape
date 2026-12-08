@@ -57,6 +57,12 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - Aircraft: placed on the clicked line of sight where it reaches the type's height, so the plane is exactly where you clicked. Looking down from below that height, it goes halfway to the clicked point and says "look higher to place it higher". Click and drag sets the direction of flight.
   - Scroll wheel while placing sets height. Shift-click places several. Move re-places an existing item. Esc cancels. The placement click never starts fly mode.
   - Markers hide during playback. Placed items persist in the project (`placedLife`).
+  - 0.6.1, after the user's Grand Canyon shot ("placed a flock and a plane, neither visible; the plane isn't following the heading"):
+    - Placed aircraft fly dead straight along their heading. The old meander drifted up to 120 m sideways with the nose ±7°, which looked off-heading.
+    - Markers sit on where the item is now (flock centroid, aircraft along its track), not just where it was placed. The aircraft's overhead spot is a hollow ring; when the plane is out of frame the label says when it passes overhead.
+    - A line-of-sight check against the tiles draws the marker faint with an amber mountain glyph when a ridge or building hides the item (the user found the text "behind terrain from here" too wordy). Items under 4 px say "tiny from here".
+    - Placed flocks have a Flock size slider (1 to a per-species max, log scale; defaults to the species' typical size). Placed flocks circle a tighter loop (half the scattered radius).
+    - Not yet tested: a placed item in a shot where it should be clearly visible, in the user's real project.
   - Real tiles (Chicago lakefront): preview, flock ring, aircraft track, drag-to-aim (heading follows the drag) and markers all work. Not checked: Move, and the wheel at the user's window size.
   - Earlier real-tile fixes still apply: rooftop clearance, ignoreClickUntil, stableGround plausibility.
 - [ ] Explanatory hint paragraphs removed (user: "unnecessary"): sky life, road traffic, clouds, flare, fly controls, water, sources, splats, capture, export and presets text. Kept: live readouts (sensor, focus/DoF, sun elevation, AGL, road stats), errors, the LUT note, "Needs a Google Cloud API key with the Map Tiles API enabled", and the map-credit copy box. Row tooltips are unchanged.

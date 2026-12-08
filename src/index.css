@@ -479,3 +479,8 @@ button.icon { padding: 4px 6px; display: inline-flex; align-items: center; }
 .lm-pins.draft .lm-dot { background: var(--accent2); }
 .lm-pins.draft .lm-ground { border-color: var(--accent2); }
 .lm-pins.draft .lm-label { border-color: rgba(143,179,255,.55); }
+.lm-spot { position: absolute; width: 9px; height: 9px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; border: 1.5px solid rgba(236,235,230,.75); box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+.lm.faint .lm-path, .lm.faint .lm-arrow, .lm.faint .lm-stem { stroke-dasharray: 2 4; opacity: .7; }
+.lm-pins.faint .lm-dot { background: transparent; border: 1.5px solid rgba(236,235,230,.85); width: 10px; height: 10px; box-sizing: border-box; }
+.lm-pins.faint .lm-label em { color: #f2b544; }
+.lm-hidden { color: #f2b544; flex: none; align-self: center; }

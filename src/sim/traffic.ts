@@ -206,34 +206,44 @@ export interface PlacedLife {
   heading: number
   /** aircraft: timeline time (s) when it passes the placed point */
   t0: number
+  /** birds: flock size (default: the species' typical flock) */
+  count?: number
+}
+
+/** Typical flock size for a species, and the most a placed flock may have. */
+export function flockSizeRange(type: string): { typical: number; max: number } {
+  const S = SPECIES.find(s => s.id === type) ?? SPECIES[0]
+  return { typical: Math.round((S.flock[0] + S.flock[1]) / 2), max: S.formation === 'cloud' ? 2000 : S.formation === 'single' ? 12 : Math.max(60, S.flock[1] * 4) }
+}
+
+/** The loop a placed flock's centre flies (m, east and north half-axes), as oneFlock draws it. */
+export function placedFlockLoop(p: PlacedLife): { rx: number; ry: number } {
+  const S = SPECIES.find(s => s.id === p.type) ?? SPECIES[0]
+  const R = (S.style === 'soar' ? 35 + 40 * hash(p.id, 7) : 70 + 180 * hash(p.id, 7)) * 0.5
+  return { rx: R, ry: R * (S.style === 'soar' ? 1 : 0.6) }
 }
 
 /** A placed flock, around local (x, y) and height z above the reference ground. */
 export function placedFlock(p: PlacedLife, x: number, y: number, z: number, t: number, out: BirdPose[]): void {
   const sp = Math.max(0, SPECIES.findIndex(s => s.id === p.type))
   const S = SPECIES[sp]
-  const n = Math.round((S.flock[0] + S.flock[1]) / 2)
+  const n = Math.max(1, Math.round(p.count ?? flockSizeRange(S.id).typical))
   oneFlock(sp, n, x, y, z, hash(p.id, 7), hash(p.id, 8), hash(p.id, 9), p.id % 100000, t, out, 0.5)
 }
 
 const PLACED_SPEED: Record<AircraftKind, number> = { airliner: 235, approach: 72, light: 55, heli: 50 }
 
 /** A placed aircraft: passes its point at t0 and flies on along its track (lon/lat in x/y, alt absolute). */
+export const PLACED_SPAN: Record<AircraftKind, number> = { airliner: 60, approach: 34, light: 11, heli: 11 }
+
 export function placedAircraft(p: PlacedLife, t: number): Aircraft {
   const kind = (['airliner', 'approach', 'light', 'heli'].includes(p.type) ? p.type : 'light') as AircraftKind
   const v = PLACED_SPEED[kind]
-  let heading = p.heading * Math.PI / 180
-  let bank = 0
-  // light aircraft and helicopters meander a little; airliners hold their track
+  // a placed aircraft holds exactly the track it was given (only a slight roll in the air)
+  const heading = p.heading * Math.PI / 180
+  const bank = kind === 'light' || kind === 'heli' ? vnoise(t * 0.05, p.id + 1) * 0.03 : 0
   const s = (t - p.t0) * v
-  let dx = 0, dy = 0
-  if (kind === 'light' || kind === 'heli') {
-    heading += vnoise(t * 0.02, p.id) * 0.12
-    bank = vnoise(t * 0.03, p.id + 1) * 0.15
-    dx = vnoise(t * 0.01, p.id + 2) * 120; dy = vnoise(t * 0.01, p.id + 3) * 120
-  }
-  const h0 = p.heading * Math.PI / 180
-  const x = s * Math.sin(h0) + dx, y = s * Math.cos(h0) + dy
+  const x = s * Math.sin(heading), y = s * Math.cos(heading)
   const alt = p.groundAlt + p.height - (kind === 'approach' ? s * Math.tan(3 * Math.PI / 180) : 0)
   return {
     kind, x, y, alt, heading, pitch: kind === 'heli' ? -0.06 : kind === 'approach' ? 0.04 : 0, bank, speed: v, id: p.id % 1000000,

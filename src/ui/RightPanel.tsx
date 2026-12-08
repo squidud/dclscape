@@ -13,7 +13,7 @@ import { dofLimits, fmtDist } from '../lib/optics'
 import { Vector3 } from 'three'
 import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { LensThumb } from './LensModel'
-import { SPECIES, type PlacedLife } from '../sim/traffic'
+import { SPECIES, flockSizeRange, type PlacedLife } from '../sim/traffic'
 import { AIRCRAFT_TYPES, cancelPlacing, clearHeight, startPlacing } from './lifePlacement'
 import { groundStatus } from '../render/GroundTraffic'
 
@@ -482,7 +482,7 @@ const PlacedLifeSection: FC = () => {
         <div key={l.id} className={`placed-life${focus === l.id ? ' focus' : ''}`} onMouseEnter={() => setUI({ lifeFocus: l.id })} onMouseLeave={() => setUI({ lifeFocus: null })}>
           <div className="placed-head">
             <span className="life-badge">{i + 1}</span>
-            <div className="grow"><Select value={l.type} onChange={v => update(l.id, { type: v, height: clearHeight(l.kind, v, l.lon, l.lat, l.groundAlt).height })}
+            <div className="grow"><Select value={l.type} onChange={v => update(l.id, { type: v, count: undefined, height: clearHeight(l.kind, v, l.lon, l.lat, l.groundAlt).height })}
               options={l.kind === 'birds' ? SPECIES.map(s => ({ value: s.id, label: s.name })) : AIRCRAFT_TYPES.map(a => ({ value: a.value, label: a.label }))} /></div>
             <button className={movingId === l.id ? 'icon on' : 'icon'} title="Move: click a new spot in the view" onClick={() => (movingId === l.id ? cancelPlacing() : startPlacing(l.kind, l.id))}><Move size={14} /></button>
             <button className="icon" title="Remove" onClick={() => remove(l.id)}><Trash2 size={14} /></button>
@@ -490,6 +490,11 @@ const PlacedLifeSection: FC = () => {
           <Row label="Height">
             <Slider value={l.height} min={l.kind === 'birds' ? 2 : 30} max={l.kind === 'birds' ? 400 : 13000} log onChange={v => update(l.id, { height: v })} format={v => `${Math.round(v)} m`} />
           </Row>
+          {l.kind === 'birds' && (
+            <Row label="Flock size">
+              <Slider value={l.count ?? flockSizeRange(l.type).typical} min={1} max={flockSizeRange(l.type).max} log step={1} onChange={v => update(l.id, { count: Math.round(v) })} format={v => `${Math.round(v)} ${Math.round(v) === 1 ? 'bird' : 'birds'}`} />
+            </Row>
+          )}
           {l.kind === 'aircraft' && (
             <>
               <Row label="Heading">
