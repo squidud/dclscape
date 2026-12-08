@@ -2,6 +2,8 @@
 
 Fly a virtual drone over photoreal 3D cities and landscapes, and render the shot like a real camera.
 
+![The DCLScape workspace](docs/images/workspace.png)
+
 - Real places from Google Photorealistic 3D Tiles, Cesium ion or any 3D Tiles URL.
 - Physical sky, sun, clouds, haze, rain, snow and lightning, set to any date and time.
 - Real camera bodies and lenses: exposure, depth of field, motion blur, lens flare, sensor noise.
@@ -36,6 +38,10 @@ Paste it under **Source** (left panel) or in **Settings** (gear icon or Ctrl+,).
 | Timeline | Playhead, keyframes and the flight path |
 | Top bar | Project & Shots, Save, Undo/Redo, Settings, Render still, Export |
 
+Right-click the view to place things, set focus or the subject, key the camera and more.
+
+<img src="docs/images/context-menu.png" alt="Right-click menu in the viewport" width="520">
+
 ### Make a shot
 
 1. **Locations:** search for a place and jump there.
@@ -61,7 +67,9 @@ Use **Orbit** in the viewport toolbar to look around a subject with the mouse in
 
 ### Birds and aircraft
 
-**Simulation → Placed Birds & Aircraft:** click **Place flock** or **Place aircraft**, then click in the view.
+**Simulation → Placed Birds & Aircraft:** click **Place flock** or **Place aircraft**, then click in the view. A live preview shows where it will go, its height and distance.
+
+<img src="docs/images/placing.png" alt="Placing an aircraft: preview with height and distance" width="640">
 
 - Scroll to change height. Drag when placing an aircraft to aim it.
 - Shift-click to place several. Esc to stop.
