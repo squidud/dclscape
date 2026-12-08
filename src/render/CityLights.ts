@@ -359,19 +359,28 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     // and smear windows into grey halos)
     float cosI = max(abs(dot(nE, -dirE)), 0.25);
     vec2 fw = vec2(dist * pxAngle / cosI) / vec2(bay, floorH);
-    vec2 halfWin = office > 0.5 ? vec2(0.44, 0.36) : vec2(0.3, 0.27);
+    vec2 halfWin = office > 0.5 ? vec2(0.4, 0.3) : vec2(0.3, 0.27);
     vec2 cWin = vec2(0.5, 0.56);
     vec2 inW = smoothstep(halfWin + fw, halfWin - fw, abs(cf - cWin));
     float win = inW.x * inW.y;
     float rw = hash2(ci + blk * 13.17);
-    float occ = occupancy * (office > 0.5 ? 0.7 : 1.0) * mix(0.6, 1.4, r4);
-    float lit = step(rw, occ);
+    // Buildings differ a lot at night: some are lit up, many are mostly dark
+    // (offices after hours, garages, curtains drawn). r4² * 2.2 has mean ~0.73
+    // and puts ~20% of blocks below a tenth of the occupancy.
+    float act = r4 * r4 * 2.2;
+    float occ = clamp(occupancy * (office > 0.5 ? 0.6 : 1.0) * act, 0.0, 0.84);
+    // Lights go on by floor: a floor is in use (most windows lit) or dark (a
+    // few). pF is chosen so the facade still averages occ:
+    // pF * 0.8 + (1 - pF) * 0.04 = occ.
+    float pF = clamp((occ - 0.04) / 0.76, 0.0, 1.0);
+    float floorOn = step(hash2(vec2(ci.y * 0.917, 3.7) + blk * 7.31), pF);
+    float lit = step(rw, mix(0.04, 0.8, floorOn));
     float bright = mix(0.35, 1.6, hash2(ci * 1.37 + blk));
     // Luminance of a lit window seen from outside (through glazing and blinds):
     // seen from outside through glass, blinds and curtains: homes ~5–20 cd/m²
     // warm, offices ~20–50 cd/m² neutral.
     vec3 cRes = mix(vec3(1.0, 0.68, 0.38), vec3(1.0, 0.8, 0.56), hash2(ci + 3.3)) * 8.0;
-    vec3 cOff = mix(vec3(1.0, 0.9, 0.78), vec3(0.85, 0.92, 1.0), hash2(ci + 7.7)) * 25.0;
+    vec3 cOff = mix(vec3(1.0, 0.9, 0.78), vec3(0.85, 0.92, 1.0), hash2(ci + 7.7)) * 20.0;
     vec3 Lw = mix(cRes, cOff, office);
     // Far away a window covers less than a pixel. A flat facade average looks
     // like a painted box; real distant towers are mottled, because lights go
@@ -385,20 +394,23 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     float fr0, fr1;
     {
       vec2 cs = vec2(exp2(lod0), exp2(max(0.0, lod0 - 1.0))); // wider than tall: floors read as bands
-      float n = cs.x * cs.y;
+      // windows on a floor go together, so a cluster's spread comes from how
+      // many floors it spans, not how many windows; one floor tall is exactly
+      // that floor's state
+      float n = cs.y;
       float h = hash2(floor(cell / cs) * 1.731 + blk * 3.1 + lod0 * 7.0);
-      fr0 = clamp(occ + (h - 0.5) * 3.4 * sqrt(occ * (1.0 - occ) / n) + (r4 - 0.5) * 0.3 * occ, 0.0, 1.0);
+      fr0 = n < 1.5 ? mix(0.04, 0.8, floorOn) : clamp(occ + (h - 0.5) * 3.4 * 0.76 * sqrt(pF * (1.0 - pF) / n), 0.0, 1.0);
       vec2 cs1 = vec2(exp2(lod0 + 1.0), exp2(lod0));
-      float n1 = cs1.x * cs1.y;
+      float n1 = cs1.y;
       float h1 = hash2(floor(cell / cs1) * 1.731 + blk * 3.1 + (lod0 + 1.0) * 7.0);
-      fr1 = clamp(occ + (h1 - 0.5) * 3.4 * sqrt(occ * (1.0 - occ) / n1) + (r4 - 0.5) * 0.3 * occ, 0.0, 1.0);
+      fr1 = n1 < 1.5 ? mix(0.04, 0.8, floorOn) : clamp(occ + (h1 - 0.5) * 3.4 * 0.76 * sqrt(pF * (1.0 - pF) / n1), 0.0, 1.0);
     }
     float frac = mix(fr0, fr1, lodT);
     float avg = smoothstep(0.3, 0.8, fpx);
     vec3 one = Lw * win * lit * bright;
     vec3 mean = Lw * (4.0 * halfWin.x * halfWin.y) * frac * 0.95;
     // dark glass / glazed facades show more lit interior than pale masonry
-    float glass = mix(1.3, 0.55, smoothstep(0.1, 0.45, lumA));
+    float glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA));
     L += mix(one, mean, avg) * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;
   }
 
@@ -605,7 +617,8 @@ export class CityLightsEffect extends Effect {
     this.set('streetOn', Math.min(1, Math.max(0, (1.5 - o.sunElevationDeg) / 3)))
     // fraction of windows lit through the night
     const h = ((o.hourLocal % 24) + 24) % 24
-    const evening = h >= 17 || h < 1 ? 0.35 : h < 5 ? 0.12 + 0.1 * Math.max(0, 1 - h) : h < 8 ? 0.28 : 0.3
+    // (night aerials of downtowns show a quarter or less of windows lit)
+    const evening = h >= 17 || h < 1 ? 0.25 : h < 5 ? 0.1 + 0.08 * Math.max(0, 1 - h) : h < 8 ? 0.2 : 0.25
     this.set('occupancy', evening)
     this.set('beta', 3.912 / Math.max(300, o.visibilityM))
     this.set('cdUnits', o.cdUnits)

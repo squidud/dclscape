@@ -1,3 +1,4 @@
+import { ArrowDown, ArrowUp } from 'lucide-react'
 import { useState, type FC } from 'react'
 import { addShot, currentProduction, deleteShot, moveShot, selectShot } from '../state/production'
 import { getState, useStore } from '../state/store'
@@ -59,8 +60,8 @@ export const ProjectsDialog: FC<Props> = ({ onClose, onNew, onOpen, onSave, onSa
                 else useStore.setState({ production: { ...production, shots: production.shots.map(s => s.id === shot.id ? { ...s, project: { ...s.project, name } } : s) } })
               }} />
               <span className="muted">{shot.project.duration.toFixed(1)} s · {shot.project.locationName}</span>
-              <button aria-label="Move shot up" disabled={locked || i === 0} onClick={() => moveShot(shot.id, -1)}>↑</button>
-              <button aria-label="Move shot down" disabled={locked || i === production.shots.length - 1} onClick={() => moveShot(shot.id, 1)}>↓</button>
+              <button aria-label="Move shot up" disabled={locked || i === 0} onClick={() => moveShot(shot.id, -1)}><ArrowUp size={13} /></button>
+              <button aria-label="Move shot down" disabled={locked || i === production.shots.length - 1} onClick={() => moveShot(shot.id, 1)}><ArrowDown size={13} /></button>
               <button className="danger" disabled={locked || production.shots.length === 1} onClick={() => {
                 if (removing === shot.id) { deleteShot(shot.id); setRemoving(null) }
                 else setRemoving(shot.id)

@@ -1,4 +1,4 @@
-// Live flight model for piloting a rig from the first-person or chase view.
+// Live flight model for piloting a rig from the first-person view.
 //
 // Each rig kind flies the way the real thing does:
 //  - multirotor (GPS/"normal" mode): sticks command velocity in the body
@@ -48,7 +48,7 @@ export class FlightSim {
   vn = 0
   vu = 0
   yawRate = 0 // deg/s
-  // airframe attitude (for the chase model and the shake coupling)
+  // airframe attitude (for the shake coupling)
   airPitch = 0 // rad, + nose down
   airBank = 0 // rad, + right wing down
   kin: PathKinematics = { speed: 0, aForward: 0, aLateral: 0, aUp: 0, tiltRate: 0, bankRate: 0 }
@@ -247,5 +247,5 @@ export function simplify(ts: number[], vs: number[], tol: number): number[] {
   return keep.map((k, i) => (k ? i : -1)).filter(i => i >= 0)
 }
 
-/** The one aircraft the user flies (shared by the rig and the chase model). */
+/** The one aircraft the user flies. */
 export const flight = new FlightSim()

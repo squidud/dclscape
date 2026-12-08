@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use tauri::Manager;
 mod capture;
+mod tool_install;
 
 /// The webview's localStorage is not a reliable place for app state: WebView2
 /// batches and rate-limits its writes, so state written shortly before the app
@@ -123,17 +124,65 @@ fn reload_on_renderer_crash(window: &tauri::WebviewWindow) {
   }
 }
 
+/// WKWebView (macOS) denies the web Pointer Lock API unless the app's UI
+/// delegate answers WebKit's private `_webViewDidRequestPointerLock:completionHandler:`.
+/// wry's delegate doesn't, so FPV's click-to-fly never captured the mouse (the
+/// page saw "Pointer lock requires the window to have focus"). Add that method to
+/// the delegate's class at runtime and grant every request; the page only asks
+/// on a click in a flight view, and Esc releases it as in a browser.
+#[cfg(target_os = "macos")]
+fn allow_pointer_lock(window: &tauri::WebviewWindow) {
+  use block2::Block;
+  use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+  use objc2::{msg_send, sel};
+
+  unsafe extern "C-unwind" fn grant(_this: *mut AnyObject, _cmd: Sel, _webview: *mut AnyObject, handler: *mut Block<dyn Fn(Bool)>) {
+    if let Some(handler) = unsafe { handler.as_ref() } {
+      handler.call((Bool::YES,));
+    }
+  }
+  unsafe extern "C" {
+    fn class_addMethod(cls: *const AnyClass, name: Sel, imp: Imp, types: *const std::ffi::c_char) -> Bool;
+  }
+
+  let result = window.with_webview(|wv| unsafe {
+    let webview = wv.inner() as *mut AnyObject;
+    if webview.is_null() { return }
+    let delegate: *mut AnyObject = msg_send![webview, UIDelegate];
+    let Some(delegate) = delegate.as_ref() else {
+      log::error!("webview has no UI delegate; pointer lock stays unavailable");
+      return;
+    };
+    let sel = sel!(_webViewDidRequestPointerLock:completionHandler:);
+    let imp: Imp = std::mem::transmute(grant as unsafe extern "C-unwind" fn(_, _, _, _));
+    // returns NO if the class already has it (a second window): nothing to do
+    class_addMethod(delegate.class(), sel, imp, c"v@:@@?".as_ptr());
+    // WebKit caches which delegate methods exist when the delegate is set, so set it again
+    let _: () = msg_send![webview, setUIDelegate: delegate];
+  });
+  if let Err(e) = result {
+    log::error!("could not reach the webview: {e}");
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
+    .plugin(tauri_plugin_updater::Builder::new().build())
+    .plugin(tauri_plugin_process::init())
     .manage(capture::CaptureJobs::default())
-    .invoke_handler(tauri::generate_handler![write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder])
+    .manage(tool_install::ToolInstall::default())
+    .invoke_handler(tauri::generate_handler![write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::cancel_tool_install, tool_install::has_homebrew, tool_install::install_homebrew])
     .setup(|app| {
       capture::init_tools_dir(app.handle());
       #[cfg(windows)]
       for w in app.webview_windows().values() {
         reload_on_renderer_crash(w);
+      }
+      #[cfg(target_os = "macos")]
+      for w in app.webview_windows().values() {
+        allow_pointer_lock(w);
       }
       if cfg!(debug_assertions) {
         app.handle().plugin(

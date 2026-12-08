@@ -13,7 +13,7 @@ import type { RigSpec } from './rigs'
 
 export interface ShakeMix { drift: number; sway: number; buzz: number }
 
-/** Kept for the flight model's chase-view attitude (not used by the shake). */
+/** The flight model's attitude (not used by the shake). */
 export interface PathKinematics {
   speed: number
   aForward: number

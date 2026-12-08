@@ -5,7 +5,7 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 **Rules**
 - This list holds **open work only**. When an item is done and checked in the running app, delete it. Don't tick it, and don't keep a done section. If it's built but unchecked, keep it and add "(built, not verified)".
 - Put new findings and anything you leave unfinished here, one line each, specific enough for a fresh agent to act on.
-- Several agents edit this repo at once. It is a git repo (private: github.com/squidud/dclscape, branch master): commit your finished work with a clear message, and don't rewrite history. Put your current work under **In progress** with the date, and check `git status` and file times before editing something another agent may have touched.
+- Several agents edit this repo at once. It is a git repo (public: github.com/squidud/dclscape, branch master): commit your finished work with a clear message, and don't rewrite history. Put your current work under **In progress** with the date, and check `git status` and file times before editing something another agent may have touched.
 - Test at `http://localhost:5178/?sandbox` (its own storage). Never change the user's live project, and never put API keys or tokens in files or chat.
 - In the desktop app, localStorage is mirrored to `%LOCALAPPDATA%\com.dclscape.app\state.json` (src/lib/durableStorage.ts), because WebView2 lost unflushed localStorage on quit or reinstall. Keep it.
 - Ship to the desktop: bump the version in package.json, src-tauri/tauri.conf.json and src-tauri/Cargo.toml. Then run `npx tauri build --bundles nsis` and run `src-tauri/target/release/bundle/nsis/*-setup.exe /S`, which installs to `%LOCALAPPDATA%\DCLScape`, where the desktop shortcut points. Close the app gracefully first, not with a force-kill.
@@ -13,7 +13,19 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 ## In progress
 
-_(nothing)_. Installed desktop build: 0.5.0. The repo is now git (branch master, first commit 2026-12-07); pushed to the private GitHub repo https://github.com/squidud/dclscape. Commit your work there; the macOS workflow only runs when started by hand.
+_(nothing)_. Installed desktop build: 0.5.1 (Mac, from the GitHub release). 0.5.2 adds the in-app updater and the "camera body" UI theme. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
+
+## 0.5.4: photorealism pass (2026-12-07)
+
+- [ ] Cast sun shadows (src/render/SunShadows.ts + the aerial-perspective patch in atmospherePatch.ts): tiles drawn from the sun into two distance maps (near/wide, one 4096×2048 R32F atlas) centred on the ground under the line of sight; direct sun × visibility, sky light untouched; slope-scaled bias. Near shadow camera is registered with the tiles renderer (512²) so casters just off-frame load. City lights now run in their own EffectPass (the merged AP shader hit 16 texture units). Checked against the user's Chicago shot with real tiles (golden hour: diagonal tower shadows, street canyons). Costs two extra tile renders per frame (wide map every 3rd): check fps on the user's RTX 3070. Debug: `__dclShadows.uniforms.dclShadowDebug.value = 1` in dev.
+- [ ] Live water (src/render/WaterEffect.ts): mask from unlit tile colours (flat, upward, dark blue/teal), then waves + Fresnel reflection (SSR for buildings, on-screen sky otherwise, rough-blurred) + GGX glint masked by the shadow maps. Simulation → Water: Live water, Wave height/direction/speed (keyframable; speed ramps are not integrated, only constant speeds stay smooth). Checked on Lake Michigan from 420 m (sky sheen, glitter path at sunrise). Not checked: rivers between buildings (SSR reflections of towers), night (city light reflections), blue roofs falsely detected, the Windows GPU.
+- [ ] Not done yet: traffic model realism (Overpass was down all session, so no cars could be rendered), lens review found nothing major.
+- Chase view and the procedural drone/heli models (RigModel.tsx, rigs' `model` field) were removed at the user's request.
+
+## 0.5.3 fixes
+
+- [ ] City lights looked far too dense (user's Chicago dusk shot, 2026-12-07: towers read as evenly speckled white blocks). CityLights.ts windows now: per-building activity r4²·2.2 (~20% of blocks near dark), lights by floor (a floor is in use, 80% of windows lit, or dark, 4%; distant clusters vary by floors spanned), evening occupancy 0.35 → 0.25, office windows smaller (0.4×0.3 half-size) and 20 instead of 25 cd/m², no extra boost on dark glass. Average office facade ~3.9 → ~1.1 cd/m². Shader compiles and runs in the sandbox at night; not seen on real tiles (built, not verified). Check the user's shot.
+- [ ] HUD: the loading strip ("Fitting traffic to terrain") sat at the top centre and covered the lens readout; moved below the top row (index.css .hud-load top 42px) (built, not verified).
 
 ## 0.5.0 fixes
 
@@ -59,7 +71,7 @@ eports!e958ca-….dmp.
 
 ## 0.4.8 fixes
 
-- [ ] Splats from photos: "Choose photos or video…" was hidden until an address was searched and picked. The panel (Splats tab → Create Splat from Photos) now always shows the picker; the scan goes at the current subject unless "Change…" picks another place. It lists which scan tools are installed (COLMAP, OpenSplat/Brush, FFmpeg) and has "Open tools folder" (…/com.dclscape.app/tools; unzipped releases there are found up to 4 folders deep, no PATH needed). COLMAP 4.2.1 CUDA and Brush 0.3.0 are in the real tools folder: the user copied them out of Claude's MSIX virtual copy on 2026-12-07 (298 files). Agents can't place files there from Claude's shell. Consider an in-app "Install tools" button that downloads them from the app itself. FFmpeg is on PATH. CLI options checked against both. Still needed: a first real scan from the user's photos. COLMAP runs feature extraction and matching with use_gpu 0 (CPU); consider enabling the GPU now that the CUDA build is here.
+- [ ] Splats from photos: the scan tools now install themselves (src-tauri/src/tool_install.rs, Splats → Create Splat → Install scan tools; Create scan also installs missing tools first). Windows: COLMAP 4.2.1 (CUDA build when nvidia-smi exists, else nocuda), Brush v0.3.0 and FFmpeg n8.1 (BtbN) zips, fetched with system curl, unpacked with system tar into the tools folder. macOS: COLMAP and FFmpeg via Homebrew (an Install Homebrew button opens Terminal with the official installer), Brush from its aarch64 release; Intel Macs have no Brush download. Checked on the Mac: Brush downloaded, unpacked and runs, panel shows all three. The Windows path compiles only in CI and hasn't been run (built, not verified). Still needed: a first real scan from the user's photos; COLMAP still runs with use_gpu 0.
 - [ ] Batch Render labelled shots without saved export settings "PNG sequence" and rendered them as 8-bit PNG frames, unlike the Export dialog (MP4). Unsaved shots now render as MP4 (PNG if H.264 can't encode that size), labelled "MP4 · default" with a hint; saved ones show their format name.
 
 ## 0.4.7 fixes (verified in the sandbox, check in the user's shots)
@@ -131,7 +143,9 @@ eports!e958ca-….dmp.
 
 ## Releases
 
-- [ ] Build and smoke-test the universal macOS DMG on a Mac.
+- [ ] Releases: run the **Release** workflow by hand. It builds the DMG and the Windows setup, signs the update bundles with the `TAURI_SIGNING_PRIVATE_KEY` secret (key kept at ~/.tauri/dclscape-updater.key on the user's Mac; losing it means installed copies can no longer verify updates), and publishes `latest.json`. Optional RELEASE_NOTES.md becomes the notes shown in the update notice; rewrite it for each release.
+- [ ] Updater (src/ui/UpdateNotice.tsx): checked end to end on macOS with local test builds (0.5.1 debug app saw a local 0.5.2 manifest, showed Update / Skip this version / Not now, downloaded, verified the signature, replaced itself and relaunched; Skip survived a restart). Not yet tried: Windows NSIS update (installMode passive), and the real GitHub-hosted manifest (first real test is 0.5.3 updating a 0.5.2 install).
+- [ ] UI theme 0.5.2 ("camera body": graphite, IBM Plex, paper-white accent, tally red, monitor corner marks; src/workspace.css is the top layer). All UI emoji/Unicode pictograms were replaced with Lucide icons (presets: src/ui/presetIcons.tsx). Checked in the browser sandbox; the user hasn't reviewed it yet.
 
 ## Decided against (don't re-propose)
 

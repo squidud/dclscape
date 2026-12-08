@@ -3,9 +3,9 @@ import { EffectComposer } from '@react-three/postprocessing'
 import { AerialPerspective, LightingMask } from '@takram/three-atmosphere/r3f'
 import type { CloudsEffect } from '@takram/three-clouds'
 import { Clouds } from '@takram/three-clouds/r3f'
-import { EffectMaterial, NormalPass, type EffectComposer as EffectComposerImpl } from 'postprocessing'
+import { EffectMaterial, EffectPass, NormalPass, type EffectComposer as EffectComposerImpl } from 'postprocessing'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FC, type RefObject } from 'react'
-import { HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Vector3, Vector4, type PerspectiveCamera, type WebGLRenderTarget } from 'three'
+import { HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Uniform, Vector3, Vector4, type PerspectiveCamera, type WebGLRenderTarget } from 'three'
 
 import { CameraPass } from './CameraPass'
 import { DofPass } from './DofPass'
@@ -13,6 +13,8 @@ import { GlarePass } from './GlarePass'
 import { PrecipPass } from './PrecipPass'
 import { PreExposureEffect, preExposureFor } from './PreExposure'
 import { CityLightsEffect, cityNet } from './CityLights'
+import { SunShadows } from './SunShadows'
+import { WaterEffect, WaterMaskPass } from './WaterEffect'
 import { K_CAL } from '../lib/exposure'
 import { SkyTrafficPass, skyTraffic } from './SkyTrafficPass'
 import { coatingFor, computePSF, dirtTexture, ghostTint } from '../lib/optics'
@@ -63,6 +65,18 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const glare = useMemo(() => new GlarePass(), [])
   const preExpose = useMemo(() => new PreExposureEffect(), [])
   const cityLights = useMemo(() => new CityLightsEffect(), [])
+  // its own pass: merged into the aerial perspective's shader it pushed that
+  // shader past the 16 texture units GPUs guarantee (with cast sun shadows)
+  const cityLightsPass = useMemo(() => new EffectPass(camera, cityLights), [camera, cityLights])
+  useEffect(() => () => cityLightsPass.dispose(), [cityLightsPass])
+  // live water: classify on the unlit colours, shade after lighting
+  const waterMask = useMemo(() => new WaterMaskPass(), [])
+  const water = useMemo(() => new WaterEffect(), [])
+  const waterPass = useMemo(() => new EffectPass(camera, water), [camera, water])
+  useEffect(() => () => { waterMask.dispose(); waterPass.dispose() }, [waterMask, waterPass])
+  const sunShadows = useMemo(() => new SunShadows(), [])
+  useEffect(() => { if (import.meta.env.DEV) (window as unknown as { __dclShadows?: SunShadows }).__dclShadows = sunShadows }, [sunShadows])
+  useEffect(() => () => sunShadows.dispose(), [sunShadows])
   const cameraEnu = useMemo(() => new Matrix4(), [])
   useEffect(() => () => cityLights.dispose(), [cityLights])
   const precip = useMemo(() => new PrecipPass(camera), [camera])
@@ -157,6 +171,22 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         urban: cityNet.urban, strength: project.cityLights ?? 1, sunElevationDeg: runtime.sunElevation,
         hourLocal: v.timeOfDay ?? 12, visibilityM: visM, cdUnits: 1.44 / K_CAL, seed: project.trafficSeed,
       })
+      // live water
+      const wm = waterMask.material.uniforms
+      wm.normalBuffer.value = np?.renderTarget.texture ?? null
+      ;(wm.upView.value as Vector3).copy(up).transformDirection(camera.matrixWorldInverse)
+      const sd = sunDirection.current
+      const cov = v.coverage ?? 0
+      const sunScale = (1 - 0.85 * Math.pow(cov, 1.6)) * (1 - 0.8 * (v.fog ?? 0)) * (1 - 0.6 * (v.rain ?? 0))
+      const sc = runtime.sunColor
+      water.sync({
+        camera, height: Math.max(1, gl.domElement.height), mask: waterMask.target.texture, wind: v.wind ?? 0.3,
+        // wave phase: timeline time scaled by the speed (constant speed only; ramps would need integrating like the traffic clocks)
+        time: t * (v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90,
+        strength: (project.liveWater ?? true) && np != null ? 1 : 0,
+        sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
+        shadow: (project.sunShadows ?? true) ? sunShadows.uniforms : null,
+      })
     }
     meter.gain = runtime.preExposure
 
@@ -239,8 +269,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     // renders the exporter throws away (tile settling, warm-up) skip the lens
     // blur and glare: neither carries state between frames
     const warm = runtime.exportMode && runtime.exportWarm
-    // the chase view shows the aircraft, not the shot: no lens blur there
-    dof.enabled = !debugView && !warm && !(getState().ui.viewMode === 'chase' && !runtime.exportMode)
+    dof.enabled = !debugView && !warm
 
     // --- camera body / flare / output -----------------------------------------
     const c = camPass.params
@@ -473,6 +502,21 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         const dipDeg = Math.acos(6371000 / (6371000 + h)) * 180 / Math.PI
         const show = runtime.sunElevation > -(dipDeg + 0.5)
         if (ae.sun !== show) ae.sun = show
+        // cast sun shadows from the tiles (the shader side is patched in, see atmospherePatch.ts)
+        const fx = ae as unknown as { defines: Map<string, string>; uniforms: Map<string, Uniform>; setChanged: () => void }
+        const want = (project.sunShadows ?? true) && !debugView
+        if (want !== fx.defines.has('DCL_SUN_SHADOW')) {
+          if (want) {
+            for (const [k, u] of Object.entries(sunShadows.uniforms)) fx.uniforms.set(k, u)
+            fx.defines.set('DCL_SUN_SHADOW', '1')
+          } else fx.defines.delete('DCL_SUN_SHADOW')
+          fx.setChanged()
+        }
+        if (want && runtime.tiles != null) {
+          // in exports every frame; in the preview, the wide map every third frame
+          sunShadows.track(runtime.tiles)
+          sunShadows.update(gl, [runtime.tiles.group], camera, sd, runtime.sunElevation, Math.max(30, runtime.agl), 1)
+        }
       }
     }
   })
@@ -480,6 +524,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   return (
     <EffectComposer ref={composerRef} multisampling={0} enableNormalPass frameBufferType={HalfFloatType}>
       <>
+        {!debugView && <primitive object={waterMask} />}
         <LightingMask selectionLayer={LIGHTING_MASK_LAYER} />
         {showClouds && <Clouds
           ref={setClouds}
@@ -493,7 +538,8 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
           haze
         />}
         {!debugView && <AerialPerspective sky sunLight skyLight correctGeometricError albedoScale={2 / Math.PI} stbnTexture="/assets/core/stbn.bin" />}
-        {!debugView && <primitive object={cityLights} />}
+        {!debugView && <primitive object={cityLightsPass} />}
+        {!debugView && <primitive object={waterPass} />}
         <primitive object={preExpose} />
         <primitive object={skyPass} />
         {/* meter the scene itself, before rain, lens blur and glare */}

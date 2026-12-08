@@ -1,3 +1,4 @@
+import { Circle, Square } from 'lucide-react'
 import { useEffect, useState, type FC } from 'react'
 
 import { getState, useStore, type ExposureMode, type FocusMode } from '../state/store'
@@ -298,7 +299,6 @@ const MotionTab: FC = () => {
       <Section title="Flying">
         <div className="btnrow">
           <button className={ui.viewMode === 'fpv' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'fpv' })}>First person</button>
-          <button className={ui.viewMode === 'chase' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'chase' })}>Chase</button>
           <button className={ui.viewMode === 'orbit' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'orbit' })}>Orbit set-up</button>
         </div>
         <p className="hint">W/S forward and back · A/D strafe · Q/E descend and climb. Click the view to mouse-look. Hold Shift for 8× Sport speed. Use 1/2/3 for Cine, Normal, and Sport.</p>
@@ -306,7 +306,7 @@ const MotionTab: FC = () => {
           <Slider value={p.flySpeed ?? 1} min={0.1} max={20} log step={0.01} format={x => `×${x < 1 ? x.toFixed(2) : x.toFixed(1)}`} onChange={x => set(() => ({ flySpeed: x }), false)} />
         </Row>
         <Row label="Record flight" hint="Plays the timeline and records what you fly as keyframes (R)">
-          <button className={ui.recording ? 'danger' : ''} disabled={ui.viewMode === 'orbit'} onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }))}>{ui.recording ? '■ Stop' : '● Record'}</button>
+          <button className={ui.recording ? 'danger' : ''} disabled={ui.viewMode === 'orbit'} onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }))}>{ui.recording ? <><Square size={10} fill="currentColor" /> Stop</> : <><Circle size={10} fill="currentColor" className="rec-dot" /> Record</>}</button>
         </Row>
         <Row label="Auto-key" hint="Record finished camera moves and slider changes as keyframes at the playhead"><Toggle value={ui.autoKey} onChange={b => setUI({ autoKey: b })} /></Row>
       </Section>
@@ -332,6 +332,7 @@ const EnvironmentTab: FC = () => {
         <Row label="Date"><Slider value={p.dayOfYear} min={1} max={365} step={1} format={d => dayLabel(d, p.year)} onChange={d => set(() => ({ dayOfYear: d }), false)} /></Row>
         <Row label="Year"><input type="number" value={p.year} onChange={e => set(() => ({ year: parseInt(e.target.value) || 2026 }))} /></Row>
         <Row label="Stars & moon"><Toggle value={p.stars} onChange={b => set(() => ({ stars: b }))} /></Row>
+        <Row label="Building shadows" hint="Buildings cast shadows that follow the sun, instead of only the shadows baked into the map photos"><Toggle value={p.sunShadows ?? true} onChange={b => set(() => ({ sunShadows: b }))} /></Row>
         <Row label="City lights" hint="Street lights from the real road network, lit windows and urban sky glow after dark. 100% is physically based; density follows how built-up the area is."><Slider value={p.cityLights ?? 1} min={0} max={2} onChange={x => set(() => ({ cityLights: x }), false)} format={x => `${Math.round(x * 100)}%`} /></Row>
         <p className="hint">Sun elevation {rt.sunElevation.toFixed(1)}° — physically based sky (Bruneton precomputed scattering), sun & moon positions from real ephemeris.</p>
       </Section>
@@ -357,6 +358,7 @@ const EnvironmentTab: FC = () => {
         <ParamRow id="snow" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <ParamRow id="wind" step={0.01} format={v => `${Math.round(v * 100)}%`} />
       </Section>
+      <WaterSection />
     </>
   )
 }
@@ -419,6 +421,22 @@ export const RightPanel: FC = () => {
         {tab === 'output' && <OutputTab />}
       </div>
     </aside>
+  )
+}
+
+const WaterSection: FC = () => {
+  const live = useStore(s => s.project.liveWater ?? true)
+  const set = useStore(s => s.set)
+  return (
+    <Section title="Water">
+      <Row label="Live water" hint="Replaces the map's still, photographed water with moving waves that reflect the sky, buildings and the sun"><Toggle value={live} onChange={b => set(() => ({ liveWater: b }))} /></Row>
+      <fieldset disabled={!live}>
+        <ParamRow id="waveHeight" label="Wave height" min={0} max={3} step={0.01} format={v => (v < 0.01 ? 'Calm' : `${v.toFixed(2)}×`)} hint="0 is a mirror-calm surface, 1 is natural for the wind setting, 3 is rough water" />
+        <ParamRow id="waveDir" label="Wave direction" min={0} max={360} step={1} format={v => `${Math.round(((v % 360) + 360) % 360)}° ${['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round((((v % 360) + 360) % 360) / 45) % 8]}`} hint="Compass direction the waves travel toward. 90° (east) matches the cloud drift" />
+        <ParamRow id="waveSpeed" label="Wave speed" min={0} max={10} step={0.01} format={v => (v < 0.01 ? 'Frozen' : v <= 1.01 && v >= 0.99 ? 'Real time' : `${v.toFixed(2)}×`)} hint="1 is real time for the wave size. Slower reads as slow motion, 0 freezes the surface" />
+      </fieldset>
+      <p className="hint">Wave size also grows with Wind above. Water is found from the map's colours, so blue roofs can occasionally pick it up.</p>
+    </Section>
   )
 }
 

@@ -1,0 +1,4 @@
+- Buildings cast shadows that follow the sun (Simulation > Sun & Sky > Building shadows).
+- Live water: map water now has moving waves, reflects the sky and buildings, and glints in the sun. New Water section in Simulation with wave height, direction and speed.
+- Splat scans install their own tools: Splats > Create Splat from Photos > Install scan tools (COLMAP, Brush, FFmpeg).
+- The chase view and its drone models are gone; fly in first person instead.

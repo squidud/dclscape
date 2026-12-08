@@ -1,3 +1,4 @@
+import { ChevronDown, ChevronRight, Diamond } from 'lucide-react'
 import { useRef, useState, type FC, type ReactNode } from 'react'
 import { getState, useStore } from '../state/store'
 import { PARAM_MAP, evaluateTrack } from '../lib/timeline'
@@ -7,7 +8,7 @@ export const Section: FC<{ title: string; children: ReactNode; right?: ReactNode
   return (
     <section className="section">
       <header onClick={() => setOpen(!open)}>
-        <span className="caret">{open ? '▾' : '▸'}</span>
+        <span className="caret">{open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</span>
         <h3>{title}</h3>
         <div className="spacer" />
         <div onClick={e => e.stopPropagation()}>{right}</div>
@@ -118,7 +119,7 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
             if (onKey != null) st.removeKeys([`${id}:${onKey.id}`])
             else st.addKey(id, time, shown)
           }}
-        >◆</button>
+        ><Diamond size={10} fill={onKey != null ? 'currentColor' : 'none'} /></button>
       </div>
     </Row>
   )

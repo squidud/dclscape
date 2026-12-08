@@ -82,7 +82,7 @@ export const Hud: FC = () => {
   return (
     <div className="hud">
       <div className="hud-tl">
-        <span className="rec">{ui.playing ? '● PLAY' : ui.exporting ? '● REC' : '❚❚ STBY'}</span>
+        <span className={`tally${ui.playing || ui.exporting ? ' live' : ''}`}><i />{ui.playing ? 'PLAY' : ui.exporting ? 'REC' : 'STBY'}</span>
         <span>{formatTimecode(ui.time, p.fps)}</span>
         <span>{p.fps} fps</span>
       </div>
@@ -99,8 +99,8 @@ export const Hud: FC = () => {
         <span className={ui.focusPick ? 'focus-on' : ''}>{p.focusMode === 'auto' ? 'AF' : p.focusMode === 'target' ? 'TRK' : p.focusMode === 'manual' ? 'MF' : '∞'} {fmtDist(rt.autoFocus)}</span>
         <span title="Depth of field: everything between these distances is acceptably sharp">DOF {fmtDist(dof.near)}–{fmtDist(dof.far)}</span>
         <span>SUN {rt.sunElevation.toFixed(0)}°</span>
-        {ui.viewMode !== 'orbit' && <span className="pilot">{ui.viewMode === 'fpv' ? 'FPV' : 'CHASE'} · {getRig(p.rigId).name}{(p.flySpeed ?? 1) !== 1 ? ` · ×${(p.flySpeed ?? 1).toFixed((p.flySpeed ?? 1) < 1 ? 2 : 1)} speed` : ''}</span>}
-        {ui.recording && <span className="autokey">● REC FLIGHT</span>}
+        {ui.viewMode !== 'orbit' && <span className="pilot">FPV · {getRig(p.rigId).name}{(p.flySpeed ?? 1) !== 1 ? ` · ×${(p.flySpeed ?? 1).toFixed((p.flySpeed ?? 1) < 1 ? 2 : 1)} speed` : ''}</span>}
+        {ui.recording && <span className="autokey tally live"><i />REC FLIGHT</span>}
         {ui.autoKey && <span className="autokey">AUTO-KEY</span>}
       </div>
       {(rt.attribution !== '' || rt.osmCredit !== '') && <div className="hud-attr">{[rt.attribution, rt.osmCredit].filter(s => s !== '').join(' · ')}</div>}

@@ -1,0 +1,125 @@
+name: Release
+
+# Builds the macOS universal DMG and the Windows NSIS installer for the
+# version in package.json, then publishes both to a GitHub release v<version>.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: npm ci
+      - run: npm run build:mac -- --ci -- --locked
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+      - name: Verify installer and universal executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=src-tauri/target/universal-apple-darwin/release/bundle
+          app="$bundle/macos/DCLScape.app"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64
+          codesign --verify --deep --strict "$app"
+          images=("$bundle"/dmg/*.dmg)
+          hdiutil verify "${images[0]}"
+      - name: Name the update bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./package.json").version')"
+          cd src-tauri/target/universal-apple-darwin/release/bundle/macos
+          mv DCLScape.app.tar.gz "DCLScape_${version}_universal.app.tar.gz"
+          mv DCLScape.app.tar.gz.sig "DCLScape_${version}_universal.app.tar.gz.sig"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx tauri build --bundles nsis --ci -- --locked
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+          if-no-files-found: error
+
+  publish:
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Write the update manifest
+        run: |
+          set -euo pipefail
+          # multi-path artifacts keep their subfolders (dmg/, macos/); flatten them
+          find out -mindepth 2 -type f -exec mv -t out {} +
+          version="$(node -p 'require("./package.json").version')"
+          VERSION="$version" REPO="$GITHUB_REPOSITORY" node <<'JS'
+          const fs = require('fs')
+          const { VERSION: v, REPO: repo } = process.env
+          const url = name => `https://github.com/${repo}/releases/download/v${v}/${name}`
+          const sig = name => fs.readFileSync(`out/${name}.sig`, 'utf8').trim()
+          const mac = `DCLScape_${v}_universal.app.tar.gz`
+          const win = `DCLScape_${v}_x64-setup.exe`
+          for (const f of [mac, win]) if (!fs.existsSync(`out/${f}`)) throw new Error(`missing ${f}`)
+          const manifest = {
+            version: v,
+            notes: fs.existsSync('RELEASE_NOTES.md') ? fs.readFileSync('RELEASE_NOTES.md', 'utf8').trim() : `DCLScape ${v}`,
+            pub_date: new Date().toISOString(),
+            platforms: {
+              'darwin-aarch64': { url: url(mac), signature: sig(mac) },
+              'darwin-x86_64': { url: url(mac), signature: sig(mac) },
+              'windows-x86_64': { url: url(win), signature: sig(win) },
+            },
+          }
+          fs.writeFileSync('out/latest.json', JSON.stringify(manifest, null, 2))
+          JS
+          cat out/latest.json
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./package.json").version')"
+          ls -l out
+          notes="$( [ -f RELEASE_NOTES.md ] && cat RELEASE_NOTES.md || echo "DCLScape $version" )"
+          gh release create "v$version" out/*.dmg out/*.exe out/*.app.tar.gz out/latest.json \
+            --target "$GITHUB_SHA" \
+            --title "DCLScape $version" \
+            --notes "$notes
+
+          Installing: macOS, open the universal DMG (Apple Silicon and Intel; ad-hoc signed, so right-click > Open on first launch). Windows, run the setup .exe (installs per user). Installed copies from 0.5.2 on update themselves."

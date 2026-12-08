@@ -108,3 +108,78 @@ export function patchAtmosphere(code: string): string | null {
   if (at < 0) throw new Error('atmospherePatch: insertion point not found; takram changed, re-check the patch')
   return renamed.slice(0, at) + WRAPPER + renamed.slice(at)
 }
+
+// ---------------------------------------------------------------------------
+// Cast sun shadows (src/render/SunShadows.ts). The aerial perspective lights
+// the tiles in post: sun irradiance by the normal, plus sky irradiance. With
+// DCL_SUN_SHADOW defined it also multiplies the sun term by the visibility
+// read from two distance maps rendered from the sun. Positions stay in the
+// camera's view space; the maps' matrices take them from there to sun space.
+
+const AP_SUN_AT = '  #ifdef HAS_SHADOW\n  sunIrradiance *= sunTransmittance;\n  #endif // HAS_SHADOW\n'
+const AP_SUN = '  #if defined(HAS_SHADOW) || defined(DCL_SUN_SHADOW)\n  sunIrradiance *= sunTransmittance;\n  #endif\n'
+
+const AP_FUNCS_AT = 'void mainImage(const vec4 inputColor, const vec2 uv, out vec4 outputColor) {\n'
+const AP_FUNCS = /* glsl */ `#ifdef DCL_SUN_SHADOW
+uniform sampler2D dclShadow; // near map on the left half, far on the right
+uniform mat4 dclShadowView0;
+uniform mat4 dclShadowView1;
+uniform vec2 dclShadowRadius;
+uniform float dclShadowTexel;
+uniform float dclShadowOn;
+uniform float dclShadowDebug; // dev: 1 shows sun visibility (red) and n·l (green)
+
+// 1 lit, 0 shadowed, -1 outside this map
+float dclCascade(float slot, mat4 toSun, float radius, vec3 viewPos, vec3 viewNormal, float slopeK) {
+  float texel = 2.0 * radius * dclShadowTexel;
+  // push the receiver off its surface along the normal: no self-shadow acne
+  vec3 q = (toSun * vec4(viewPos + viewNormal * texel * 1.5, 1.0)).xyz;
+  vec2 st = q.xy / (2.0 * radius) + 0.5;
+  if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) return -1.0;
+  float d = -q.z;
+  // slope-scaled: at a grazing sun one texel spans tan(angle) texels of depth
+  float bias = texel * (0.75 + 1.5 * slopeK) + 0.2;
+  float lit = 0.0;
+  for (int i = -1; i <= 1; i++) {
+    for (int j = -1; j <= 1; j++) {
+      vec2 t = st + vec2(float(i), float(j)) * dclShadowTexel;
+      float o = texture(dclShadow, vec2((t.x + slot) * 0.5, t.y)).r;
+      lit += (o <= 0.0 || d - bias <= o) ? 1.0 : 0.0;
+    }
+  }
+  // fade out towards the map's edge so the hand-over is soft
+  float edge = smoothstep(0.5, 0.42, max(abs(st.x - 0.5), abs(st.y - 0.5)));
+  return mix(1.0, lit / 9.0, edge);
+}
+
+float dclSunVisibility(vec3 viewPos, vec3 viewNormal, float nl) {
+  if (dclShadowOn <= 0.0) return 1.0;
+  float c = clamp(abs(nl), 0.05, 1.0);
+  float slopeK = min(sqrt(1.0 - c * c) / c, 12.0);
+  float v = dclCascade(0.0, dclShadowView0, dclShadowRadius.x, viewPos, viewNormal, slopeK);
+  if (v < 0.0) v = dclCascade(1.0, dclShadowView1, dclShadowRadius.y, viewPos, viewNormal, slopeK);
+  return v < 0.0 ? 1.0 : mix(1.0, v, dclShadowOn);
+}
+#endif
+
+`
+
+const AP_APPLY_AT = '  float sunTransmittance = 1.0;\n  #endif // HAS_SHADOW\n'
+const AP_APPLY = `  #ifdef DCL_SUN_SHADOW
+  float dclVis = dclSunVisibility(viewPosition, viewNormal, dot(normalize(normalECEF), sunDirection));
+  sunTransmittance *= dclVis;
+  if (dclShadowDebug > 0.5) {
+    outputColor = vec4(dclVis, max(dot(normalize(normalECEF), sunDirection), 0.0), 0.0, 1.0);
+    return;
+  }
+  #endif
+`
+
+export function patchAerialPerspective(code: string): string | null {
+  if (!code.includes(AP_SUN_AT) || code.includes('dclSunVisibility')) return null
+  let out = code.replace(AP_SUN_AT, AP_SUN)
+  out = before(out, AP_FUNCS_AT, AP_FUNCS)
+  const i = out.indexOf(AP_APPLY_AT)
+  if (i < 0 || out.indexOf(AP_APPLY_AT, i + 1) >= 0) throw new Error('atmospherePatch: sun-shadow anchor missing or not unique; takram changed, re-check the patch')
+  return out.slice(0, i + AP_APPLY_AT.length) + AP_APPLY + out.slice(i + AP_APPLY_AT.length)
+}

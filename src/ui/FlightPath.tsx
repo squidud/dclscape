@@ -137,7 +137,7 @@ export const FlightPath: FC = () => {
           <path d="M -6 0 L 6 0 M 0 -6 L 0 6" /><circle r={4} />
           <text x={8} y={-6}>Target</text>
         </g>}
-        <text x="20" y="22">↑ N</text>
+        <g className="fp-north" pointerEvents="none" transform="translate(20 22)"><path d="M 0 -9 L 4 1 L 0 -1.5 L -4 1 Z" /><text x={8} y={0}>N</text></g>
         {net == null && <text x={W - 20} y="22" textAnchor="end" className="fp-dim">map appears when roads load</text>}
         <g className="fp-scale" pointerEvents="none" transform={`translate(20 ${H - 16})`}>
           <path d={`M 0 -3 L 0 0 L ${scaleM * scale} 0 L ${scaleM * scale} -3`} />

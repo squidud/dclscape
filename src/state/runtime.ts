@@ -1,7 +1,7 @@
 // Mutable per-frame state shared between the render loop and the HUD.
 // Deliberately outside React/zustand: it changes 60 times a second.
 
-import type { Box3, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three'
+import { Color, type Box3, type PerspectiveCamera, type Scene, type Vector3, type WebGLRenderer } from 'three'
 import type { TilesRenderer } from '3d-tiles-renderer'
 import type { EffectComposer } from 'postprocessing'
 import type { ExposureResult } from '../lib/exposure'
@@ -13,6 +13,8 @@ export interface Runtime {
   meteredLum: number
   /** scene radiance gain applied after the atmosphere (see render/PreExposure.ts) */
   preExposure: number
+  /** direct sun irradiance at the camera (scene units, before clouds), from the atmosphere */
+  sunColor: Color
   autoFocus: number // metres
   centerDepth: number
   /** distance (m) to what was rendered at an NDC point last frame, or null when unavailable */
@@ -66,6 +68,7 @@ export const runtime: Runtime = {
   exposure: null,
   meteredLum: 0.01,
   preExposure: 1,
+  sunColor: new Color(0, 0, 0),
   autoFocus: 1000,
   centerDepth: 1000,
   pickDistance: () => null,

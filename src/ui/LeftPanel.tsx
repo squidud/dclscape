@@ -1,3 +1,5 @@
+import { X } from 'lucide-react'
+import { presetIcon } from './presetIcons'
 import { useEffect, useState, type FC } from 'react'
 
 import { getState, useStore, type SourceType } from '../state/store'
@@ -115,7 +117,7 @@ const PresetsTab: FC = () => {
       <div className="preset-grid">
         {QUICK_PRESETS.filter(p => p.category === cat).map(p => (
           <button key={p.id} className="preset-card" onClick={() => applyPreset(p)} title={p.description}>
-            <span className="preset-icon">{p.icon}</span>
+            <span className="preset-icon">{(() => { const I = presetIcon(p.id); return <I size={18} strokeWidth={1.6} /> })()}</span>
             <span className="preset-name">{p.name}</span>
             <span className="preset-desc">{p.description}</span>
           </button>
@@ -384,7 +386,7 @@ const LocationsTab: FC = () => {
           <Toggle value={showOutline} onChange={v => getState().set(() => ({ showOutline: v }), false)} label="Outline searched place" />
           <span className="muted">{area.name}</span>
           <div className="spacer" />
-          <button className="x-btn" title="Forget searched place" onClick={() => getState().set(() => ({ searchArea: null }), false)}>×</button>
+          <button className="x-btn" title="Forget searched place" aria-label="Forget searched place" onClick={() => getState().set(() => ({ searchArea: null }), false)}><X size={14} /></button>
         </div>
       )}
       {!searching && recent.length > 0 && (

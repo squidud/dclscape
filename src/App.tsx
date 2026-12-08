@@ -1,3 +1,4 @@
+import { UpdateNotice } from './ui/UpdateNotice'
 import { useEffect, useState, type FC } from 'react'
 import { hookWindowClose, newProject, openProject, saveProject } from './state/projectFile'
 
@@ -111,6 +112,7 @@ const App: FC = () => {
       {lensEditor && <LensEditor />}
       {exportOpen && <ExportDialog />}
       {tourOpen && <Onboarding onClose={closeTour} />}
+      <UpdateNotice />
     </div>
   )
 }

@@ -1,6 +1,6 @@
 [package]
 name = "dclscape"
-version = "0.5.0"
+version = "0.5.4"
 description = "DCLScape"
 authors = ["you"]
 license = ""
@@ -24,11 +24,18 @@ log = "0.4"
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 
 [target.'cfg(windows)'.dependencies]
 # same versions tauri already pulls in (see Cargo.lock), for the WebView2 crash hook
 webview2-com = "0.39"
 windows = "0.62"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# same versions wry already pulls in (see Cargo.lock), for the pointer-lock grant
+objc2 = "0.6"
+block2 = "0.6"
 
 [profile.release]
 opt-level = 3

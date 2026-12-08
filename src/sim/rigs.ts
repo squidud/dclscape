@@ -16,8 +16,6 @@ export interface RigSpec {
   name: string
   kind: RigKind
   description: string
-  /** what the chase view draws */
-  model: 'quad-small' | 'quad' | 'octo' | 'fpv' | 'whoop' | 'heli' | 'none'
   // --- flight envelope ---------------------------------------------------
   /** m/s per speed mode [cine, normal, sport] */
   speeds: [number, number, number]
@@ -60,7 +58,7 @@ export interface RigSpec {
   defaultTilt: number
 }
 
-const base: Omit<RigSpec, 'id' | 'name' | 'kind' | 'description' | 'model'> = {
+const base: Omit<RigSpec, 'id' | 'name' | 'kind' | 'description'> = {
   speeds: [5, 12, 18], climb: 5, descent: 3, accel: 6, response: 0.6, yawRate: 90, maxTilt: 30, mass: 0.9, dragArea: 0.05,
   holdFreq: 1.1, holdDamping: 0.8, wander: 0.25, stabilisation: 1, gimbalHz: 18, backlash: 0.01, rollLeak: 0, uptilt: 0,
   vibHz: 180, vibAmp: 0.4, isolation: 0.9, operator: 0, defaultTilt: -12,
@@ -68,63 +66,63 @@ const base: Omit<RigSpec, 'id' | 'name' | 'kind' | 'description' | 'model'> = {
 
 export const RIGS: RigSpec[] = [
   {
-    ...base, id: 'virtual', name: 'Virtual Camera', kind: 'virtual', model: 'none',
+    ...base, id: 'virtual', name: 'Virtual Camera', kind: 'virtual',
     description: 'A mathematically perfect camera with no mass, no wind, no vibration. Flies like a smooth free-look camera.',
     speeds: [10, 40, 200], climb: 30, descent: 30, accel: 40, response: 0.35, yawRate: 70, stabilisation: 1, vibAmp: 0, wander: 0, dragArea: 0,
   },
   {
-    ...base, id: 'toy-quad', name: 'Toy Camera Drone', kind: 'multirotor', model: 'quad-small',
+    ...base, id: 'toy-quad', name: 'Toy Camera Drone', kind: 'multirotor',
     description: '~100 g toy quad with a fixed, unstabilised camera. Wanders in hover, wobbles with wind, jello from the props.',
     speeds: [2, 5, 8], climb: 2, descent: 1.5, accel: 4, response: 0.35, yawRate: 120, maxTilt: 25, mass: 0.1, dragArea: 0.008,
     holdFreq: 0.7, holdDamping: 0.45, wander: 1.4, stabilisation: 0.15, gimbalHz: 4, backlash: 0.25, rollLeak: 0.9,
     vibHz: 260, vibAmp: 1.6, isolation: 0.2, defaultTilt: -8,
   },
   {
-    ...base, id: 'budget-quad', name: 'Budget GPS Drone (2-axis + EIS)', kind: 'multirotor', model: 'quad-small',
+    ...base, id: 'budget-quad', name: 'Budget GPS Drone (2-axis + EIS)', kind: 'multirotor',
     description: 'Entry-level foldable with a 2-axis gimbal and electronic yaw stabilisation. Decent, but yaw twitches and wind shows.',
     speeds: [3, 8, 12], climb: 3, descent: 2, accel: 5, response: 0.45, yawRate: 80, maxTilt: 25, mass: 0.25, dragArea: 0.02,
     holdFreq: 0.9, holdDamping: 0.6, wander: 0.8, stabilisation: 0.85, gimbalHz: 10, backlash: 0.08, rollLeak: 0.15,
     vibHz: 220, vibAmp: 1.0, isolation: 0.55,
   },
   {
-    ...base, id: 'mini-quad', name: 'Mini Drone · 3-axis (<250 g)', kind: 'multirotor', model: 'quad-small',
+    ...base, id: 'mini-quad', name: 'Mini Drone · 3-axis (<250 g)', kind: 'multirotor',
     description: 'Sub-250 g folding drone with a real 3-axis gimbal. Light enough that gusts push it around.',
     speeds: [3, 10, 16], climb: 4, descent: 3, accel: 6, response: 0.5, mass: 0.249, dragArea: 0.022,
     holdFreq: 1.0, holdDamping: 0.7, wander: 0.4, gimbalHz: 14, backlash: 0.02, vibHz: 230, vibAmp: 0.6,
   },
   {
-    ...base, id: 'gimbal-pro', name: 'Pro Drone · 3-axis', kind: 'multirotor', model: 'quad',
+    ...base, id: 'gimbal-pro', name: 'Pro Drone · 3-axis', kind: 'multirotor',
     description: 'Prosumer 4/3" drone. Stable hover, gentle wind float, gimbal settles with tiny overshoot.',
     speeds: [3, 15, 21], climb: 6, descent: 6, accel: 7, response: 0.55, mass: 0.95, dragArea: 0.045,
   },
   {
-    ...base, id: 'cine-octo', name: 'Heavy-Lift Cine Octocopter', kind: 'multirotor', model: 'octo',
+    ...base, id: 'cine-octo', name: 'Heavy-Lift Cine Octocopter', kind: 'multirotor',
     description: '15 kg octo with a cinema camera on a stabilised head. Heavy, slow to change direction, very stable.',
     speeds: [4, 12, 20], climb: 5, descent: 4, accel: 3.5, response: 1.0, yawRate: 45, maxTilt: 25, mass: 15, dragArea: 0.35,
     holdFreq: 0.8, holdDamping: 0.9, wander: 0.2, gimbalHz: 25, backlash: 0.005, vibHz: 95, vibAmp: 0.35, isolation: 0.95,
   },
   {
-    ...base, id: 'fpv-cinewhoop', name: 'FPV Cinewhoop', kind: 'fpv', model: 'whoop',
+    ...base, id: 'fpv-cinewhoop', name: 'FPV Cinewhoop', kind: 'fpv',
     description: 'Ducted 3" FPV with a hard-mounted camera and in-camera stabilisation. Banks into turns, floaty, close-proximity.',
     speeds: [4, 10, 16], climb: 6, descent: 6, accel: 9, response: 0.35, yawRate: 220, maxTilt: 40, mass: 0.35, dragArea: 0.03,
     holdFreq: 0, holdDamping: 0.5, wander: 0, stabilisation: 0.55, gimbalHz: 6, backlash: 0, rollLeak: 0.35, uptilt: 10,
     vibHz: 320, vibAmp: 0.8, isolation: 0.6, defaultTilt: 0,
   },
   {
-    ...base, id: 'fpv-freestyle', name: 'FPV Freestyle 5"', kind: 'fpv', model: 'fpv',
+    ...base, id: 'fpv-freestyle', name: 'FPV Freestyle 5"', kind: 'fpv',
     description: 'Aggressive 5" quad, camera bolted to the frame at 30° uptilt. Every bank and punch shows in the image.',
     speeds: [10, 25, 40], climb: 15, descent: 12, accel: 25, response: 0.2, yawRate: 400, maxTilt: 65, mass: 0.65, dragArea: 0.025,
     holdFreq: 0, holdDamping: 0.4, wander: 0, stabilisation: 0, gimbalHz: 1, backlash: 0, rollLeak: 1, uptilt: 30,
     vibHz: 420, vibAmp: 1.4, isolation: 0.35, defaultTilt: 0,
   },
   {
-    ...base, id: 'heli-gimbal', name: 'Helicopter · Stabilised Gimbal', kind: 'heli', model: 'heli',
+    ...base, id: 'heli-gimbal', name: 'Helicopter · Stabilised Gimbal', kind: 'heli',
     description: 'Gyro-stabilised nose gimbal on a twin-engine helicopter. Huge inertia, coordinated banking, faint 2-per-rev float.',
     speeds: [15, 45, 70], climb: 8, descent: 8, accel: 3, response: 1.6, yawRate: 20, maxTilt: 30, mass: 2500, dragArea: 2.5,
     holdFreq: 0.35, holdDamping: 0.6, wander: 1.5, stabilisation: 1, gimbalHz: 30, backlash: 0.003, vibHz: 12, vibAmp: 0.25, isolation: 0.97, defaultTilt: -15,
   },
   {
-    ...base, id: 'heli-door', name: 'Helicopter · Doors-Off Handheld', kind: 'handheld', model: 'heli',
+    ...base, id: 'heli-door', name: 'Helicopter · Doors-Off Handheld', kind: 'handheld',
     description: 'Operator in the open door with a handheld camera. Rotor shudder, breathing, organic reframing.',
     speeds: [15, 40, 60], climb: 8, descent: 8, accel: 3, response: 1.6, yawRate: 20, maxTilt: 30, mass: 2500, dragArea: 2.5,
     holdFreq: 0.35, holdDamping: 0.6, wander: 1.5, stabilisation: 0.2, gimbalHz: 3, backlash: 0, rollLeak: 0.25, vibHz: 12, vibAmp: 0.35, isolation: 0.5,

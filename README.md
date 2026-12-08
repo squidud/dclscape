@@ -10,11 +10,13 @@ Install the platform build tools for Tauri, Node.js 24 or newer, and Rust 1.92 o
 - `npm run build` compiles the frontend, embeds it in the desktop executable, and creates the installer for the current platform. Windows builds produce an NSIS installer.
 - `npm run dev` and `npm run build:web` run or build the browser frontend on its own.
 
-## Build the macOS installer
+## Releases and updates
 
-On a Mac with Apple's Command Line Tools, Node.js, and Rust via rustup, open **Build for Mac.command**. It installs the locked dependencies, builds a universal app for Apple silicon and Intel, checks both architectures and the app signature, verifies the disk image, and reveals the DMG in Finder.
+Releases are built by the **Release** GitHub Actions workflow (run it by hand from the Actions tab). It builds a universal macOS DMG and a Windows NSIS installer for the version in `package.json`, signs the update bundles, and publishes them with a `latest.json` manifest as release `v<version>`. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` first. An optional `RELEASE_NOTES.md` in the repository root becomes the release notes and the text shown in the in-app update notice.
 
-The local build uses an ad-hoc signature. A public, notarized release needs a Developer ID and Apple notarization credentials. [Tauri macOS code signing](https://v2.tauri.app/distribute/sign/macos/)
+Installed copies check that manifest at startup and offer **Update**, **Skip this version** or **Not now**. The workflow signs update bundles with the `TAURI_SIGNING_PRIVATE_KEY` repository secret, which must match the public key in `src-tauri/tauri.conf.json`; without it, updates can't be verified and the build fails. [Tauri updater](https://v2.tauri.app/plugin/updater/)
+
+The macOS app is ad-hoc signed, so the first launch needs right-click > Open. A notarized build needs a Developer ID and Apple notarization credentials. [Tauri macOS code signing](https://v2.tauri.app/distribute/sign/macos/)
 
 ## Projects, shots, and captures
 
@@ -26,4 +28,3 @@ Created scans appear in the project’s capture library. **Align to map** refine
 
 Use **Save portable project** to write one `.dclscape` file containing the project and managed PLY scans. Open it from **Project & Shots** on another machine. Ordinary JSON remains available for lightweight project saves. **Save PLY** and **Relink** also work for individual scans.
 
-The manual GitHub Actions macOS build verifies the app signature, universal executable, and DMG and saves the disk image as a workflow artifact. Run it from a repository hosting this checkout, or use the local Mac build script.
