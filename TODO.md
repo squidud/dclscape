@@ -23,7 +23,7 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - A new "Settling traffic" note shows while re-measured road heights in view move by more than 2.5 m (finer tiles arrived), until 1.5 s after the last move (`groundStatus.refining`). Sampling runs at the fast budget meanwhile.
   - Exports also wait up to 4 s per frame for settling.
   - Not visible in the sandbox (no key); check on the user's shot (built, not verified).
-  - Open question: hide cars while their road height is still settling, instead of only flagging it.
+  - Decided (user, 2026-12-08): keep the indicator only. Don't hide cars while their road height settles.
 
 ## 0.5.6 (2026-12-08)
 
