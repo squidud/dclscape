@@ -1,30 +1,99 @@
 # DCLScape
 
-DCLScape is a Tauri desktop app for planning and rendering aerial camera shots. The viewport uses WebGL 2. Choose a map provider in **Source** to load city geometry.
+Fly a virtual drone over photoreal 3D cities and landscapes, and render the shot like a real camera.
 
-## Desktop development
+- Real places from Google Photorealistic 3D Tiles, Cesium ion or any 3D Tiles URL.
+- Physical sky, sun, clouds, haze, rain, snow and lightning, set to any date and time.
+- Real camera bodies and lenses: exposure, depth of field, motion blur, lens flare, sensor noise.
+- Keyframed camera moves, flight presets, birds, aircraft and road traffic.
+- Export MP4, PNG or EXR, including camera log formats (S-Log3, LogC3, V-Log, Apple Log, ACEScct) for grading.
 
-Install the platform build tools for Tauri, Node.js 24 or newer, and Rust 1.92 or newer. Run `npm ci` in the project folder.
+## Install
 
-- `npm start` opens the local desktop app in development mode and starts its frontend on port 5178.
-- `npm run build` compiles the frontend, embeds it in the desktop executable, and creates the installer for the current platform. Windows builds produce an NSIS installer.
-- `npm run dev` and `npm run build:web` run or build the browser frontend on its own.
+Download the latest release from the [Releases page](https://github.com/squidud/dclscape/releases/latest).
 
-## Releases and updates
+- **Windows:** run `DCLScape_<version>_x64-setup.exe`.
+- **macOS:** open the `.dmg` and drag DCLScape to Applications. The first time, right-click the app and choose **Open**.
 
-Releases are built by the **Release** GitHub Actions workflow (run it by hand from the Actions tab). It builds a universal macOS DMG and a Windows NSIS installer for the version in `package.json`, signs the update bundles, and publishes them with a `latest.json` manifest as release `v<version>`. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` first. An optional `RELEASE_NOTES.md` in the repository root becomes the release notes and the text shown in the in-app update notice.
+The app updates itself when a new version is out.
 
-Installed copies check that manifest at startup and offer **Update**, **Skip this version** or **Not now**. The workflow signs update bundles with the `TAURI_SIGNING_PRIVATE_KEY` repository secret, which must match the public key in `src-tauri/tauri.conf.json`; without it, updates can't be verified and the build fails. [Tauri updater](https://v2.tauri.app/plugin/updater/)
+You also need a map key. Either:
 
-The macOS app is ad-hoc signed, so the first launch needs right-click > Open. A notarized build needs a Developer ID and Apple notarization credentials. [Tauri macOS code signing](https://v2.tauri.app/distribute/sign/macos/)
+- a **Google Maps API key** with the Map Tiles API enabled ([how to get one](https://developers.google.com/maps/documentation/tile/get-api-key)), or
+- a **Cesium ion token** ([free account](https://ion.cesium.com/signup)).
 
-## Projects, shots, and captures
+Paste it under **Source** (left panel) or in **Settings** (gear icon or Ctrl+,). It stays on your computer and is never saved in project files.
 
-Open **Project & Shots** to assemble a multi-shot project. Existing DCLScape shot files open as one-shot projects. Use **Save shot settings** in the render dialog to configure a shot for **Batch Render**. The queue uses numbered filenames in the selected output folder.
+## User guide
 
-Under **Source → Create Splat**, look up an address or enter latitude and longitude, confirm the map location, and choose overlapping photos or a video. For local reconstruction, make the COLMAP 4.2 executable and either OpenSplat or Brush available on the app’s PATH. Video and HEIC also use FFmpeg. Start with at least five overlapping views and include the sides of the building you want to see. [COLMAP commands](https://colmap.github.io/cli.html) · [OpenSplat installation](https://github.com/WebODM/OpenSplat) · [Brush releases](https://github.com/ArthurBrussee/brush/releases)
+### Layout
 
-Created scans appear in the project’s capture library. **Align to map** refines an approximate placement where enough distinct surfaces match. Use position, heading, scale, or opacity to help line up a scan before retrying. **Match map colors** estimates RGB gains where the map supplies readable texture pixels. Feather the seam with **Feather edges** and orbit the view to check it before rendering.
+| Area | What it's for |
+| --- | --- |
+| Left panel | **Presets** (camera moves), **Locations** (search any place), **Splats**, **Source** (map provider and key) |
+| Viewport | The live camera view. Right-click for quick actions. |
+| Right panel | **Camera**, **Lens**, **Flight**, **Simulation** (time, weather, birds, traffic), **Output** |
+| Timeline | Playhead, keyframes and the flight path |
+| Top bar | Project & Shots, Save, Undo/Redo, Settings, Render still, Export |
 
-Use **Save portable project** to write one `.dclscape` file containing the project and managed PLY scans. Open it from **Project & Shots** on another machine. Ordinary JSON remains available for lightweight project saves. **Save PLY** and **Relink** also work for individual scans.
+### Make a shot
 
+1. **Locations:** search for a place and jump there.
+2. **Fly:** click the viewport to take control, then move with the keys below. Press Esc to let go.
+3. **Key it:** move the playhead, frame the shot and press **K**. Repeat. Or pick a move from **Presets**.
+4. **Look:** set time of day and weather in **Simulation**, and camera and lens in **Camera** and **Lens**.
+5. **Render:** **Export** for the whole shot, or **Render still** for one frame.
+
+### Flying
+
+| Key | Action |
+| --- | --- |
+| W A S D | Forward, left, back, right |
+| E / Q | Up / down |
+| Mouse | Look |
+| Shift | Faster |
+| 1 2 3 | Speed range |
+| [ ] | Fine speed |
+| R | Record the flight as keyframes |
+| Esc | Release the mouse |
+
+Use **Orbit** in the viewport toolbar to look around a subject with the mouse instead.
+
+### Birds and aircraft
+
+**Simulation → Placed Birds & Aircraft:** click **Place flock** or **Place aircraft**, then click in the view.
+
+- Scroll to change height. Drag when placing an aircraft to aim it.
+- Shift-click to place several. Esc to stop.
+- Each item has a card for type, height, flock size, heading and when it passes overhead.
+- Markers show where items are. A mountain icon means terrain hides it from the camera.
+
+### Shortcuts
+
+| Key | Action |
+| --- | --- |
+| Space | Play / pause |
+| K | Key the camera at the playhead |
+| F | Focus tool: click to focus |
+| , / . | Previous / next frame |
+| ↑ / ↓ | Next / previous keyframe |
+| Home / End | Start / end |
+| Delete | Delete selected keyframes |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
+| Ctrl+S / Ctrl+Shift+S | Save / Save as |
+| Ctrl+O / Ctrl+N | Open / new project |
+| Ctrl+, | Settings |
+
+### Projects
+
+**Project & Shots** holds several shots in one project and renders them as a batch. **Save portable project** writes a single `.dclscape` file with any splat scans included, to move a project to another computer.
+
+## Building from source
+
+Needs Node.js 24+, Rust 1.92+ and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+```
+npm ci
+npm start        # run the desktop app in development
+npm run build    # build the installer for this platform
+```
