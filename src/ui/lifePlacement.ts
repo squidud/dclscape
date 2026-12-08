@@ -292,3 +292,15 @@ export function lifeWheel(e: React.WheelEvent<HTMLElement>): void {
 export function lifePointerLeave(): void {
   if (drag == null) lifeDraft.cur = null
 }
+
+/** Place a new flock or aircraft at a point in the view in one step (context menu). */
+export function placeLifeAt(el: HTMLElement, clientX: number, clientY: number, kind: LifeKind): boolean {
+  const st = getState()
+  if (st.ui.placeLifeId != null) st.setUI({ placeLifeId: null })
+  heightOverride = null
+  const d = draftAt(el, clientX, clientY, kind)
+  if (d == null) return false
+  commit(d, false)
+  st.setUI({ status: `Placed ${typeLabel(kind, d.type).toLowerCase()}` })
+  return true
+}

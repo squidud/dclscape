@@ -11,6 +11,7 @@ import { PARAMS, PARAM_MAP, evaluateTrack, formatTimecode, type Interp, type Key
 import { cameraKeyTimes, jumpToKey, keyCameraPose } from './RightPanel'
 import { runtime } from '../state/runtime'
 import { FlightPath } from './FlightPath'
+import { copyKeys, keyMenu, laneMenu, pasteKeys, trackMenu } from './menus'
 
 const NO_KEYS: Keyframe[] = []
 const LABEL_W = 170
@@ -128,7 +129,8 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
   }
 
   return (
-    <svg className="curves" width={width} height={height} onPointerDown={startBox}>
+    <svg className="curves" width={width} height={height} onPointerDown={startBox}
+      onContextMenu={e => { if ((e.target as Element).closest('.ckey') == null) laneMenu(e, tFromX(e.clientX - e.currentTarget.getBoundingClientRect().left), param) }}>
       {[0.25, 0.5, 0.75].map(f => <line key={f} x1={0} x2={width} y1={height * f} y2={height * f} className="grid" />)}
       <text x={4} y={12} className="axis">{hi.toFixed(2)}{def?.unit}</text>
       <text x={4} y={height - 4} className="axis">{lo.toFixed(2)}{def?.unit}</text>
@@ -137,6 +139,7 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
         <rect
           key={k.id} x={x(k.t) - 5} y={y(k.v) - 5} width={10} height={10} transform={`rotate(45 ${x(k.t)} ${y(k.v)})`}
           className={`ckey ${selected.includes(`${param}:${k.id}`) ? 'sel' : ''}`} onPointerDown={e => dragKey(e, k)}
+          onContextMenu={e => keyMenu(e, [`${param}:${k.id}`], { param })}
         />
       ))}
       {box != null && <rect className="cmarquee" x={Math.min(box.x0, box.x1)} y={Math.min(box.y0, box.y1)} width={Math.abs(box.x1 - box.x0)} height={Math.abs(box.y1 - box.y0)} />}
@@ -161,6 +164,20 @@ export const Timeline: FC = () => {
   const groups = [...new Set(animated.map(p => p.group))]
   const selectedRef = ui.selectedKeys[0]
   const selectedKey = selectedRef != null ? tracks[selectedRef.split(':')[0]]?.find(k => k.id === selectedRef.split(':')[1]) : undefined
+
+  // Ctrl+C / Ctrl+V copy and paste keys (paste lands at the playhead)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return
+      if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]') != null) return
+      if (document.querySelector('[aria-modal="true"], .ctx-menu') != null) return
+      const k = e.key.toLowerCase()
+      if (k === 'c' && getState().ui.selectedKeys.length > 0) { e.preventDefault(); copyKeys() }
+      else if (k === 'v') { e.preventDefault(); pasteKeys() }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // scrubbing snaps to keys within ~6 px (hold Shift to scrub freely)
   const scrub = (t: number, free: boolean): void => {
@@ -272,7 +289,13 @@ export const Timeline: FC = () => {
 
   const setInterp = (interp: Interp): void => {
     const st = getState()
-    st.ui.selectedKeys.forEach(ref => { const [p, id] = ref.split(':'); st.setKey(p, id, { interp }) })
+    st.patchKeys(st.ui.selectedKeys, { interp })
+  }
+
+  const laneAt = (e: React.MouseEvent<HTMLElement>, param?: string): void => {
+    if (e.target !== e.currentTarget && (e.target as HTMLElement).classList.contains('seg') === false) return
+    const r = e.currentTarget.getBoundingClientRect()
+    laneMenu(e, Math.max(0, Math.min(duration, tFromX(e.clientX - r.left))), param)
   }
 
   const onCamKey = cameraKeyTimes().some(k => Math.abs(k - ui.time) < 0.55 / fps)
@@ -325,10 +348,10 @@ export const Timeline: FC = () => {
           {animated.length > 0 && (
             <div className="row summary-row">
               <div className="label" style={{ width: LABEL_W }} title="Every key in the shot. Drag a diamond to move everything keyed at that moment."><Diamond size={10} fill="currentColor" /> Summary</div>
-              <div className="lane" style={{ width }}>
+              <div className="lane" style={{ width }} onContextMenu={e => laneAt(e)}>
                 {timesOf(animated.map(p => p.id)).map(t => {
                   const refs = keysAt(animated.map(p => p.id), t)
-                  return <i key={t} className={`sum ${sumClass(refs)}`} style={{ left: x(t) }} title={`${refs.length} keys @ ${t.toFixed(2)}s`} onPointerDown={e => grab(e, refs)} onDoubleClick={() => setUI({ time: t, playing: false })} />
+                  return <i key={t} className={`sum ${sumClass(refs)}`} style={{ left: x(t) }} title={`${refs.length} keys @ ${t.toFixed(2)}s`} onPointerDown={e => grab(e, refs)} onContextMenu={e => keyMenu(e, refs)} onDoubleClick={() => setUI({ time: t, playing: false })} />
                 })}
               </div>
             </div>
@@ -339,27 +362,27 @@ export const Timeline: FC = () => {
             <div key={g} className="group">
               <div className="row group-row">
                 <div className="label" style={{ width: LABEL_W }} onClick={() => setCollapsed(c => ({ ...c, [g]: !(c[g] ?? false) }))}>{collapsed[g] === true ? <ChevronRight size={12} /> : <ChevronDown size={12} />} {g}</div>
-                <div className="lane" style={{ width }}>
+                <div className="lane" style={{ width }} onContextMenu={e => laneAt(e)}>
                   {timesOf(gp).map(t => {
                     const refs = keysAt(gp, t)
-                    return <i key={t} className={`sum ${sumClass(refs)}`} style={{ left: x(t) }} title={`${g}: ${refs.length} keys @ ${t.toFixed(2)}s`} onPointerDown={e => grab(e, refs)} onDoubleClick={() => setUI({ time: t, playing: false })} />
+                    return <i key={t} className={`sum ${sumClass(refs)}`} style={{ left: x(t) }} title={`${g}: ${refs.length} keys @ ${t.toFixed(2)}s`} onPointerDown={e => grab(e, refs)} onContextMenu={e => keyMenu(e, refs)} onDoubleClick={() => setUI({ time: t, playing: false })} />
                   })}
                 </div>
               </div>
               {collapsed[g] !== true && animated.filter(p => p.group === g).map(p => (
                 <div key={p.id} className={`row ${ui.selectedParam === p.id ? 'selrow' : ''}`}>
-                  <div className="label" style={{ width: LABEL_W }} onClick={() => setUI({ selectedParam: p.id })}>
+                  <div className="label" style={{ width: LABEL_W }} onClick={() => setUI({ selectedParam: p.id })} onContextMenu={e => trackMenu(e, p.id)}>
                     <span className="swatch" style={{ background: p.color }} />{p.label}
                     <button className="x" title="Clear track" aria-label="Clear track" onClick={e => { e.stopPropagation(); getState().clearTrack(p.id) }}><X size={12} /></button>
                   </div>
-                  <div className="lane" style={{ width }}>
+                  <div className="lane" style={{ width }} onContextMenu={e => laneAt(e, p.id)}>
                     {tracks[p.id].map((k, i) => {
                       const next = tracks[p.id][i + 1]
                       return next != null ? <i key={`seg${k.id}`} className={`seg ${k.interp}`} style={{ left: x(k.t), width: x(next.t) - x(k.t), background: p.color }} /> : null
                     })}
                     {tracks[p.id].map(k => {
                       const ref = `${p.id}:${k.id}`
-                      return <b key={k.id} className={`key ${k.interp} ${ui.selectedKeys.includes(ref) ? 'sel' : ''}`} style={{ left: x(k.t), borderColor: p.color }} title={`${p.label} ${k.v.toFixed(3)} @ ${k.t.toFixed(2)}s (${k.interp}) · Alt+click: whole column`} onPointerDown={e => grab(e, e.altKey ? keysAt(animated.map(p => p.id), k.t) : [ref], p.id)} onDoubleClick={() => setUI({ time: k.t, playing: false })} />
+                      return <b key={k.id} className={`key ${k.interp} ${ui.selectedKeys.includes(ref) ? 'sel' : ''}`} style={{ left: x(k.t), borderColor: p.color }} title={`${p.label} ${k.v.toFixed(3)} @ ${k.t.toFixed(2)}s (${k.interp}) · Alt+click: whole column`} onPointerDown={e => grab(e, e.altKey ? keysAt(animated.map(p => p.id), k.t) : [ref], p.id)} onContextMenu={e => keyMenu(e, [ref], { param: p.id })} onDoubleClick={() => setUI({ time: k.t, playing: false })} />
                     })}
                   </div>
                 </div>

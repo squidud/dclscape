@@ -15,6 +15,18 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
 
+## Context menus and Settings (2026-12-08, branch feat/context-menus-settings)
+
+- [ ] Right-click menus everywhere (user: professional desktop behaviour). One component, `src/ui/ContextMenu.tsx` (`openContextMenu(e, items)`): Lucide icons, separators, disabled items, shortcut hints, check marks, one level of submenus; arrows/Home/End/Enter/letter keys, Right/Left for submenus, Esc or a click elsewhere closes; clamped inside the window. The webview's own menu is suppressed app-wide except in text fields (they keep cut/copy/paste). Menu contents live in `src/ui/menus.tsx`.
+  - Timeline keys and summary diamonds: go to, Interpolation ▸, copy / paste at playhead / duplicate at playhead, select track / column, show in curves, delete. Lanes: add key here, paste here, move playhead. Track names: select all, curves, interpolation, clear track. Curves view too. Ctrl+C / Ctrl+V copy and paste keys (paste lands at the playhead).
+  - Viewport: place flock / aircraft here (one step, `placeLifeAt`), focus here, move AF point, set subject here, key camera, return to timeline camera, orbit/FPV, preview quality ▸, hide markers. A right-drag (orbit pan) or a locked pointer doesn't open it.
+  - Placed-item cards: Move, Duplicate (offset beside the original), Overhead at playhead (aircraft), Remove. Preset tiles: Apply, Apply in a new shot. Location tiles: Go here, Go here in a new shot. Shot rows and Batch Render rows in Project & Shots. The flight path editor's own menu now uses the shared component.
+  - Every project edit goes through the store (new `patchKeys`, `insertKeys`: one undo step each). Timeline's interpolation select is now one undo step for many keys (was one per key).
+  - Sandbox: all of the above checked, incl. keyboard navigation, submenu, undo of each edit, confirm, and clamping. Not checked in the desktop app or with real tiles (Focus here / Set subject here need tiles under the cursor).
+- [ ] App Settings (gear in the top bar, Ctrl+,): `src/state/settings.ts`, its own localStorage slot (`dclscape-settings`, sandbox `-sandbox`), never in a project. UI scale (desktop: webview zoom, needs the new `core:webview:allow-set-webview-zoom` capability, so a rebuild; browser: CSS zoom), units, preview quality on start, confirm before deleting (placed items, shots, whole tracks; themed confirm in `src/ui/confirm.tsx`), new-project fps / duration / resolution (via `defaultProject()`), autosave to the project file every N min (desktop, only once saved to a file; `src/state/autosave.ts`), check for updates on start + Check now. Map access: masked Google key / Cesium ion token fields that edit the project source (no undo step; Save still strips them).
+  - Imperial units only cover the HUD AGL, focus/subject status and the placement markers. Sliders, the flight path readout and inspector still show metres.
+  - Not checked in the desktop app: UI scale via webview zoom, autosave, Check now.
+
 ## 0.5.8 (2026-12-08)
 
 - [ ] Snow cover (user request): new keyframable "Snow Cover" (Time & Weather; the falling-snow slider is now "Snowfall").

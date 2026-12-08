@@ -1,4 +1,6 @@
-import { ArrowDown, ArrowUp } from 'lucide-react'
+import { ArrowDown, ArrowUp, CopyPlus, FolderOpen, Trash2 } from 'lucide-react'
+import { openContextMenu } from './ContextMenu'
+import { confirmDelete } from './confirm'
 import { useState, type FC } from 'react'
 import { addShot, currentProduction, deleteShot, moveShot, selectShot } from '../state/production'
 import { getState, useStore } from '../state/store'
@@ -52,7 +54,15 @@ export const ProjectsDialog: FC<Props> = ({ onClose, onNew, onOpen, onSave, onSa
           </div>
           <RenderQueue shots={production.shots} locked={rendererLocked} onRunning={setQueueRunning} />
           <div className="shot-list">
-            {production.shots.map((shot, i) => <div className="shot-row" key={shot.id}>
+            {production.shots.map((shot, i) => <div className="shot-row" key={shot.id} onContextMenu={e => openContextMenu(e, [
+              { label: 'Open', icon: FolderOpen, disabled: locked || shot.id === production.active, onSelect: () => selectShot(shot.id) },
+              { label: 'Duplicate', icon: CopyPlus, disabled: locked, onSelect: () => { selectShot(shot.id); addShot(true) } },
+              'sep',
+              { label: 'Move up', icon: ArrowUp, disabled: locked || i === 0, onSelect: () => moveShot(shot.id, -1) },
+              { label: 'Move down', icon: ArrowDown, disabled: locked || i === production.shots.length - 1, onSelect: () => moveShot(shot.id, 1) },
+              'sep',
+              { label: 'Delete', icon: Trash2, danger: true, disabled: locked || production.shots.length === 1, onSelect: () => confirmDelete(`Delete shot “${shot.project.name}”?`, () => deleteShot(shot.id)) },
+            ], shot.project.name)}>
               <button disabled={locked} className={shot.id === production.active ? 'on' : ''} onClick={() => selectShot(shot.id)}>Open</button>
               <input aria-label={`Shot ${i + 1} name`} value={shot.project.name} disabled={locked} onChange={e => {
                 const name = e.target.value

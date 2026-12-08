@@ -1,5 +1,7 @@
 import { useEffect, useState, type FC } from 'react'
 import { isTauri } from '../lib/native'
+import { getSettings } from '../state/settings'
+import { getState } from '../state/store'
 
 /** The version the user chose to skip; survives restarts (localStorage is mirrored to state.json). */
 const SKIP_KEY = 'dclscape.update.skipVersion'
@@ -27,18 +29,22 @@ export const UpdateNotice: FC = () => {
   useEffect(() => {
     if (!isTauri()) return
     let cancelled = false
-    // let the scene start loading before touching the network
-    const timer = window.setTimeout(() => {
+    const run = (manual: boolean): void => {
       void import('@tauri-apps/plugin-updater')
         .then(m => m.check())
         .then(update => {
-          if (cancelled || update == null) return
-          if (readSkip() === update.version) return
+          if (cancelled) return
+          if (update == null) { if (manual) getState().setUI({ status: `DCLScape is up to date (v${__APP_VERSION__})` }); return }
+          if (!manual && readSkip() === update.version) return
           setPhase({ kind: 'available', update })
         })
-        .catch(e => console.warn('update check failed', e))
-    }, 4000)
-    return () => { cancelled = true; window.clearTimeout(timer) }
+        .catch(e => { console.warn('update check failed', e); if (manual) getState().setUI({ status: 'Could not check for updates' }) })
+    }
+    // let the scene start loading before touching the network
+    const timer = getSettings().checkUpdates ? window.setTimeout(() => run(false), 4000) : undefined
+    const manual = (): void => run(true)
+    window.addEventListener('dclscape-check-updates', manual)
+    return () => { cancelled = true; window.clearTimeout(timer); window.removeEventListener('dclscape-check-updates', manual) }
   }, [])
 
   if (phase.kind === 'idle') return null

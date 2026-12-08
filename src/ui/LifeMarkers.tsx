@@ -8,6 +8,7 @@
 // drawn too: a ground dot and dashed stem, the loop the flock circles, or the
 // aircraft's track with its direction.
 
+import { fmtDistance, fmtHeight } from '../state/settings'
 import { useEffect, useState, type FC } from 'react'
 import { MountainSnow } from 'lucide-react'
 import { Raycaster, Vector3, type Camera, type PerspectiveCamera } from 'three'
@@ -126,7 +127,7 @@ function placedShape(cam: Camera, l: PlacedLife, n: number, state: Shape['state'
   const top = l.groundAlt + l.height
   const ground = project(cam, l.lon, l.lat, l.groundAlt)
   const spotAir = project(cam, l.lon, l.lat, top)
-  const name = `${typeLabel(l.kind, l.type)} · ${Math.round(l.height)} m`
+  const name = `${typeLabel(l.kind, l.type)} · ${fmtHeight(l.height)}`
   const notes: string[] = []
   let air: Pt | null = spotAir, spot: Pt | null = null, path: Pt[][] = [], arrow: Pt[] | null = null
   let now = geoToECEF(l.lon, l.lat, top, new Vector3())
@@ -173,8 +174,8 @@ function draftShape(cam: Camera, d: LifeDraft, moving: boolean): Shape {
   if (d.kind === 'birds') path = ring(cam, d, FLOCK_RADIUS, FLOCK_RADIUS * 0.6)
   else ({ path, arrow } = track(cam, d, 0))
   const what = typeLabel(d.kind, d.type)
-  const h = `${Math.round(d.height)} m above ground${d.raised ? ', clear of the roofs' : d.limited ? ' (look higher to place it higher)' : ''}`
-  const dist = d.dist >= 1000 ? `${(d.dist / 1000).toFixed(1)} km away` : `${Math.round(d.dist)} m away`
+  const h = `${fmtHeight(d.height)} above ground${d.raised ? ', clear of the roofs' : d.limited ? ' (look higher to place it higher)' : ''}`
+  const dist = `${fmtDistance(d.dist)} away`
   const act = d.kind === 'aircraft' ? (d.aiming ? 'release to place' : `${moving ? 'click to move here' : 'click to place'} · drag to aim · scroll for height`) : `${moving ? 'click to move here' : 'click to place'} · scroll for height`
   return { key: 'draft', state: 'draft', stem: ground != null && air != null ? [ground, air] : null, ground, air, spot: null, path, arrow, label: `${what} · ${h}`, sub: `${dist} · ${act}`, faint: false, hidden: false }
 }

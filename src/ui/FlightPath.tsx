@@ -7,7 +7,8 @@
 // and every edit is one undo step. The path is drawn by evaluating the real
 // tracks, exactly as the camera does.
 
-import { Crosshair, LocateFixed, Maximize, Minus, Mountain, Plus } from 'lucide-react'
+import { Clock, Crosshair, Diamond, ListChecks, LocateFixed, Maximize, Minus, Mountain, Plus, Spline, Trash2 } from 'lucide-react'
+import { openContextMenu } from './ContextMenu'
 import { useEffect, useId, useMemo, useRef, useState, type FC } from 'react'
 import { distanceMeters, enu, geoToECEF, offsetGeo, readPose } from '../lib/geo'
 import { evaluateTrack, PARAM_MAP, upsertKey, type Interp, type Keyframe, type Tracks } from '../lib/timeline'
@@ -33,7 +34,6 @@ type XY = { x: number; y: number }
 type View = { cx: number; cy: number; s: number }
 interface Sample { t: number; x: number; y: number; lon: number; lat: number; alt: number; d: number }
 interface CamKey { t: number; refs: string[]; interp: Interp; lon: number; lat: number; alt: number; heading: number; pitch: number; x: number; y: number }
-interface Menu { x: number; y: number; key: CamKey | null; at: XY | null }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v))
 const DEG = Math.PI / 180
@@ -138,7 +138,6 @@ export const FlightPath: FC = () => {
   const [follow, setFollow] = useState(false)
   const [showProfile, setShowProfile] = useState(true)
   const [box, setBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
-  const [menu, setMenu] = useState<Menu | null>(null)
   const [dragging, setDragging] = useState(false)
   const [ground, setGround] = useState<{ d: number; alt: number }[]>([])
   const eps = 0.5 / fps
@@ -413,7 +412,6 @@ export const FlightPath: FC = () => {
 
   const onPlanDown = (e: React.PointerEvent): void => {
     rootRef.current?.focus({ preventScroll: true })
-    setMenu(null)
     const p0 = localPt(e)
     // pan: middle button, or Alt/Space-free left drag with Alt
     if (e.button === 1 || (e.button === 0 && e.altKey)) {
@@ -440,7 +438,6 @@ export const FlightPath: FC = () => {
   const onCamKeyDown = (e: React.PointerEvent, k: CamKey): void => {
     e.stopPropagation()
     rootRef.current?.focus({ preventScroll: true })
-    setMenu(null)
     if (e.button === 1 || e.altKey) { onPlanDown(e); return }
     if (e.button !== 0) return
     if (!pick(k.refs, e)) return
@@ -515,12 +512,28 @@ export const FlightPath: FC = () => {
   }
 
   const onContext = (e: React.MouseEvent, k: CamKey | null): void => {
-    e.preventDefault()
-    e.stopPropagation()
-    const r = rootRef.current!.getBoundingClientRect()
-    if (k != null && selState(k) === '') st().setUI({ selectedKeys: k.refs })
     const p = localPt(e)
-    setMenu({ x: e.clientX - r.left, y: e.clientY - r.top, key: k, at: toWorld(p.x, p.y) })
+    const at = toWorld(p.x, p.y)
+    if (k != null) {
+      const refs = selState(k) !== '' ? selected.flatMap(c => c.refs) : k.refs
+      if (selState(k) === '') st().setUI({ selectedKeys: k.refs })
+      openContextMenu(e, [
+        { label: `Go to key (${fmt(k.t)})`, icon: Clock, onSelect: () => setTime(k.t) },
+        { label: 'Interpolation', icon: Spline, submenu: INTERPS.map(i => ({ label: i.label, checked: k.interp === i.value, onSelect: () => setInterp(refs, i.value) })) },
+        'sep',
+        { label: 'Frame selected', icon: Crosshair, shortcut: 'F', onSelect: () => frameSelected() },
+        'sep',
+        { label: 'Delete', icon: Trash2, shortcut: 'Del', danger: true, onSelect: () => st().removeKeys(refs) },
+      ], `Camera key · ${fmt(k.t)}`)
+      return
+    }
+    openContextMenu(e, [
+      { label: `Key camera here at ${fmt(time)}`, icon: Diamond, onSelect: () => addKeyAt(at) },
+      { label: 'Select all', icon: ListChecks, shortcut: 'Ctrl+A', onSelect: () => st().setUI({ selectedKeys: camKeys.flatMap(c => c.refs) }) },
+      'sep',
+      { label: 'Frame all', icon: Maximize, shortcut: 'A', onSelect: () => frameAll() },
+      { label: follow ? 'Stop following' : 'Follow camera', icon: LocateFixed, shortcut: 'L', onSelect: () => setFollow(f => !f) },
+    ])
   }
 
   // keyboard: pane-local shortcuts; everything else (Delete, Space, K, ↑/↓, Ctrl+Z…) stays global
@@ -533,7 +546,7 @@ export const FlightPath: FC = () => {
     else if (mod) used = false
     else if (k === 'f') frameSelected()
     else if (k === 'a') frameAll()
-    else if (k === 'escape') { if (menu != null) setMenu(null); else st().setUI({ selectedKeys: [] }) }
+    else if (k === 'escape') st().setUI({ selectedKeys: [] })
     else if (k === '+' || k === '=') zoomBy(1.4)
     else if (k === '-' || k === '_') zoomBy(1 / 1.4)
     else if (k === 'l') setFollow(f => !f)
@@ -541,12 +554,6 @@ export const FlightPath: FC = () => {
     if (used) { e.preventDefault(); e.stopPropagation() }
   }
 
-  useEffect(() => {
-    if (menu == null) return
-    const close = (ev: PointerEvent): void => { if (!(ev.target instanceof Element && ev.target.closest('.fp-menu') != null)) setMenu(null) }
-    window.addEventListener('pointerdown', close, true)
-    return () => window.removeEventListener('pointerdown', close, true)
-  }, [menu])
 
   // ---- drawing -------------------------------------------------------------
   const placed = path.map(toScreen)
@@ -627,7 +634,6 @@ export const FlightPath: FC = () => {
   const onProfKeyDown = (e: React.PointerEvent, k: CamKey): void => {
     e.stopPropagation()
     rootRef.current?.focus({ preventScroll: true })
-    setMenu(null)
     if (e.button !== 0) return
     if (!pick(k.refs, e)) return
     setTime(k.t)
@@ -647,7 +653,6 @@ export const FlightPath: FC = () => {
   }
   const onProfDown = (e: React.PointerEvent): void => {
     rootRef.current?.focus({ preventScroll: true })
-    setMenu(null)
     if (e.button !== 0) return
     const r = profRef.current!.getBoundingClientRect()
     const at = (cx: number): void => {
@@ -667,7 +672,6 @@ export const FlightPath: FC = () => {
   const selRefs = selected.flatMap(k => k.refs)
   const interpOf = (list: CamKey[]): Interp | '' => (list.every(k => k.interp === list[0]?.interp) ? list[0]?.interp ?? '' : '')
 
-  const menuKeyRefs = menu?.key != null ? (selState(menu.key) !== '' ? selRefs : menu.key.refs) : []
 
   return (
     <div className="flight-path" ref={rootRef} tabIndex={0} onKeyDown={onPaneKey} role="application" aria-label="Flight path editor">
@@ -800,24 +804,6 @@ export const FlightPath: FC = () => {
         </>}
       </div>
 
-      {menu != null && (
-        <div className="fp-menu" style={{ left: menu.x, top: menu.y }} role="menu" onContextMenu={e => e.preventDefault()}>
-          {menu.key != null ? <>
-            <button role="menuitem" onClick={() => { setTime(menu.key!.t); setMenu(null) }}>Go to key ({fmt(menu.key.t)})</button>
-            <div className="sep" />
-            {INTERPS.map(i => <button key={i.value} role="menuitem" onClick={() => { setInterp(menuKeyRefs, i.value); setMenu(null) }}>{i.label}</button>)}
-            <div className="sep" />
-            <button role="menuitem" onClick={() => { frameSelected(); setMenu(null) }}>Frame selected <kbd>F</kbd></button>
-            <button role="menuitem" className="danger" onClick={() => { st().removeKeys(menuKeyRefs); setMenu(null) }}>Delete <kbd>Del</kbd></button>
-          </> : <>
-            <button role="menuitem" onClick={() => { if (menu.at != null) addKeyAt(menu.at); setMenu(null) }}>Key camera here at {fmt(time)}</button>
-            <button role="menuitem" onClick={() => { st().setUI({ selectedKeys: camKeys.flatMap(c => c.refs) }); setMenu(null) }}>Select all <kbd>Ctrl+A</kbd></button>
-            <div className="sep" />
-            <button role="menuitem" onClick={() => { frameAll(); setMenu(null) }}>Frame all <kbd>A</kbd></button>
-            <button role="menuitem" onClick={() => { setFollow(f => !f); setMenu(null) }}>{follow ? 'Stop following' : 'Follow camera'} <kbd>L</kbd></button>
-          </>}
-        </div>
-      )}
     </div>
   )
 }

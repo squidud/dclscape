@@ -5,7 +5,12 @@ import { currentProduction, signature } from '../state/production'
 import { loadRecent, newProject, openProject, openRecent, saveProject, windowTitle } from '../state/projectFile'
 import { ProjectsDialog } from './ProjectsDialog'
 import { packProject } from '../lib/projectArchive'
-import { CircleHelp, FolderOpen, MapPin, Save } from 'lucide-react'
+import { CircleHelp, FolderOpen, MapPin, Save, Settings } from 'lucide-react'
+import { SettingsDialog } from './SettingsDialog'
+import { ContextMenuHost } from './ContextMenu'
+import { ConfirmHost } from './confirm'
+import { applyUiScale, getSettings } from '../state/settings'
+import { useAutosave } from '../state/autosave'
 
 export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
   const name = useStore(s => s.project.name)
@@ -18,6 +23,20 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
   const [projectsOpen, setProjectsOpen] = useState(false)
   const [recent, setRecent] = useState(loadRecent)
   const [saving, setSaving] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  useAutosave()
+
+  // Ctrl+, opens Settings (anywhere, like other desktop apps)
+  useEffect(() => {
+    void applyUiScale(getSettings().uiScale)
+    const onKey = (e: KeyboardEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key !== ',') return
+      e.preventDefault(); e.stopPropagation()
+      setSettingsOpen(o => !o)
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
   useStore(s => s.production)
   useStore(s => s.project)
   const savedSignature = useStore(s => s.savedSignature)
@@ -70,6 +89,7 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
       <span className="loc-name"><MapPin size={13} strokeWidth={1.8} />{location}</span>
       <div className="spacer" />
       {status !== '' && <span className="status" onClick={() => getState().setUI({ status: '' })}>{status}</span>}
+      <button className="top-tool icon-only" aria-label="Settings" title="Settings (Ctrl+,)" onClick={() => setSettingsOpen(true)}><Settings size={17} /></button>
       <button className="top-tool icon-only" aria-label="Workspace walkthrough" title="Workspace walkthrough" onClick={onTour}><CircleHelp size={17} /></button>
       <button onClick={() => getState().setUI({ exportOpen: true, exportStill: true, playing: false })} title="Render the frame at the playhead to an image">Still</button>
       <button className="primary" onClick={() => getState().setUI({ exportOpen: true, exportStill: false })}>Export</button>
@@ -77,6 +97,9 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
     {projectsOpen && <ProjectsDialog onClose={() => setProjectsOpen(false)} onNew={() => void newProject()} onOpen={() => void openProject()} onSave={() => void save()} onSaveAs={() => void save(true)}
       onPortable={isTauri() && !saving ? () => void savePortable() : undefined} filePath={filePath}
       recent={recent.map((r, i) => ({ key: String(i), label: r.path != null ? `${r.label} — ${r.path}` : r.label }))} onRecent={i => { const match = recent[Number(i)]; if (match != null) void openRecent(match) }} />}
+    {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+    <ContextMenuHost />
+    <ConfirmHost />
     </>
   )
 }

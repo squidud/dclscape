@@ -13,6 +13,7 @@
     "dialog:allow-message",
     "core:window:allow-set-title",
     "core:window:allow-destroy",
+    "core:webview:allow-set-webview-zoom",
     "updater:default",
     "process:allow-restart"
   ]

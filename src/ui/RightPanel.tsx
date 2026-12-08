@@ -1,4 +1,5 @@
 import { Bird, Circle, Eye, EyeOff, Move, Plane, Square, Trash2 } from 'lucide-react'
+import { placedLifeMenu, removePlacedLife } from './menus'
 import { useEffect, useState, type FC } from 'react'
 
 import { getState, useStore, type ExposureMode, type FocusMode } from '../state/store'
@@ -470,7 +471,7 @@ const PlacedLifeSection: FC = () => {
   const set = useStore(s => s.set)
   const setUI = useStore(s => s.setUI)
   const update = (id: number, patch: Partial<PlacedLife>): void => set(p => ({ placedLife: (p.placedLife ?? []).map(l => (l.id === id ? { ...l, ...patch } : l)) }))
-  const remove = (id: number): void => { set(p => ({ placedLife: (p.placedLife ?? []).filter(l => l.id !== id) })); if (focus === id) setUI({ lifeFocus: null }) }
+  const remove = removePlacedLife
   const toggle = (kind: 'birds' | 'aircraft'): void => (placing === kind && movingId == null ? cancelPlacing() : startPlacing(kind))
   return (
     <Section title="Placed Birds & Aircraft" right={<button className={`icon${showMarkers ? ' on' : ''}`} title={showMarkers ? 'Hide markers in the view' : 'Show markers in the view'} onClick={() => setUI({ showLifeMarkers: !showMarkers })}>{showMarkers ? <Eye size={14} /> : <EyeOff size={14} />}</button>}>
@@ -479,7 +480,7 @@ const PlacedLifeSection: FC = () => {
         <button className={placing === 'aircraft' && movingId == null ? 'on' : ''} onClick={() => toggle('aircraft')}><Plane size={14} />{placing === 'aircraft' && movingId == null ? 'Click the view…' : 'Place aircraft'}</button>
       </div>
       {placed.map((l, i) => (
-        <div key={l.id} className={`placed-life${focus === l.id ? ' focus' : ''}`} onMouseEnter={() => setUI({ lifeFocus: l.id })} onMouseLeave={() => setUI({ lifeFocus: null })}>
+        <div key={l.id} className={`placed-life${focus === l.id ? ' focus' : ''}`} onMouseEnter={() => setUI({ lifeFocus: l.id })} onMouseLeave={() => setUI({ lifeFocus: null })} onContextMenu={e => placedLifeMenu(e, l.id)}>
           <div className="placed-head">
             <span className="life-badge">{i + 1}</span>
             <div className="grow"><Select value={l.type} onChange={v => update(l.id, { type: v, count: l.count == null ? undefined : Math.min(l.count, flockSizeRange(v).max) })}

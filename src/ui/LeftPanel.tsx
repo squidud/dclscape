@@ -1,5 +1,6 @@
 import { X } from 'lucide-react'
 import { presetIcon } from './presetIcons'
+import { locationMenu, presetMenu } from './menus'
 import { useEffect, useState, type FC } from 'react'
 
 import { getState, useStore, type SourceType } from '../state/store'
@@ -132,7 +133,7 @@ const PresetsTab: FC = () => {
       </div>
       <div className="preset-grid">
         {QUICK_PRESETS.filter(p => p.category === cat).map(p => (
-          <button key={p.id} className="preset-card" onClick={() => applyPreset(p)} title={p.description}>
+          <button key={p.id} className="preset-card" onClick={() => applyPreset(p)} onContextMenu={e => presetMenu(e, p)} title={p.description}>
             <span className="preset-icon">{(() => { const I = presetIcon(p.id); return <I size={18} strokeWidth={1.6} /> })()}</span>
             <span className="preset-name">{p.name}</span>
             <span className="preset-desc">{p.description}</span>
@@ -421,7 +422,7 @@ const LocationsTab: FC = () => {
         <h4 className="loc-h">Showcase locations</h4>
         <div className="loc-list">
           {LOCATIONS.map(l => (
-            <button key={l.id} className={`loc ${current === l.name ? 'on' : ''}`} onClick={() => goToLocation(l)}>
+            <button key={l.id} className={`loc ${current === l.name ? 'on' : ''}`} onClick={() => goToLocation(l)} onContextMenu={e => locationMenu(e, l)}>
               <b>{l.name}</b><span>{l.region}</span>
             </button>
           ))}
