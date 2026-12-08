@@ -8,6 +8,7 @@
 //  - a single encode to Rec.709 display or camera log.
 
 import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_VERY_HIGH, canEncodeVideo } from 'mediabunny'
+import { groundStatus } from './GroundTraffic'
 import { HalfFloatType, type WebGLRenderTarget } from 'three'
 import { EXRExporter, ZIP_COMPRESSION } from 'three/addons/exporters/EXRExporter.js'
 
@@ -26,6 +27,7 @@ export interface ExportOptions {
   format: ExportFormat
   start: number
   end: number
+  customRange?: boolean // a deliberately trimmed video range
   motionSamples: number // sub-frames per frame
   waitForTiles: boolean
   tileQuality: number // errorTarget (lower = more detail)
@@ -288,9 +290,12 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         while (calm < 3 && performance.now() < deadline) {
           step(1000 / fps)
           await sleep(16)
-          calm = runtime.tilesBusy() ? 0 : calm + 1
+          // traffic: cars in view are hidden until their road height is measured
+          // from the tiles; wait for that too so they don't pop in mid-shot
+          const placing = (groundStatus.unplaced ?? 0) > 0
+          calm = runtime.tilesBusy() || placing ? 0 : calm + 1
           if (signal.aborted) break
-          onProgress({ frame: f, total, stage: runtime.tilesBusy() ? 'Streaming tiles' : 'Settling', eta: 0 })
+          onProgress({ frame: f, total, stage: runtime.tilesBusy() ? 'Streaming tiles' : placing ? 'Placing traffic' : 'Settling', eta: 0 })
         }
       }
       // 2. warm temporal effects at this time

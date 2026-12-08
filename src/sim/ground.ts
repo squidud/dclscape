@@ -298,7 +298,7 @@ function profileTimeAt(p: Profile, s: number): number {
 
 // --- path geometry --------------------------------------------------------------------
 /** Position along a path at arc a (clamped), with lateral offset to the right of `dir`. */
-export function pathPoint(p: Path, a: number, dir: number, lateral: number, out: { x: number; y: number; z: number; sun?: number }): void {
+export function pathPoint(p: Path, a: number, dir: number, lateral: number, out: { x: number; y: number; z: number; sun?: number }): boolean {
   const n = p.x.length
   if (a <= 0) a = 0
   if (a >= p.len) a = p.len - 1e-3
@@ -314,6 +314,7 @@ export function pathPoint(p: Path, a: number, dir: number, lateral: number, out:
   out.y = p.y[lo] + dy * f - tx * lateral
   out.z = p.h[lo] + (p.h[hi] - p.h[lo]) * f
   out.sun = p.sun[lo] + (p.sun[hi] - p.sun[lo]) * f
+  return Number.isFinite(p.raw[lo]) && Number.isFinite(p.raw[hi])
 }
 
 function makePath(id: number, pts: number[][], elev: number[], maxSeg: number): Path {

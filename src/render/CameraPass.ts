@@ -226,7 +226,8 @@ void main() {
   float clipLevel = 0.18 * pow(2.0, dynamicRange * 0.45);
   c = clipLevel * (1.0 - exp(-c / clipLevel));
   // photon + read noise: stronger in shadows, scaled by ISO gain
-  if (grain > 0.0) {
+  // tape/ENG bodies get video noise after the transfer curve instead (below)
+  if (grain > 0.0 && (medium < 2 || mode == 1)) {
     // Sensor noise model: per-photosite shot noise (variance ∝ signal) +
     // read noise floor, generated per Bayer channel and then demosaiced
     // (the 2x2 blend correlates chroma like a real debayer), with blue/red
@@ -284,14 +285,41 @@ void main() {
     float mono = dot(c, vec3(0.24, 0.67, 0.09));
     c = vec3(max(0.0, mono - 0.009) * 1.12);
   } else if (medium >= 2 && mode == 0) {
-    float line = floor(gl_FragCoord.y * texelSize.y * 480.0);
-    float jitter = (hash3(vec3(line, floor(time * 59.94), 17.0)) - 0.5) * (medium == 2 ? 0.0032 : 0.0008);
-    vec2 uv = vUv + vec2(jitter, 0.0);
-    vec2 o = vec2(medium == 2 ? 0.004 : 0.0018, 0.0);
-    vec3 chroma = (readAcc(uv - o * 2.0) + 2.0 * readAcc(uv - o) + readAcc(uv)) * 0.25;
-    float y = lumA((readAcc(uv - o * 0.4) + readAcc(uv) * 2.0 + readAcc(uv + o * 0.4)) * 0.25);
-    float noise = (hash3(vec3(px, floor(time * 59.94))) - 0.5) * (medium == 2 ? 0.018 : 0.006);
-    c = max(vec3(y + noise + 0.008) + (chroma - lumA(chroma)) * (medium == 2 ? 0.73 : 0.92), vec3(0.0));
+    // Standard-definition video, as it looks transferred to progressive today.
+    // Resolution, not noise, is what reads as "tape": 480 lines tall, about 340
+    // lines of usable detail after deinterlacing; luma bandwidth ~4 MHz for
+    // component ENG (Betacam SP) vs ~3 MHz for a composite camcorder; colour
+    // far softer on composite tape (~0.5 MHz) and offset a touch to the right.
+    bool composite = medium == 2;
+    // composite tape: tiny per-line timebase wobble (ENG decks had a TBC: none)
+    float line = floor((1.0 - vUv.y) * 480.0);
+    float wob = composite ? (hash3(vec3(line, floor(time * 29.97), 17.0)) - 0.5) * 0.0004 : 0.0;
+    vec2 uv = vUv + vec2(wob, 0.0);
+    float lw = composite ? 1.0 / 330.0 : 1.0 / 470.0; // luma sample width (fraction of frame width)
+    float vh = 1.0 / 340.0;                            // vertical: effective lines after deinterlacing
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    for (int j = -1; j <= 1; j++) {
+      for (int i = -3; i <= 3; i++) {
+        float w = (4.0 - abs(float(i))) * (2.0 - abs(float(j)));
+        acc += readAcc(uv + vec2(float(i) * lw * 0.5, float(j) * vh * 0.5)) * w;
+        wsum += w;
+      }
+    }
+    float y = lumA(acc / wsum);
+    float cw = composite ? 1.0 / 70.0 : 1.0 / 220.0;   // chroma sample width
+    vec2 cShift = vec2(composite ? 1.0 / 500.0 : 0.0, 0.0);
+    vec3 ch = vec3(0.0);
+    float cs = 0.0;
+    for (int i = -4; i <= 4; i++) {
+      float w = 5.0 - abs(float(i));
+      ch += readAcc(uv - cShift + vec2(float(i) * cw * 0.25, 0.0)) * w;
+      cs += w;
+    }
+    ch /= cs;
+    // composite tape loses a little saturation; component ENG keeps it
+    vec3 chromaPart = (ch - lumA(ch)) * (composite ? 0.85 : 1.0);
+    c = max(vec3(y) + chromaPart, vec3(0.0));
   }
   vec3 o;
   if (mode == 1) {
@@ -313,6 +341,26 @@ void main() {
       }
     }
     if (srgbOut) o = vec3(srgbEnc(o.r), srgbEnc(o.g), srgbEnc(o.b));
+    if (medium >= 2) {
+      // Video noise, added to the signal after the transfer curve. Tape noise is
+      // band-limited like the signal, so it runs in short horizontal streaks
+      // rather than per-pixel speckle, and shows mostly in flat, darker areas.
+      // Kept faint: a well-exposed SD frame is clean; it rises with gain (ISO).
+      bool composite = medium == 2;
+      float row = floor((1.0 - vUv.y) * 480.0);
+      float tf = floor(time * 29.97);
+      float nx = vUv.x * (composite ? 330.0 : 470.0);
+      float n0 = hash3(vec3(floor(nx), row, tf)), n1 = hash3(vec3(floor(nx) + 1.0, row, tf));
+      float streak = mix(n0, n1, smoothstep(0.0, 1.0, fract(nx))) - 0.5;
+      float shade = 1.0 - 0.6 * smoothstep(0.2, 0.8, lumA(o));
+      o = clamp(o + streak * shade * min(grain, 2.0) * (composite ? 0.010 : 0.003), 0.0, 1.0);
+      if (composite) {
+        // composite chroma noise: faint, low-frequency colour blotches along the line
+        float cx = vUv.x * 40.0;
+        vec2 cn = vec2(hash3(vec3(floor(cx), row, tf + 3.0)), hash3(vec3(floor(cx), row, tf + 7.0))) - 0.5;
+        o = clamp(o + vec3(cn.x, -0.5 * (cn.x + cn.y), cn.y) * shade * min(grain, 2.0) * 0.006, 0.0, 1.0);
+      }
+    }
     if (codec) {
       // 6. 8-bit with coarser steps in flatness (heavily quantised) areas: banding
       float steps = mix(255.0, mix(255.0, 48.0, codecComp), flatness);

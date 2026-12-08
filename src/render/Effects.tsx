@@ -399,8 +399,11 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     c.wind = v.wind ?? 0
     c.time = t
     c.medium = body.medium ?? 0
-    // tape camcorders and ENG cameras are 60i: 480 visible lines in two fields
-    c.fieldLines = c.medium === 2 || c.medium === 3 ? 480 : 0
+    // Tape and ENG cameras recorded 60i, but footage is seen today transferred to
+    // progressive (deinterlaced). Weaving the two fields showed combing on every
+    // moving frame, which read as noise (user, 2026-12-08). The SD raster's
+    // softness is simulated in CameraPass instead; no field weave.
+    c.fieldLines = 0
     const iso = ex?.iso ?? 100
     c.grain = project.grain * body.noise * Math.sqrt(iso / body.baseISO) * 0.6
     c.sharpen = project.sharpen * (0.5 + lens.sharpness * 0.5)

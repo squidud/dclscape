@@ -226,7 +226,7 @@ export const CameraRig: FC = () => {
       // A roof between keys, or a tile streamed after the move was generated.
       if (project.presetClearance && project.tracks.alt?.length) {
         const ground = groundAlt(v.lon, v.lat)
-        if (ground != null) v.alt = Math.max(v.alt, ground + PRESET_CLEARANCE)
+        if (ground != null) v.alt = Math.max(v.alt, ground + PRESET_CLEARANCE * Math.min(1, t / 0.5))
       }
       if (project.aimMode === 'target') {
         geoToECEF(v.tLon, v.tLat, v.tAlt, _target)

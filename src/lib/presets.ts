@@ -66,7 +66,7 @@ const smooth = (u: number): number => u * u * (3 - 2 * u)
 
 function orbitCtx(ctx: PresetContext): { r: number; a0: number; h: number } {
   const { subject, values } = ctx
-  const r = Math.max(80, distanceMeters(subject.lon, subject.lat, values.lon, values.lat))
+  const r = Math.max(20, distanceMeters(subject.lon, subject.lat, values.lon, values.lat))
   const a0 = bearing(subject.lon, subject.lat, values.lon, values.lat)
   return { r, a0, h: values.alt - subject.alt }
 }
@@ -89,6 +89,13 @@ const targetTracks = (ctx: PresetContext, d: number): Tracks => ({
 // overshoot and small re-framing corrections, then bakes the result to keys.
 const DEGR = Math.PI / 180
 const SUBJECT: Vec3 = { x: 0, y: 0, z: 0 }
+/** The camera's current position in the subject's local frame (x east, y north, z up, m). */
+function here(ctx: PresetContext): Vec3 {
+  const { subject, values } = ctx
+  return polar(distanceMeters(subject.lon, subject.lat, values.lon, values.lat), bearing(subject.lon, subject.lat, values.lon, values.lat), values.alt - subject.alt)
+}
+/** Pilot routes start where the camera is now, not at a designed spot (the user asked: no snapping). */
+const fromHere = (ctx: PresetContext, route: Vec3[]): Vec3[] => [here(ctx), ...route.slice(1)]
 const pilot = (res: ReturnType<typeof flyMove>, extra: Partial<PresetResult> = {}): PresetResult =>
   ({ aimMode: 'free', clearPose: true, tracks: res.tracks, duration: Math.max(2, Math.round(res.duration * 10) / 10), ...extra })
 
@@ -101,7 +108,7 @@ const PILOT_PRESETS: QuickPreset[] = [
       // a far orbit is slow at real speeds: sweep what the drone can fly in the shot
       const arc = Math.max(15, Math.min(70, (12 * ctx.duration * 0.8) / r / DEGR))
       const route = Array.from({ length: 8 }, (_, i) => polar(r, a0 + (i / 7) * arc, h))
-      return pilot(flyMove(ctx.subject, { route, craft: { ...CRAFT.cineDrone, vmax: 12 }, duration: ctx.duration, aim: () => SUBJECT, seed: 3, minScale: 0.6 }))
+      return pilot(flyMove(ctx.subject, { route: fromHere(ctx, route), craft: { ...CRAFT.cineDrone, vmax: 12 }, duration: ctx.duration, aim: () => SUBJECT, seed: 3, minScale: 0.6 }))
     },
   },
   {
@@ -113,7 +120,7 @@ const PILOT_PRESETS: QuickPreset[] = [
       const route = [polar(r * 1.15, a0, lo), polar(r * 0.85, a0, lo + 2), polar(r * 0.6, a0, hi * 0.6), polar(r * 0.4, a0, hi), polar(r * 0.3, a0, hi)]
       const head = a0 + 180
       return pilot(flyMove(ctx.subject, {
-        route, craft: CRAFT.cineDrone, duration: Math.max(ctx.duration, 10), seed: 5,
+        route: fromHere(ctx, route), craft: CRAFT.cineDrone, duration: Math.max(ctx.duration, 10), seed: 5,
         aim: (u, pos) => {
           const toSubj = Math.atan2(-pos.z, Math.hypot(pos.x, pos.y)) / DEGR
           const k = smooth(Math.max(0, Math.min(1, (u - 0.45) / 0.4)))
@@ -132,7 +139,7 @@ const PILOT_PRESETS: QuickPreset[] = [
       const dir = (a0 + 90) * DEGR
       const L = Math.max(120, r * 1.4)
       const route = [-1, -0.5, 0, 0.5, 1].map(f => ({ x: side.x + Math.sin(dir) * L * f, y: side.y + Math.cos(dir) * L * f, z: side.z }))
-      return pilot(flyMove(ctx.subject, { route, craft: CRAFT.proDrone, duration: ctx.duration, rest: false, aim: () => SUBJECT, seed: 9 }))
+      return pilot(flyMove(ctx.subject, { route: fromHere(ctx, route), craft: CRAFT.proDrone, duration: ctx.duration, rest: false, aim: () => SUBJECT, seed: 9 }))
     },
   },
   {
@@ -142,7 +149,7 @@ const PILOT_PRESETS: QuickPreset[] = [
       const { r, a0 } = orbitCtx(ctx)
       const R = Math.max(250, r * 1.2), z = Math.max(120, R * 0.35)
       const route = [polar(R * 2.2, a0 - 25, z), polar(R * 1.5, a0 - 15, z), polar(R, a0 + 10, z), polar(R, a0 + 60, z * 0.95), polar(R, a0 + 110, z * 0.9), polar(R * 1.5, a0 + 150, z), polar(R * 2.1, a0 + 165, z * 1.05)]
-      return pilot(flyMove(ctx.subject, { route, craft: CRAFT.heli, duration: Math.max(ctx.duration, 16), minScale: 0.15, rest: false, aim: () => SUBJECT, seed: 13, rate: 3 }), {
+      return pilot(flyMove(ctx.subject, { route: fromHere(ctx, route), craft: CRAFT.heli, duration: Math.max(ctx.duration, 16), minScale: 0.15, rest: false, aim: () => SUBJECT, seed: 13, rate: 3 }), {
         project: { bodyId: 'heli-s35', lensId: 'heli-zoom', rigId: 'heli-gimbal' }, values: { focal: 120 },
       })
     },
@@ -155,7 +162,7 @@ const PILOT_PRESETS: QuickPreset[] = [
       const R = Math.max(90, r * 0.7), top = Math.max(60, R * 0.5)
       const route = [polar(R * 1.4, a0, top * 0.35), polar(R * 0.6, a0, top * 0.8), polar(R * 0.1, a0, top * 1.1), polar(R * 0.3, a0 + 180, top * 0.7), polar(R * 0.6, a0 + 190, 10), polar(R * 1.3, a0 + 215, 6), polar(R * 2, a0 + 240, 8)]
       return pilot(flyMove(ctx.subject, {
-        route, craft: CRAFT.fpv, duration: Math.min(Math.max(ctx.duration, 6), 10), seed: 17, rate: 8,
+        route: fromHere(ctx, route), craft: CRAFT.fpv, duration: Math.min(Math.max(ctx.duration, 6), 10), seed: 17, rate: 8,
         aim: (_u, _pos, vel) => ({ heading: Math.atan2(vel.x, vel.y) / DEGR, pitch: Math.atan2(vel.z, Math.hypot(vel.x, vel.y) + 1e-3) / DEGR }),
       }), { project: { bodyId: 'fpv-action', lensId: 'fpv-wide', rigId: 'fpv-freestyle' }, values: { focal: 2.7 } })
     },
@@ -167,7 +174,7 @@ const PILOT_PRESETS: QuickPreset[] = [
       const { r, a0 } = orbitCtx(ctx)
       const R = Math.max(150, r)
       const route = [polar(R * 1.3, a0, 6), polar(R * 0.7, a0, 7), polar(R * 0.3, a0, R * 0.18), polar(R * 0.08, a0, R * 0.38)]
-      return pilot(flyMove(ctx.subject, { route, craft: CRAFT.proDrone, duration: ctx.duration, seed: 21, aim: () => SUBJECT }))
+      return pilot(flyMove(ctx.subject, { route: fromHere(ctx, route), craft: CRAFT.proDrone, duration: ctx.duration, seed: 21, aim: () => SUBJECT }))
     },
   },
   {
@@ -179,7 +186,7 @@ const PILOT_PRESETS: QuickPreset[] = [
       const route = [c, { x: c.x + 1.5, y: c.y - 1, z: c.z + 0.6 }, { x: c.x + 0.5, y: c.y + 1.2, z: c.z - 0.3 }]
       const toSubj = Math.atan2(-h, r) / DEGR
       return pilot(flyMove(ctx.subject, {
-        route, craft: { ...CRAFT.cineDrone, vmax: 0.6, accel: 0.3 }, duration: ctx.duration, seed: 23,
+        route: fromHere(ctx, route), craft: { ...CRAFT.cineDrone, vmax: 0.6, accel: 0.3 }, duration: ctx.duration, seed: 23,
         aim: u => ({ heading: a0 + 180 - 22 + 44 * easeInOut(u), pitch: toSubj }),
       }))
     },
@@ -462,7 +469,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
   // --- Looks ----------------------------------------------------------------
   { id: 'lookFilmNews', name: '1960s B&W News Helicopter', category: 'Look', description: '16 mm monochrome film, an open-door mount, and a 4:3 frame.', build: () => ({ project: { bodyId: 'film-16-bw', lensId: 'vintage-16-zoom', rigId: 'heli-door', fps: 24, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 1.4, bloom: 0.35 }, values: { focal: 25, iso: 160, shake: 1, tstop: 5.6 } }) },
   { id: 'lookTape', name: '1980s Composite Tape Camcorder', category: 'Look', description: 'Soft luma, delayed color, tape noise, and a 4:3 frame.', build: () => ({ project: { bodyId: 'tape-composite', lensId: 'camcorder-zoom', rigId: 'heli-door', fps: 29.97, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 0.25, bloom: 0.25 }, values: { focal: 6, iso: 100, shake: 0.85 } }) },
-  { id: 'lookEng', name: '1990s Interlaced ENG Helicopter', category: 'Look', description: 'Two exposure fields per frame with a stabilized news helicopter mount.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'eng-servo-zoom', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 0.3, bloom: 0.25 }, values: { focal: 30, iso: 320, shake: 0.75 } }) },
+  { id: 'lookEng', name: '1990s Interlaced ENG Helicopter', category: 'Look', description: 'Standard-definition broadcast video (2/3" CCD ENG camera) from a stabilized news helicopter mount.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'eng-servo-zoom', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 0.3, bloom: 0.25 }, values: { focal: 30, iso: 320, shake: 0.75 } }) },
   { id: 'lookSdHeli', name: '2000s SD Broadcast Helicopter', category: 'Look', description: 'Gyro-stabilized ball on a news helicopter: long 2/3" servo zoom, interlaced SD, warm broadcast color.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'eng-servo-zoom', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'sd43', displayTransform: 'aces', grain: 0.2, bloom: 0.3 }, values: { focal: 90, iso: 320, shake: 0.5, kelvin: 5200 } }) },
   { id: 'lookBlockbuster', name: 'Blockbuster Anamorphic', category: 'Look', description: '2x anamorphic, blue streak flares, 2.39 scope, cine drone.', build: () => ({ project: { bodyId: 'cinema-s35-43', lensId: 'ana-c40', resolutionId: 'scope4k', rigId: 'cine-octo', grain: 0.4, bloom: 0.6 }, values: { focal: 40 } }) },
   { id: 'lookDoc', name: 'Documentary Drone', category: 'Look', description: 'Pro drone 4/3, clean and natural, UHD.', build: () => ({ project: { bodyId: 'pro-drone', lensId: 'drone-43-24', resolutionId: 'uhd', rigId: 'gimbal-pro', displayTransform: 'agx', grain: 0.3, bloom: 0.4 }, values: { focal: 12.3 } }) },

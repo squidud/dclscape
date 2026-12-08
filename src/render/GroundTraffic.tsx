@@ -476,7 +476,7 @@ function placeBetween(front: { x: number; y: number; z: number }, rear: { x: num
   out.set(_r.x, _u.x, -_f.x, cx, _r.y, _u.y, -_f.y, cy, _r.z, _u.z, -_f.z, cz, 0, 0, 0, 1)
 }
 
-export interface GroundStatus { state: 'off' | 'loading' | 'ready' | 'error'; message: string; errorKind?: OsmErrorKind; /** next retry, ms since epoch */ retryAt?: number; /** waiting to fetch a new area (camera moved away) */ pending: boolean; /** road heights sampled from the tiles so far / total */ hDone: number; hTotal: number; roads: number; rails: number; cars: number; trains: number; trainSpots: { lon: number; lat: number; kind: string; cars: number }[] }
+export interface GroundStatus { /** vehicles in view range hidden because their road height isn't measured yet */ unplaced?: number; state: 'off' | 'loading' | 'ready' | 'error'; message: string; errorKind?: OsmErrorKind; /** next retry, ms since epoch */ retryAt?: number; /** waiting to fetch a new area (camera moved away) */ pending: boolean; /** road heights sampled from the tiles so far / total */ hDone: number; hTotal: number; roads: number; rails: number; cars: number; trains: number; trainSpots: { lon: number; lat: number; kind: string; cars: number }[] }
 const NEAR2 = 1500 * 1500
 export const groundStatus: GroundStatus = { state: 'off', message: '', pending: false, hDone: 0, hTotal: 0, roads: 0, rails: 0, cars: 0, trains: 0, trainSpots: [] }
 
@@ -532,6 +532,8 @@ export const GroundTraffic: FC = () => {
   const want = useRef<{ lon: number; lat: number; since: number } | null>(null)
   const samples = useRef<Sample[]>([])
   const cursor = useRef(0)
+  const sortCenter = useRef({ x: Infinity, y: Infinity })
+  const sortHeading = useRef(new Vector3())
   const dirty = useRef(new Set<Path>())
   const groundRef = useRef<number | null>(null)
   const trains = useRef<TrainState[]>([])
@@ -634,7 +636,7 @@ export const GroundTraffic: FC = () => {
     const n = net.current
     if (n == null) { group.visible = false; return }
     if (groundStatus.state === 'off') { groundStatus.state = 'ready'; runtime.osmCredit = '© OpenStreetMap contributors' }
-    if (!on) { group.visible = false; groundStatus.cars = 0; groundStatus.trains = 0; return }
+    if (!on) { group.visible = false; groundStatus.cars = 0; groundStatus.trains = 0; groundStatus.unplaced = 0; return }
     group.visible = true
 
     // --- sun, sky light and reflections ---
@@ -675,14 +677,23 @@ export const GroundTraffic: FC = () => {
     const sunMoved = lastSun.current.angleTo(sunDir) > 0.01
     if (sunMoved) lastSun.current.copy(sunDir)
     if (runtime.tiles != null && samples.current.length > 0) {
-      if (runtime.frameCounter % 120 === 0 || cursor.current >= samples.current.length) {
-        const keyed = samples.current.map(s => ({ s, d: (s.p.x[s.i] - cx) ** 2 + (s.p.y[s.i] - cy) ** 2 }))
-        keyed.sort((a, b) => a.d - b.d)
+      cam.getWorldDirection(_w)
+      if (cursor.current >= samples.current.length || Math.hypot(cx - sortCenter.current.x, cy - sortCenter.current.y) > 350 || sortHeading.current.dot(_w) < 0.85) {
+        sortHeading.current.copy(_w)
+        const toClip = _s.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).multiply(group.matrixWorld)
+        const keyed = samples.current.map(s => {
+          const x = s.p.x[s.i], y = s.p.y[s.i]
+          _v.set(x, y, s.p.h[s.i]).applyMatrix4(toClip)
+          const visible = _v.z > -1 && _v.z < 1 && Math.abs(_v.x) < 1.25 && Math.abs(_v.y) < 1.25
+          return { s, d: (x - cx) ** 2 + (y - cy) ** 2, visible }
+        })
+        sortCenter.current = { x: cx, y: cy }
+        keyed.sort((a, b) => Number(b.visible) - Number(a.visible) || a.d - b.d)
         samples.current = keyed.map(k => k.s)
         cursor.current = 0
         // progress shown in the HUD: road points within 1.5 km, where cars are visible
         let nt = 0, nd = 0
-        for (const k of keyed) { if (k.d > NEAR2) break; nt++; if (!Number.isNaN(k.s.p.raw[k.s.i])) nd++ }
+        for (const k of keyed) { if (k.d > NEAR2) continue; nt++; if (!Number.isNaN(k.s.p.raw[k.s.i])) nd++ }
         groundStatus.hTotal = nt; groundStatus.hDone = nd
       }
       const t0 = performance.now()
@@ -699,6 +710,7 @@ export const GroundTraffic: FC = () => {
         // first: a docked ship, a crane, tree canopy, an overpass. Photogrammetry
         // is a shell, so the ray comes out again and the LAST hit is the ground.
         // Bridges and viaducts are the exception: there the deck is the top hit.
+        _ray.firstHitOnly = s.p.elev[s.i] === 1
         const hits = _ray.intersectObject(runtime.tiles.group, true)
         if (hits.length === 0) continue
         const hit = s.p.elev[s.i] === 1 ? hits[0] : hits[hits.length - 1]
@@ -709,6 +721,7 @@ export const GroundTraffic: FC = () => {
         // is the sun blocked from here (buildings, terrain)? cast from just above the filtered surface
         if (sunElev > 0 && Math.hypot(s.p.x[s.i] - cx, s.p.y[s.i] - cy) < 2500) {
           geoToECEF(lon, lat, (Number.isFinite(s.p.h[s.i]) ? s.p.h[s.i] : h) + 2.0, _top)
+          _ray.firstHitOnly = true
           _ray.set(_top, sunDir)
           _ray.far = 2500
           s.p.sun[s.i] = _ray.intersectObject(runtime.tiles.group, true).length > 0 ? 0 : 1
@@ -813,6 +826,7 @@ export const GroundTraffic: FC = () => {
     // --- road vehicles ---
     const col = new Color()
     let carsDrawn = 0
+    let unplaced = 0
     const LH = CD_TO_UNITS
     if (dCars > 0.001) {
       const dens = Math.pow(dCars, 1.2)
@@ -837,11 +851,14 @@ export const GroundTraffic: FC = () => {
             const aF = lane.dir > 0 ? s + half : road.len - s - half
             const aR = lane.dir > 0 ? s - half : road.len - s + half
             if (aF < 0 || aF > road.len || aR < 0 || aR > road.len) continue
-            pathPoint(road, aF, lane.dir, lane.offset, pA)
+            const frontSampled = pathPoint(road, aF, lane.dir, lane.offset, pA)
             const dx = pA.x - camX, dy = pA.y - camY
             const d2 = dx * dx + dy * dy
             if (d2 > VIEW_ROAD * VIEW_ROAD) continue
-            pathPoint(road, aR, lane.dir, lane.offset, pB)
+            const rearSampled = pathPoint(road, aR, lane.dir, lane.offset, pB)
+            // no measured road surface here yet: hide the car rather than float it
+            // on a guessed height (exports wait for these, see groundStatus.unplaced)
+            if (runtime.tiles && !(frontSampled && rearSampled)) { unplaced++; continue }
             const lift = depthLift(d2)
             pA.z += lift; pB.z += lift
             placeBetween(pA, pB, curv, _m)
@@ -901,10 +918,12 @@ export const GroundTraffic: FC = () => {
         const uF = uc + half, uR = uc - half
         if (uR < 0 || uF > r.len) continue
         const aF = r.dir > 0 ? uF : r.len - uF, aR = r.dir > 0 ? uR : r.len - uR
-        pathPoint(r, aF, r.dir, 0, pA); pathPoint(r, aR, r.dir, 0, pB)
+        const frontSampled = pathPoint(r, aF, r.dir, 0, pA)
+        const rearSampled = pathPoint(r, aR, r.dir, 0, pB)
         const dx = pA.x - camX, dy = pA.y - camY
         const d2 = dx * dx + dy * dy
         if (d2 > VIEW_RAIL * VIEW_RAIL) continue
+        if (runtime.tiles && !(frontSampled && rearSampled)) { unplaced++; continue }
         const dist = Math.sqrt(d2)
         const flip = c.flip[j] === 1
         const lift = depthLift(d2) - 0.03
@@ -944,6 +963,7 @@ export const GroundTraffic: FC = () => {
     shadows.nAo = 0; shadows.nSun = 0
     skyTraffic.nLights = nL
     groundStatus.cars = carsDrawn
+    groundStatus.unplaced = unplaced
     groundStatus.trains = list.length
     groundStatus.trainSpots = spots
   })

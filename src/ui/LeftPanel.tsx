@@ -7,7 +7,7 @@ import { runtime } from '../state/runtime'
 import { LOCATIONS, type Location } from '../lib/locations'
 import { PRESET_CATEGORIES, QUICK_PRESETS, type QuickPreset } from '../lib/presets'
 import { evaluateAll, evaluateTrack, type Tracks } from '../lib/timeline'
-import { distanceMeters, ecefToGeo, offsetGeo } from '../lib/geo'
+import { distanceMeters, ecefToGeo, offsetGeo, readPose } from '../lib/geo'
 import { groundAlt, PRESET_CLEARANCE } from '../render/terrain'
 import { alignScanWithMap, matchScanColors } from '../render/scanFit'
 import { Euler, Vector3 } from 'three'
@@ -27,11 +27,28 @@ export function applyPreset(preset: QuickPreset): void {
   const subject = { lon: v.tLon, lat: v.tLat, alt: v.tAlt }
   const gSub = groundAlt(subject.lon, subject.lat)
   if (gSub != null && subject.alt < gSub - 1) subject.alt = gSub
-  const camGround = groundAlt(v.lon, v.lat)
-  const values = camGround != null && v.alt < camGround + 5 ? { ...v, alt: camGround + 60 } : v
+  const values = runtime.rig != null ? { ...v, ...readPose(runtime.rig) } : v
   const ctx = { subject, values, duration: p.duration }
   const r = preset.build(ctx)
-  if (r.tracks != null) clampAboveGround(r.tracks, values)
+  if (r.clearPose && r.tracks) {
+    // Start the move exactly where the camera is now (no snap to a designed
+    // start). Moves that aim with the target or a fixed heading are shifted
+    // whole. Pilot flights already start here (presets.ts fromHere); any
+    // remainder, e.g. from route scaling, fades out over the first 40% of the
+    // move, so the baked operator aim at the subject stays right later on.
+    const pilotMove = preset.category === 'Pilot'
+    for (const axis of ['lon', 'lat', 'alt']) {
+      const keys = r.tracks[axis]
+      if (!keys?.length) continue
+      const offset = values[axis] - keys[0].v
+      const end = keys[keys.length - 1].t || 1
+      for (const key of keys) {
+        const u = Math.min(1, key.t / (0.4 * end))
+        key.v += pilotMove ? offset * (1 - u * u * (3 - 2 * u)) : offset
+      }
+    }
+    clampAboveGround(r.tracks, values)
+  }
   const tracks: Tracks = { ...p.tracks }
   if (r.clearPose === true) POSE.forEach(id => delete tracks[id])
   Object.assign(tracks, r.tracks ?? {})
@@ -55,7 +72,7 @@ function clampAboveGround(tracks: Tracks, values: Record<string, number>): void 
   if (alt == null || runtime.tiles == null) return
   const step = Math.max(1, Math.ceil(alt.length / 150)) // bound the raycasts
   let lifted = 0
-  for (let i = 0; i < alt.length; i++) {
+  for (let i = 1; i < alt.length; i++) {
     const k = alt[i]
     const lo = lon != null ? evaluateTrack(lon, k.t, false) : values.lon
     const la = lat != null ? evaluateTrack(lat, k.t, false) : values.lat

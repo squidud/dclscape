@@ -37,7 +37,10 @@ export const ExportDialog: FC = () => {
   const saved = p.exportSettings?.still === still ? p.exportSettings : undefined
   const [stillAt, setStillAt] = useState(saved?.start ?? playhead)
   const [format, setFormat] = useState<ExportFormat>(saved?.format ?? (still ? 'png8' : 'mp4'))
-  const [range, setRange] = useState<[number, number]>([saved?.start ?? 0, saved?.end ?? p.duration])
+  const [trim, setTrim] = useState<[number, number] | null>(saved?.customRange && !still ? [saved.start, saved.end] : null)
+  const startTime = Math.max(0, Math.min(trim?.[0] ?? 0, p.duration - 1 / p.fps))
+  const range = [startTime, Math.min(p.duration, Math.max(startTime + 1 / p.fps, trim?.[1] ?? p.duration))]
+  const setRange = (next: [number, number]): void => setTrim(next[0] === 0 && next[1] === p.duration ? null : next)
   const [quality, setQuality] = useState<keyof typeof QUALITY>(() => (Object.keys(QUALITY) as (keyof typeof QUALITY)[]).find(q => QUALITY[q].tileQuality === saved?.tileQuality) ?? 'high')
   const [samples, setSamples] = useState(saved?.motionSamples ?? QUALITY.high.motionSamples)
   const [waitTiles, setWaitTiles] = useState(saved?.waitForTiles ?? true)
@@ -53,7 +56,7 @@ export const ExportDialog: FC = () => {
 
   useEffect(() => { void canEncodeH264(res.w, res.h).then(setH264) }, [res.w, res.h])
   const settings: ProjectExportSettings = {
-    format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, motionSamples: samples, waitForTiles: waitTiles,
+    format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, customRange: !still && trim != null, motionSamples: samples, waitForTiles: waitTiles,
     tileQuality: QUALITY[quality].tileQuality, warmup: QUALITY[quality].warmup,
   }
 

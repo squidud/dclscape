@@ -32,10 +32,10 @@ float waterAt(vec2 uv) {
   if (nRaw == vec3(0.0)) return 0.0;
   vec3 n = normalize(nRaw * 2.0 - 1.0);
   float lum = dot(a, vec3(0.2126, 0.7152, 0.0722));
-  float blue = smoothstep(0.005, 0.04, a.b - a.r);
+  float blue = smoothstep(0.12, 0.35, (a.b - a.r) / max(a.b, 0.01));
   float notLeaf = step(a.g, a.b * 1.3 + 0.01);
   float dark = 1.0 - smoothstep(0.24, 0.4, lum);
-  float flat_ = smoothstep(0.94, 0.985, dot(n, upView));
+  float flat_ = smoothstep(0.985, 0.998, dot(n, upView));
   return blue * notLeaf * dark * flat_;
 }
 
@@ -44,7 +44,7 @@ void main() {
   float m = waterAt(vUv) * 0.4
     + (waterAt(vUv + vec2(texel.x, 0.0)) + waterAt(vUv - vec2(texel.x, 0.0))
      + waterAt(vUv + vec2(0.0, texel.y)) + waterAt(vUv - vec2(0.0, texel.y))) * 0.15;
-  gl_FragColor = vec4(smoothstep(0.45, 0.8, m), 0.0, 0.0, 1.0);
+  gl_FragColor = vec4(waterAt(vUv) * smoothstep(0.55, 0.85, m), 0.0, 0.0, 1.0);
 }`
 
 const maskVert = /* glsl */ `
@@ -170,6 +170,29 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   vec3 pE = camEnu + viewToEnu * viewPos;
   mat3 enuToView = transpose(viewToEnu);
   vec3 upV = enuToView * vec3(0.0, 0.0, 1.0);
+  // A level blue patch alone could be a roof. Look for the same surface
+  // extending across the scene at the same elevation, including at shores.
+  float support = 0.0;
+  for (int i = 0; i < 8; ++i) {
+    float angle = float(i) * 0.78539816;
+    vec3 expected = viewPos + enuToView * vec3(cos(angle), sin(angle), 0.0) * 48.0;
+    vec4 clip = proj * vec4(expected, 1.0);
+    if (clip.w <= 0.0) continue;
+    vec2 probe = clip.xy / clip.w * 0.5 + 0.5;
+    // Close views can fill the screen with water. Test the visible part
+    // of the baseline by clipping along the projected line to the border.
+    vec2 delta = probe - uv;
+    vec2 edge = mix(uv, 1.0 - uv, step(vec2(0.0), delta));
+    vec2 limit = edge / max(abs(delta), vec2(1e-6));
+    probe = uv + delta * min(1.0, 0.98 * min(limit.x, limit.y));
+    float z = readDepth(probe);
+    if (z >= 0.9999999) continue;
+    vec3 separation = viewAt(probe, z) - viewPos;
+    float level = 1.0 - smoothstep(0.6, 2.0, abs(dot(separation, upV)));
+    support += level * texture(waterMask, probe).r * smoothstep(1.0, 6.0, length(separation));
+  }
+  m *= smoothstep(1.0, 2.8, support);
+  if (m < 0.01) return;
   float cosI = max(dot(upV, -V), 0.05);
 
   // --- waves: wind-driven, deep-water dispersion, fixed in the world -------------

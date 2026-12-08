@@ -13,7 +13,23 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 ## In progress
 
-_(nothing)_. Installed desktop build: 0.5.1 (Mac, from the GitHub release). 0.5.2 adds the in-app updater and the "camera body" UI theme. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
+_(nothing)_. Installed desktop build: 0.5.5. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
+
+## 0.5.5 fixes (2026-12-08, user's Chicago Loop shot)
+
+- [ ] Floating traffic: 38 of 38 in-frame cars were >3 m above the tiles (only 284 of 4,060 nearby road heights measured; the rest used guessed heights).
+  - GroundTraffic hides cars and trains whose road points aren't ray-measured yet (`pathPoint` returns whether both ends are sampled).
+  - Height sampling now goes visible-first and re-sorts when the camera moves 350 m or turns.
+  - The exporter waits ("Placing traffic") until `groundStatus.unplaced` is 0, so cars don't pop in mid-render.
+  - Needs real tiles: check the user's shot at 00:00:04:21 (built, not verified).
+- [ ] Render length follows the shot: the export dialog and render queue use the full duration unless the user trims the range (`customRange`). Sandbox: saved 0–6 s on a 14 s shot opened as 14.0 s.
+- [ ] Live water false positives (WaterEffect.ts): stricter mask (relative blueness, flatter normals), and a pixel only counts as water if water at the same level extends about 48 m around it in several directions. Compiles; not checked on real tiles (rivers between towers, blue roofs) (built, not verified).
+- [ ] Tape camcorder and ENG news camera looked noisy and unlike real tape:
+  - The 60i field weave combed every moving frame. These bodies now render progressive, as footage looks transferred today (Effects.tsx `fieldLines = 0`).
+  - CameraPass simulates SD video softness instead: about 340 effective lines, luma bandwidth 330 (composite) / 470 (component ENG) samples across, composite chroma smear with a slight offset, and a TBC-free line wobble on composite only.
+  - Sensor grain is replaced by faint band-limited streak noise, mostly in shadows and rising with ISO.
+  - Test chart, base ISO: noise SD 0.8 (tape) / 0.5 (ENG) vs 5.4 for the digital S35 body; edges softer in that order. Judge it on real footage (built, not verified).
+- [ ] Motion presets start at the live camera instead of snapping to a designed start: applyPreset reads the rig pose. Pilot routes start at the camera (`fromHere`), and any leftover offset fades over the first 40%; other moves are shifted whole. Sandbox: all 24 camera moves start 0.0 m from the camera. The orbit minimum radius is now 20 m (was 80).
 
 ## 0.5.4: photorealism pass (2026-12-07)
 
