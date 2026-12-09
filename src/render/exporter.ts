@@ -409,6 +409,13 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
    * short with most of the detail missing. 'timeout' = a minute without a
    * single tile arriving.
    */
+  // why the last 'overflow' fired, for the error message if pieces can't get small enough
+  let overflowWhy = ''
+  const cacheNote = (): string => {
+    const st = tq?.stats as unknown as { used?: number; inCache?: number; refused?: number } | undefined, lru = tq?.lruCache as unknown as { cachedBytes?: number; maxBytesSize?: number } | undefined
+    const cams = (tq as unknown as { cameras?: unknown[] } | null)?.cameras?.length ?? 0
+    return `${st?.used ?? '?'} tiles in use, ${st?.inCache ?? '?'} cached, ${Math.round((lru?.cachedBytes ?? 0) / 2 ** 20)} of ${Math.round((lru?.maxBytesSize ?? 0) / 2 ** 20)} MB, ${st?.refused ?? 0} refused, ${cams} cameras`
+  }
   const settle = async (f: number, stuck: number, stage: () => string): Promise<'done' | 'overflow' | 'timeout'> => {
     runtime.exportSettling = true
     const settleStart = performance.now()
@@ -447,7 +454,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
           // a view this big starves parsing however rarely it updates:
           // smaller pieces walk fewer tiles
           slowUpdates = updateCost > 400 && runtime.tilesBusy() ? slowUpdates + 1 : 0
-          if (slowUpdates >= 3) return 'overflow'
+          if (slowUpdates >= 3) { overflowWhy = `tile updates too slow (${Math.round(updateCost)} ms); ${cacheNote()}`; return 'overflow' }
         }
         // downloads finish far faster than tiles parse: hold them back while
         // a backlog waits (each holds its file in memory until parsed)
@@ -464,7 +471,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         // staying full while it refuses (evicting tiles it then needs again)
         if (refused && (!runtime.tilesBusy() || tq!.lruCache.isFull())) {
           if (refusedSince < 0) refusedSince = performance.now()
-          else if (performance.now() - refusedSince > (runtime.tilesBusy() ? 5000 : 2000)) return 'overflow'
+          else if (performance.now() - refusedSince > (runtime.tilesBusy() ? 5000 : 2000)) { overflowWhy = `tile cache full; ${cacheNote()}`; return 'overflow' }
         } else refusedSince = -1
         // traffic: cars in view are hidden until their road height is measured
         // from the tiles; wait for that too so they don't pop in mid-shot
@@ -614,7 +621,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
             const r = opts.waitForTiles ? await settle(f, 0, label) : 'done'
             if (r === 'timeout') throw new Error(`Map tile loading stalled on piece ${i + 1} of ${pieces.length}. Please check the map source and retry the export.`)
             if (r === 'overflow') {
-              if (p.w < 2 || p.h < 2) throw new Error('The tile cache cannot hold the smallest render region at the requested map detail.')
+              if (p.w < 2 || p.h < 2) throw new Error(`The tile cache cannot hold the smallest render region at the requested map detail (frame ${f + 1}, piece at ${p.x},${p.y}: ${overflowWhy}).`)
               // still too much for the cache: quarter this piece (for every
               // later frame too) and redo it
               pieces.splice(i, 1, ...splitPiece(p))
