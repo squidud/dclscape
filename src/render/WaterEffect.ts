@@ -368,33 +368,41 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   float cosV = max(dot(n, -V), 1e-3);
   float F = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
 
-  // --- reflection: short screen-space trace, else the sky ------------------------
-  // Bridges, hills and buildings reflect sharply along the drawn wave normal:
-  // averaging rays spread by the unresolved slope faded them too much. Only
-  // the sky is averaged over that spread.
+  // --- reflection: glossy, from the waves too small to draw -----------------------
+  // Each pixel of water holds many tiny facets whose slopes scatter around the
+  // drawn normal (Gaussian, the unresolved slope variance split over the two
+  // horizontal axes). The reflection is the average of what the rays off those
+  // facets see. Sample that distribution with four rays: radius by inverse
+  // Gaussian, stratified so some stay near the mirror direction, tilting the
+  // normal across the water surface (not an arbitrary frame) so the spread
+  // stretches reflections vertically into streaks as on real water. Each ray
+  // meets a bridge, hill or building on screen (short trace), else the sky.
+  float sgA = sqrt(0.5 * unresolved + 0.0002);
+  // per-pixel random numbers from an integer hash: interleaved gradient noise
+  // drew diagonal hatching here (its rows line up), and a sin() hash shows
+  // rings at large pixel coordinates
+  uvec2 fc = uvec2(gl_FragCoord.xy);
+  uint h = fc.x * 1973u + fc.y * 9277u;
+  h = (h ^ (h >> 16)) * 0x7feb352du; h = (h ^ (h >> 15)) * 0x846ca68bu; h ^= h >> 16;
+  float rot = float(h) * (6.2831 / 4294967296.0);
+  h = (h ^ (h >> 15)) * 0x2c1b3c6du; h ^= h >> 12;
+  float r2 = float(h) / 4294967296.0;
+  vec3 eV = enuToView * vec3(1.0, 0.0, 0.0);
+  vec3 nV = enuToView * vec3(0.0, 1.0, 0.0);
   vec3 p0 = viewPos + upV * 0.3;
-  vec3 refl;
-  if (!traceHit(p0, reflect(V, n), dist, refl)) {
-    float sig = sqrt(unresolved + 0.0004);
-    // per-pixel rotation from an integer hash: interleaved gradient noise drew
-    // diagonal hatching here (its rows line up), and a sin() hash shows rings
-    // at large pixel coordinates
-    uvec2 fc = uvec2(gl_FragCoord.xy);
-    uint h = fc.x * 1973u + fc.y * 9277u;
-    h = (h ^ (h >> 16)) * 0x7feb352du; h = (h ^ (h >> 15)) * 0x846ca68bu; h ^= h >> 16;
-    float rot = float(h) * (6.2831 / 4294967296.0);
-    vec3 tx = normalize(cross(n, abs(n.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
-    vec3 ty = cross(n, tx);
-    vec3 acc = vec3(0.0);
-    for (int j = 0; j < 4; j++) {
-      float a = rot + float(j) * 1.5708;
-      vec3 nj = normalize(n + (tx * cos(a) + ty * sin(a)) * sig * 1.4);
-      vec3 Rj = reflect(V, nj);
-      if (dot(Rj, upV) < 0.0) Rj = reflect(Rj, upV);
-      acc += skyToward(Rj, inputColor.rgb * 1.5);
-    }
-    refl = acc * 0.25;
+  vec3 refl = vec3(0.0);
+  for (int j = 0; j < 4; j++) {
+    float a = rot + float(j) * 1.5708;
+    // stratified: ray j draws its radius from the j-th quarter of the distribution
+    float u = (float(j) + fract(r2 + float(j) * 0.618)) / 4.0;
+    float rad = sgA * sqrt(-2.0 * log(max(1.0 - u, 1e-4)));
+    vec3 nj = normalize(n - (eV * cos(a) + nV * sin(a)) * rad);
+    vec3 Rj = reflect(V, nj);
+    if (dot(Rj, upV) < 0.0) Rj = reflect(Rj, upV);
+    vec3 hit;
+    refl += traceHit(p0, Rj, dist, hit) ? hit : skyToward(Rj, inputColor.rgb * 1.5);
   }
+  refl *= 0.25;
 
   // --- sun glint (GGX) ------------------------------------------------------------
   vec3 L = sunView;
