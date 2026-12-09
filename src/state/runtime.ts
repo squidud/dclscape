@@ -54,6 +54,16 @@ export interface Runtime {
   ignoreClickUntil: number
   /** export: volumetric cloud quality preset for this render */
   exportClouds: 'high' | 'ultra'
+  /**
+   * export in pieces: set while a render only draws the scene into one piece
+   * of the frame (pixels, top-left origin, of the full output frame). The
+   * camera then has a view offset for that piece and no effects run.
+   */
+  exportRegion: { x: number; y: number; w: number; h: number } | null
+  /** export in pieces is on for this frame: autofocus moves only when the exporter says so */
+  regionExport: boolean
+  /** export in pieces: shot time to advance focus by on the next step (Infinity = snap) */
+  focusAdaptDt: number
   /** loaded splat: local bounds (centres) and load state */
   splat: { box: Box3 | null; count: number; state: 'none' | 'loading' | 'ready' | 'error'; error: string }
   splatSamples: Vector3[]
@@ -103,6 +113,9 @@ export const runtime: Runtime = {
   exportSettling: false,
   ignoreClickUntil: 0,
   exportClouds: 'high',
+  exportRegion: null,
+  regionExport: false,
+  focusAdaptDt: 0,
   splat: { box: null, count: 0, state: 'none', error: '' },
   splatSamples: [],
   splatColors: [],

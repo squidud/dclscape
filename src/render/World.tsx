@@ -11,7 +11,7 @@ import {
 import { TilesPlugin, TilesRenderer } from '3d-tiles-renderer/r3f'
 import { SparkRenderer, SplatMesh, dyno } from '@sparkjsdev/spark'
 import { useEffect, useMemo, useRef, useState, type FC } from 'react'
-import { BufferGeometry, Matrix4, Mesh, Vector3, type Object3D } from 'three'
+import { BufferGeometry, Matrix4, Mesh, Vector3, type Object3D, type PerspectiveCamera } from 'three'
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
 import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js'
 
@@ -156,6 +156,15 @@ const Tiles: FC = () => {
     lru.maxSize = 30000
     lru.minBytesSize = 2.0 * 2 ** 30
     lru.maxBytesSize = 3.0 * 2 ** 30
+    // A camera cropped to one piece of the frame (export in pieces) needs that
+    // piece's pixel size here: its projection is already narrowed to the
+    // piece, so detail per pixel then matches the full frame exactly.
+    const fromRenderer = tiles.setResolutionFromRenderer
+    tiles.setResolutionFromRenderer = (camera, renderer) => {
+      const view = (camera as PerspectiveCamera).view
+      if (view != null && view.enabled) return tiles.setResolution(camera, view.width, view.height)
+      return fromRenderer.call(tiles, camera, renderer)
+    }
     const onError = (e: unknown): void => {
       const msg = (e as { error?: Error }).error?.message ?? 'Tile load error'
       setUI({ status: `Tiles: ${msg}` })
@@ -168,6 +177,7 @@ const Tiles: FC = () => {
       return st.downloading > 0 || st.parsing > 0 || (st.queued ?? 0) > 0
     }
     return () => {
+      tiles.setResolutionFromRenderer = fromRenderer
       tiles.removeEventListener('load-error', onError)
       tiles.removeEventListener('load-tileset', onLoad)
       if (runtime.tiles === tiles) runtime.tiles = null
