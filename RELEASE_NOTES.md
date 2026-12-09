@@ -1,8 +1,6 @@
-- High-detail exports automatically split large views into smaller regions when the tile cache fills. The selected map detail, output resolution and shutter samples apply across the whole frame.
-- Export progress shows which region is loading. A stalled map source reports an error so you can retry.
-- Traffic height waits now track vehicles in frame. This shortens waits on moving shots when some roads have no measurable surface.
-- Live water follows mapped rivers, docks and ponds, with waves tailored to the body of water. Lightning reflects on water, and heavy rain remains visible when looking down.
-- Double-click a supported slider to restore its default. One undo restores the previous value.
-- Rain no longer jumps or flickers as the camera moves over buildings, and ground fog stays at street level instead of riding on rooftops.
-- Water droplets on the lens now refract the scene, so they show in dim light. New animated Raindrops lens mode with a Drop amount slider.
-- The viewport shows "Loading 3D tiles" with the number left until the view has fully loaded.
+- Labels, callouts, titles and building outlines in the render. Right-click the view and choose Add label here or Outline this building. Outlines use the OpenStreetMap footprint, with the height measured from the 3D map. Labels stay pinned to the place as the camera moves, so they need no motion tracking in post. Edit them under Output > Labels & Outlines (text, second line, style, when they appear). They are burned into MP4, 8-bit PNG and JPEG renders, and EXR and log renders get a separate transparent PNG pass.
+- Water seen from altitude shows its wind waves, and reflections of bridges and hills are glossy, broken up by the waves instead of mirror-sharp.
+- Snowfall rebuilt: density follows real visibility, flakes vary in size, speed and flutter, distant snow becomes a falling veil, and flakes are lit like the scene around them.
+- When an export runs out of tile cache, the error now says why (slow tile updates or a full cache) and on which frame, to help track down failures at Ultra detail.
+
+Installing: macOS, open the universal DMG (Apple Silicon and Intel; ad-hoc signed, so right-click > Open on first launch). Windows, run the setup .exe (installs per user). Installed copies from 0.5.2 on update themselves.
