@@ -222,6 +222,30 @@ vec3 skyToward(vec3 r, vec3 fallback) {
   return fallback;
 }
 
+// screen-space trace of a reflected ray: the colour of the first solid thing
+// (not the water itself) it passes behind
+bool traceHit(vec3 p0, vec3 R, float dist, out vec3 col) {
+  col = vec3(0.0);
+  float t = max(1.0, dist * 0.01);
+  for (int i = 0; i < 28; i++) {
+    vec3 p = p0 + R * t;
+    vec4 c = proj * vec4(p, 1.0);
+    if (c.w <= 0.0) return false;
+    vec2 s = c.xy / c.w * 0.5 + 0.5;
+    if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return false;
+    float d = readDepth(s);
+    if (d < 0.9999999) {
+      vec3 q = viewAt(s, d);
+      if (p.z < q.z && q.z - p.z < t * 0.35 + 2.0 && texture(waterMask, s).r < 0.5) {
+        col = texture(inputBuffer, s).rgb;
+        return true;
+      }
+    }
+    t *= 1.22;
+  }
+  return false;
+}
+
 void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
   outputColor = inputColor;
   float m = texture(waterMask, uv).r * strength;
@@ -278,10 +302,16 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   float sigK = wRiver * 0.55 + wStill * 0.2 + wHarb * 0.6 + wOpen * mix(1.1, 1.0, ocean);
   float lp = clamp(min(0.35 * windSpeed * windSpeed, lpMax), 0.5, 60.0) * mix(0.6, 1.0, min(waveHeight, 1.0)) * (1.0 + 0.25 * max(waveHeight - 1.0, 0.0));
   float sigma2 = (0.003 + 0.00512 * windSpeed) * waveHeight * waveHeight * sigK;
-  const int NW = 16;
+  const int NW = 24;
   float amp = sqrt(2.0 * sigma2 / float(NW));
-  // the pixel's footprint on the water, stretched at grazing angles
-  float foot = dist * pxAngle / cosI;
+  // the pixel's footprint on the water: dist * pxAngle across the line of
+  // sight, stretched by 1/cosI along it. A wave is limited by the footprint
+  // along its own direction of travel, so waves running across the view
+  // stay drawn far further out than waves running toward the camera.
+  float foot0 = dist * pxAngle;
+  vec3 vE = viewToEnu * V;
+  vec2 vh = length(vE.xy) > 1e-4 ? normalize(vE.xy) : vec2(1.0, 0.0);
+  float invCos2 = 1.0 / (cosI * cosI);
   // slow, world-fixed patchiness: gusts and slicks, so the sum never tiles
   vec2 g = pE.xy / (lp * 9.0) + vec2(time * 0.013, -time * 0.009);
   float gust = 0.65 + 0.7 * (0.5 + 0.25 * (sin(g.x * 1.7 + sin(g.y * 1.3)) + sin(g.y * 2.1 - g.x * 0.9 + 1.7)));
@@ -303,7 +333,9 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
       float w = sqrt(9.81 * k);
       float ang = (fj - 1.0) * 0.12;
       vec2 d = vec2(sd.x * cos(ang) - sd.y * sin(ang), sd.x * sin(ang) + sd.y * cos(ang));
-      float vis = 1.0 - smoothstep(0.06, 0.13, foot / lambda);
+      float cd = dot(d, vh);
+      float foot = foot0 * sqrt(cd * cd * invCos2 + 1.0 - cd * cd);
+      float vis = 1.0 - smoothstep(0.1, 0.2, foot / lambda);
       float a = 0.045 * sw * (1.0 - 0.22 * fj);
       slope += d * a * cos(k * dot(d, pE.xy + warp * 0.3) - w * time + fj * 2.1) * vis;
       unresolved += a * a * 0.5 * (1.0 - vis);
@@ -311,16 +343,19 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   }
   for (int i = 0; i < NW; i++) {
     float fi = float(i);
-    float lambda = lp * pow(0.74, fi) * mix(0.85, 1.15, fract(sin(fi * 3.17) * 917.3));
+    float lambda = lp * pow(0.84, fi) * mix(0.85, 1.15, fract(sin(fi * 3.17) * 917.3));
     float k = 2.0 * PI_ / lambda;
     float w = sqrt(9.81 * k);
     // mostly downwind, short waves spread wider
-    float spread = mix(0.5, 1.6, fi / float(NW - 1));
+    float spread = mix(0.8, 1.6, fi / float(NW - 1));
     float ang = (fract(sin(fi * 12.9898) * 43758.5453) - 0.5) * 2.0 * spread;
     vec2 d = vec2(windDir.x * cos(ang) - windDir.y * sin(ang), windDir.x * sin(ang) + windDir.y * cos(ang));
     float ph = fract(sin(fi * 78.233) * 12345.678) * 6.2831;
-    // a wave is drawn only if it spans >= ~8 pixels; finer ones would alias
-    float vis = 1.0 - smoothstep(0.06, 0.13, foot / lambda);
+    // a wave is drawn only if it spans >= ~5 pixels along its direction of
+    // travel; finer ones would alias
+    float cd = dot(d, vh);
+    float foot = foot0 * sqrt(cd * cd * invCos2 + 1.0 - cd * cd);
+    float vis = 1.0 - smoothstep(0.1, 0.2, foot / lambda);
     float a = amp * gust * mix(0.6, 1.3, fract(fi * 0.618 + 0.3));
     slope += d * a * cos(k * dot(d, pw) - w * time + ph) * vis;
     unresolved += a * a * 0.5 * (1.0 - vis);
@@ -332,47 +367,34 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
 
   float cosV = max(dot(n, -V), 1e-3);
   float F = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
-  vec3 R = reflect(V, n);
 
-  // --- reflection: short screen-space trace, else the sky ------------------------
-  vec3 refl = vec3(-1.0);
-  float t = max(1.0, dist * 0.01);
+  // --- reflection: what each reflected ray meets on screen, else the sky ----------
+  // The waves too small to draw tilt every glint a little, so one pixel of
+  // water reflects a spread of directions. Trace four rays across that spread
+  // (rotated per pixel, hidden by grain) and average them: a bridge or a hill
+  // then reflects as soft streaks with a broken edge, as on real water, rather
+  // than as a mirror image cut out by a hard hit-or-miss line.
+  float sig = sqrt(unresolved + 0.0004);
+  // per-pixel rotation from an integer hash: interleaved gradient noise drew
+  // diagonal hatching here (its rows line up), and a sin() hash shows rings
+  // at large pixel coordinates
+  uvec2 fc = uvec2(gl_FragCoord.xy);
+  uint h = fc.x * 1973u + fc.y * 9277u;
+  h = (h ^ (h >> 16)) * 0x7feb352du; h = (h ^ (h >> 15)) * 0x846ca68bu; h ^= h >> 16;
+  float rot = float(h) * (6.2831 / 4294967296.0);
+  vec3 tx = normalize(cross(n, abs(n.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+  vec3 ty = cross(n, tx);
   vec3 p0 = viewPos + upV * 0.3;
-  for (int i = 0; i < 28; i++) {
-    vec3 p = p0 + R * t;
-    vec4 c = proj * vec4(p, 1.0);
-    if (c.w <= 0.0) break;
-    vec2 s = c.xy / c.w * 0.5 + 0.5;
-    if (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) break;
-    float d = readDepth(s);
-    if (d < 0.9999999) {
-      vec3 q = viewAt(s, d);
-      // the ray went behind something solid that isn't the water itself
-      if (p.z < q.z && q.z - p.z < t * 0.35 + 2.0 && texture(waterMask, s).r < 0.5) {
-        refl = texture(inputBuffer, s).rgb;
-        break;
-      }
-    }
-    t *= 1.22;
+  vec3 refl = vec3(0.0);
+  for (int j = 0; j < 4; j++) {
+    float a = rot + float(j) * 1.5708;
+    vec3 nj = normalize(n + (tx * cos(a) + ty * sin(a)) * sig * 1.4);
+    vec3 Rj = reflect(V, nj);
+    if (dot(Rj, upV) < 0.0) Rj = reflect(Rj, upV);
+    vec3 hit;
+    refl += traceHit(p0, Rj, dist, hit) ? hit : skyToward(Rj, inputColor.rgb * 1.5);
   }
-  if (refl.x < 0.0) {
-    // the waves too small to draw still roughen the mirror: average the sky
-    // over their slope spread (rotated per pixel, hidden by grain and blur)
-    float sig = sqrt(unresolved + 0.0004);
-    // interleaved gradient noise: a sin() hash shows rings at large pixel coordinates
-    float rot = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831;
-    vec3 tx = normalize(cross(n, abs(n.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
-    vec3 ty = cross(n, tx);
-    vec3 acc = vec3(0.0);
-    for (int j = 0; j < 4; j++) {
-      float a = rot + float(j) * 1.5708;
-      vec3 nj = normalize(n + (tx * cos(a) + ty * sin(a)) * sig * 1.4);
-      vec3 Rj = reflect(V, nj);
-      if (dot(Rj, upV) < 0.0) Rj = reflect(Rj, upV);
-      acc += skyToward(Rj, inputColor.rgb * 1.5);
-    }
-    refl = acc * 0.25;
-  }
+  refl *= 0.25;
 
   // --- sun glint (GGX) ------------------------------------------------------------
   vec3 L = sunView;
