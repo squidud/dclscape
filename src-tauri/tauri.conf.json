@@ -41,7 +41,27 @@
       "icons/icon.ico"
     ],
     "shortDescription": "Simulated drone and aerial camera footage over photorealistic 3D worlds",
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": true,
+    "fileAssociations": [
+      {
+        "ext": [
+          "dclscape"
+        ],
+        "name": "DCLScape Project",
+        "description": "DCLScape Project",
+        "role": "Editor",
+        "mimeType": "application/x-dclscape"
+      },
+      {
+        "ext": [
+          "dclpack"
+        ],
+        "name": "DCLScape Packaged Project",
+        "description": "DCLScape Packaged Project",
+        "role": "Editor",
+        "mimeType": "application/x-dclscape-package"
+      }
+    ]
   },
   "plugins": {
     "updater": {

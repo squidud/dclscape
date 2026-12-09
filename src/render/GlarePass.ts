@@ -499,8 +499,16 @@ void main() {
       d += textureLod(dirt, vUv + vec2(cos(t), sin(t)) * blur * 0.92 * irisR(t), lod).r * (0.62 / 12.0);
     }
     float deposit = d * dirtAmount;
-    col *= 1.0 - deposit * 0.14;
-    extra += deposit * lit * 0.62;
+    // Dust, grease and prints also scatter ordinary daylight, not only
+    // highlights: a soft haze in the shape of the marks, lit by the scene
+    // around them (shows most over darker ground and shadow), and the marks
+    // absorb a little. Without this every type but water drops vanished in
+    // daylight with the sun out of frame (under 1% of pixels changed).
+    // (gains set by measurement: at 100% strength dusty / smudged /
+    // fingerprint change 25-35% of a daylight frame by more than 4/255)
+    vec3 ambient = mid * 0.55 + wide * 0.45;
+    col *= 1.0 - min(deposit * 3.0, 0.6);
+    extra += deposit * (lit * 0.62 + ambient * 30.0);
   }
   // global veiling glare: a fraction of total flux spread over the frame
   vec3 mean = textureLod(pyramid, vec2(0.5), 12.0).rgb;

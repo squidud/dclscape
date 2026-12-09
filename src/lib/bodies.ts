@@ -39,11 +39,6 @@ export interface CodecSpec {
 }
 
 export const BODIES: CameraBody[] = [
-  { id: 'toy-drone', name: 'Toy Drone · 1/4" 720p-class', platform: 'drone', sensorWidth: 3.6, sensorHeight: 2.7, baseISO: 100, maxISO: 1600, noise: 3.6, dynamicRange: 7.5, defaultLens: 'toy-fixed', defaultShake: 'toy', defaultRig: 'toy-quad', readout: 33,
-    codec: { name: 'H.264 · 8 Mbps', compression: 0.85, nr: 0.7, oversharpen: 0.75, chroma420: true, bits: 8, punch: 0.8 } },
-  { id: 'budget-drone', name: 'Budget Camera Drone · 1/2.8"', platform: 'drone', sensorWidth: 5.1, sensorHeight: 3.8, baseISO: 100, maxISO: 3200, noise: 2.6, dynamicRange: 9, defaultLens: 'budget-wide', defaultShake: 'budget', defaultRig: 'budget-quad', readout: 28,
-    codec: { name: 'H.264 · 25 Mbps', compression: 0.5, nr: 0.45, oversharpen: 0.5, chroma420: true, bits: 8, punch: 0.5 } },
-  { id: 'compact-drone', name: 'Compact Drone · 1/1.3"', platform: 'drone', sensorWidth: 9.6, sensorHeight: 7.2, baseISO: 100, maxISO: 6400, noise: 1.6, dynamicRange: 12, defaultLens: 'drone-24', defaultShake: 'drone-compact', defaultRig: 'mini-quad', readout: 22, codec: { name: 'H.264 · 100 Mbps', compression: 0.18, nr: 0.2, oversharpen: 0.25, chroma420: true, bits: 8, punch: 0.15 } },
   { id: 'pro-drone', name: 'Pro Drone · 4/3"', platform: 'drone', sensorWidth: 17.3, sensorHeight: 13, baseISO: 100, maxISO: 12800, noise: 1.0, dynamicRange: 12.8, defaultLens: 'drone-43-24', defaultShake: 'drone-pro', defaultRig: 'gimbal-pro', readout: 16 },
   { id: 'cine-drone', name: 'Cine Drone · Full Frame 8K', platform: 'drone', sensorWidth: 36, sensorHeight: 24, baseISO: 800, maxISO: 25600, noise: 0.55, dynamicRange: 14, defaultLens: 'master-35', defaultShake: 'drone-cine', defaultRig: 'cine-octo', readout: 9 },
   { id: 'fpv-action', name: 'FPV Action Cam · 1/1.9"', platform: 'fpv', sensorWidth: 6.7, sensorHeight: 5.0, baseISO: 100, maxISO: 3200, noise: 2.0, dynamicRange: 10, defaultLens: 'fpv-wide', defaultShake: 'fpv-freestyle', defaultRig: 'fpv-freestyle', readout: 20, codec: { name: 'H.265 · 120 Mbps', compression: 0.15, nr: 0.15, oversharpen: 0.35, chroma420: true, bits: 8, punch: 0.25 } },
@@ -57,7 +52,8 @@ export const BODIES: CameraBody[] = [
 ]
 
 export function getBody(id: string): CameraBody {
-  return BODIES.find(b => b.id === id) ?? BODIES[0]
+  // removed bodies (toy, budget and compact drones) open as the Pro Drone
+  return BODIES.find(b => b.id === id) ?? BODIES.find(b => b.id === 'pro-drone') ?? BODIES[0]
 }
 
 export interface Resolution { id: string; name: string; w: number; h: number }

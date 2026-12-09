@@ -1,11 +1,14 @@
 import { useEffect, useState, type FC } from 'react'
 import { getState, useStore } from '../state/store'
-import { isTauri, nativeSaveAs } from '../lib/native'
-import { currentProduction, signature } from '../state/production'
-import { loadRecent, newProject, openProject, openRecent, saveProject, windowTitle } from '../state/projectFile'
+import { isTauri } from '../lib/native'
+import { addShot, currentProduction, deleteShot, selectShot, signature } from '../state/production'
+import { clearRecent, closeProject, loadRecent, newProject, openProject, openProjectPath, openRecent, packageProject, revertProject, saveCopy, saveProject, windowTitle } from '../state/projectFile'
 import { ProjectsDialog } from './ProjectsDialog'
-import { packProject } from '../lib/projectArchive'
-import { CircleHelp, FolderOpen, MapPin, Save, Settings } from 'lucide-react'
+import { CircleHelp, MapPin, Settings } from 'lucide-react'
+import { openContextMenu, isContextMenuOpen, closeContextMenu, type MenuEntry } from './ContextMenu'
+import { canPaste, copyKeys, pasteKeys, selectAllKeys } from './menus'
+import { autosaveDir, autosaveNow } from '../state/autosave'
+import { confirmDelete } from './confirm'
 import { SettingsDialog } from './SettingsDialog'
 import { ContextMenuHost } from './ContextMenu'
 import { ConfirmHost } from './confirm'
@@ -23,6 +26,7 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
   const [projectsOpen, setProjectsOpen] = useState(false)
   const [recent, setRecent] = useState(loadRecent)
   const [saving, setSaving] = useState(false)
+  const [openMenu, setOpenMenu] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   useAutosave()
 
@@ -58,16 +62,101 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
 
   const save = async (saveAs = false): Promise<void> => { setSaving(true); try { await saveProject(saveAs) } finally { setSaving(false) } }
 
-  async function savePortable(): Promise<void> {
-    const snapshot = currentProduction()
-    setSaving(true)
+  const desktop = isTauri()
+  const ui = (): ReturnType<typeof getState>['ui'] => getState().ui
+  // Adobe-style menu bar: built when opened, so every item reflects the moment
+  const menus: Record<string, () => MenuEntry[]> = {
+    File: () => [
+      { label: 'New Project', shortcut: 'Ctrl+N', disabled: locked, onSelect: () => void newProject() },
+      { label: 'Open Project…', shortcut: 'Ctrl+O', disabled: locked, onSelect: () => void openProject() },
+      { label: 'Open Recent', disabled: locked || recent.length === 0, submenu: [
+        ...recent.map(r => ({ label: r.path != null ? `${r.label} — ${r.path}` : r.label, onSelect: () => void openRecent(r) })),
+        'sep', { label: 'Clear Recent', onSelect: () => clearRecent() },
+      ] },
+      { label: 'Close Project', shortcut: 'Ctrl+W', disabled: locked, onSelect: () => void closeProject() },
+      'sep',
+      { label: 'Save', shortcut: 'Ctrl+S', disabled: locked || saving, onSelect: () => void save() },
+      { label: 'Save As…', shortcut: 'Ctrl+Shift+S', disabled: locked || saving, onSelect: () => void save(true) },
+      { label: 'Save a Copy…', shortcut: 'Ctrl+Alt+S', disabled: locked || !desktop, onSelect: () => void saveCopy() },
+      { label: 'Revert', disabled: locked || filePath == null || !dirty, onSelect: () => void revertProject() },
+      'sep',
+      { label: 'Package Project…', disabled: locked || !desktop, onSelect: () => void packageProject() },
+      { label: 'Auto-Save Now', disabled: locked || !desktop, onSelect: () => void autosaveNow().then(f => getState().setUI({ status: f != null ? `Auto-saved to ${f}` : 'Nothing new to auto-save' })) },
+      { label: 'Open Auto-Save…', disabled: locked || !desktop, onSelect: () => void openAutosave() },
+      'sep',
+      { label: 'Export', submenu: [
+        { label: 'Render & Export…', shortcut: 'Ctrl+M', onSelect: () => getState().setUI({ exportOpen: true, exportStill: false, playing: false }) },
+        { label: 'Export Frame…', shortcut: 'Ctrl+Shift+E', onSelect: () => getState().setUI({ exportOpen: true, exportStill: true, playing: false }) },
+      ] },
+      'sep',
+      { label: 'Project & Shots…', onSelect: () => setProjectsOpen(true) },
+      desktop && 'sep',
+      desktop && { label: 'Exit', shortcut: 'Alt+F4', onSelect: () => void import('@tauri-apps/api/window').then(m => m.getCurrentWindow().close()) },
+    ],
+    Edit: () => {
+      const sel = ui().selectedKeys
+      return [
+        { label: 'Undo', shortcut: 'Ctrl+Z', disabled: !canUndo, onSelect: () => getState().undo() },
+        { label: 'Redo', shortcut: 'Ctrl+Shift+Z', disabled: !canRedo, onSelect: () => getState().redo() },
+        'sep',
+        { label: 'Copy Keyframes', shortcut: 'Ctrl+C', disabled: sel.length === 0, onSelect: () => { copyKeys() } },
+        { label: 'Paste Keyframes at Playhead', shortcut: 'Ctrl+V', disabled: !canPaste(), onSelect: () => pasteKeys() },
+        { label: 'Delete Keyframes', shortcut: 'Del', disabled: sel.length === 0, onSelect: () => getState().removeKeys(sel) },
+        'sep',
+        { label: 'Select All Keyframes', shortcut: 'Ctrl+A', onSelect: () => selectAllKeys() },
+        { label: 'Deselect All', shortcut: 'Ctrl+Shift+A', disabled: sel.length === 0, onSelect: () => getState().setUI({ selectedKeys: [] }) },
+        'sep',
+        { label: 'Preferences…', shortcut: 'Ctrl+,', onSelect: () => setSettingsOpen(true) },
+      ]
+    },
+    Shot: () => {
+      const prod = currentProduction()
+      const active = prod.shots.find(s => s.id === prod.active)
+      return [
+        { label: 'New Shot', disabled: locked, onSelect: () => addShot(false) },
+        { label: 'Duplicate Shot', disabled: locked, onSelect: () => addShot(true) },
+        { label: 'Delete Shot', disabled: locked || prod.shots.length < 2, danger: true, onSelect: () => { if (active != null) confirmDelete(`Delete the shot “${active.project.name}”?`, () => deleteShot(active.id)) } },
+        'sep',
+        ...prod.shots.map((s, i) => ({ label: `${i + 1}. ${s.project.name}`, checked: s.id === prod.active, disabled: locked, onSelect: () => selectShot(s.id) })),
+        'sep',
+        { label: 'Manage Shots…', onSelect: () => setProjectsOpen(true) },
+      ]
+    },
+    View: () => {
+      const u = ui()
+      return [
+        { label: 'Dopesheet', checked: u.timelineView === 'dopesheet', onSelect: () => getState().setUI({ timelineView: 'dopesheet' }) },
+        { label: 'Curves', checked: u.timelineView === 'curves', onSelect: () => getState().setUI({ timelineView: 'curves' }) },
+        { label: 'Flight Path', checked: u.timelineView === 'path', onSelect: () => getState().setUI({ timelineView: 'path' }) },
+        'sep',
+        { label: 'Frame Guides', submenu: (['none', 'thirds', 'center', 'safe'] as const).map(g => ({
+          label: { none: 'None', thirds: 'Rule of Thirds', center: 'Centre Cross', safe: 'Title/Action Safe' }[g],
+          checked: getState().project.showGuides === g, onSelect: () => getState().set(() => ({ showGuides: g })),
+        })) },
+        { label: 'Placed Markers', checked: u.showLifeMarkers, onSelect: () => getState().setUI({ showLifeMarkers: !u.showLifeMarkers }) },
+      ]
+    },
+    Help: () => [
+      { label: 'Workspace Walkthrough', onSelect: onTour },
+      desktop && { label: 'Check for Updates…', onSelect: () => window.dispatchEvent(new Event('dclscape-check-updates')) },
+      'sep',
+      { label: `About DCLScape ${__APP_VERSION__}`, onSelect: () => getState().setUI({ status: `DCLScape ${__APP_VERSION__} · Map data © Google, Cesium, OpenStreetMap contributors` }) },
+    ],
+  }
+  const showMenu = (name: string, el: HTMLElement): void => {
+    const r = el.getBoundingClientRect()
+    setOpenMenu(name)
+    openContextMenu({ clientX: r.left, clientY: r.bottom + 2 }, menus[name]())
+    // the menu closes itself (pick, Esc, click away): clear the highlight then
+    const watch = (): void => { if (isContextMenuOpen()) requestAnimationFrame(watch); else setOpenMenu(m => (m === name ? null : m)) }
+    requestAnimationFrame(watch)
+  }
+  async function openAutosave(): Promise<void> {
     try {
-      const name = snapshot.name.trim().replace(/[^\w-]+/g, '_') || 'Untitled'
-      await nativeSaveAs(await packProject(snapshot), `${name}.dclscape`, { name: 'Portable DCLScape project', extensions: ['dclscape'] })
-      getState().setUI({ status: `Saved portable project ${snapshot.name}` })
-    } catch (e) {
-      if ((e as Error)?.name !== 'AbortError') getState().setUI({ status: `Could not save archive: ${String(e)}` })
-    } finally { setSaving(false) }
+      const { open } = await import('@tauri-apps/plugin-dialog')
+      const picked = await open({ title: 'Open Auto-Save', defaultPath: await autosaveDir(), multiple: false, directory: false, filters: [{ name: 'DCLScape Project', extensions: ['dclscape'] }] })
+      if (typeof picked === 'string') await openProjectPath(picked)
+    } catch (e) { getState().setUI({ status: `Could not open auto-save: ${String(e)}` }) }
   }
 
   return (
@@ -78,13 +167,16 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
         <b>DCLScape</b>
         <span className="version" title="DCLScape version">v{__APP_VERSION__}</span>
       </div>
-      <div className="menu">
-        <button onClick={() => setProjectsOpen(true)}><FolderOpen size={15} /> Project & Shots</button>
-        <button disabled={locked || saving} onClick={() => void save()} title={filePath != null ? `Save to ${filePath} (Ctrl+S)` : 'Save (Ctrl+S) · Save As: Ctrl+Shift+S'}><Save size={14} /> Save{dirty && <i className="dirty-dot" aria-label="unsaved changes" />}</button>
-        <span className="sep" />
-        <button disabled={!canUndo} onClick={() => getState().undo()} title="Ctrl+Z">Undo</button>
-        <button disabled={!canRedo} onClick={() => getState().redo()} title="Ctrl+Shift+Z">Redo</button>
-      </div>
+      <nav className="menu menubar" role="menubar" aria-label="Main menu">
+        {Object.keys(menus).map(m => (
+          <button key={m} role="menuitem" aria-haspopup="menu" aria-expanded={openMenu === m} className={openMenu === m ? 'on' : ''}
+            onPointerDown={e => { e.preventDefault(); if (openMenu === m) { closeContextMenu(); setOpenMenu(null) } else showMenu(m, e.currentTarget) }}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); showMenu(m, e.currentTarget) } }}
+            onPointerEnter={e => { if (openMenu != null && openMenu !== m && isContextMenuOpen()) { closeContextMenu(); showMenu(m, e.currentTarget) } }}>
+            {m}{m === 'File' && dirty && <i className="dirty-dot" aria-label="unsaved changes" />}
+          </button>
+        ))}
+      </nav>
       <input className="shot-name" value={name} onChange={e => set(() => ({ name: e.target.value }), false)} />
       <span className="loc-name"><MapPin size={13} strokeWidth={1.8} />{location}</span>
       <div className="spacer" />
@@ -95,7 +187,7 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
       <button className="primary" onClick={() => getState().setUI({ exportOpen: true, exportStill: false })}>Export</button>
     </header>
     {projectsOpen && <ProjectsDialog onClose={() => setProjectsOpen(false)} onNew={() => void newProject()} onOpen={() => void openProject()} onSave={() => void save()} onSaveAs={() => void save(true)}
-      onPortable={isTauri() && !saving ? () => void savePortable() : undefined} filePath={filePath}
+      onPortable={isTauri() && !saving ? () => void packageProject() : undefined} filePath={filePath}
       recent={recent.map((r, i) => ({ key: String(i), label: r.path != null ? `${r.label} — ${r.path}` : r.label }))} onRecent={i => { const match = recent[Number(i)]; if (match != null) void openRecent(match) }} />}
     {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     <ContextMenuHost />

@@ -2,7 +2,7 @@ import type { LucideIcon } from 'lucide-react'
 import {
   Aperture, ArrowDownToLine, ArrowLeftRight, ArrowRight, ArrowUp, ArrowUpLeft, ArrowUpRight, ArrowUpToLine, Binoculars, Camera, CassetteTape,
   Clapperboard, Cloud, CloudFog, CloudLightning, CloudRain, Drone, Expand, Film, Focus, Grid3x3, Helicopter, Locate, Moon, Mountain, MoveHorizontal,
-  MoveUpRight, Orbit, Plane, Projector, RadioTower, RotateCw, Route, Snowflake, Spline, Sun, SunDim, Sunrise, Sunset, Telescope, ToyBrick, TrendingDown,
+  MoveUpRight, Orbit, Plane, Projector, RadioTower, RotateCw, Route, Snowflake, Spline, Sun, SunDim, Sunrise, Sunset, Telescope, TrendingDown,
   TrendingUp, Tv, Wind, Zap,
 } from 'lucide-react'
 
@@ -21,7 +21,7 @@ export const PRESET_ICONS: Record<string, LucideIcon> = {
   morningFog: CloudFog, snowfall: Snowflake, rainy: CloudRain, cirrus: Wind,
   // Look
   lookFilmNews: Film, lookTape: CassetteTape, lookEng: RadioTower, lookSdHeli: Tv, lookBlockbuster: Clapperboard, lookDoc: Drone, lookVintage: Projector,
-  lookNatGeo: Binoculars, lookFPV: Zap, lookToy: ToyBrick, lookBudget: Camera, lookAmber: Aperture,
+  lookNatGeo: Binoculars, lookFPV: Zap, lookAmber: Aperture,
 }
 
 export const presetIcon = (id: string): LucideIcon => PRESET_ICONS[id] ?? Camera

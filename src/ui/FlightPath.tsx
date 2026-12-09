@@ -139,6 +139,8 @@ export const FlightPath: FC = () => {
   const [showProfile, setShowProfile] = useState(true)
   const [box, setBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
   const [dragging, setDragging] = useState(false)
+  // the key whose heading is being dragged: its handle stays up while the others hide
+  const [aiming, setAiming] = useState<number | null>(null)
   const [ground, setGround] = useState<{ d: number; alt: number }[]>([])
   const eps = 0.5 / fps
 
@@ -468,6 +470,9 @@ export const FlightPath: FC = () => {
     e.stopPropagation()
     if (e.button !== 0 || !editable()) return
     const c = toScreen(k)
+    // show this key's moment in the viewport, so the frame turns as you aim
+    setTime(k.t)
+    setAiming(k.t)
     const edit = beginEdit()
     track(ev => {
       const p = localPt(ev)
@@ -475,7 +480,7 @@ export const FlightPath: FC = () => {
       if (ev.shiftKey) h = Math.round(h / 15) * 15
       h = unwrapNear(h, k.heading)
       edit(tr => { tr.heading = writeAt(tr, 'heading', k.t, h, eps, k.interp); return tr })
-    }, () => setDragging(false))
+    }, () => { setDragging(false); setAiming(null) })
   }
 
   const onTargetDown = (e: React.PointerEvent): void => {
@@ -716,7 +721,7 @@ export const FlightPath: FC = () => {
             const hx = c.x + Math.sin(k.heading * DEG) * r, hy = c.y - Math.cos(k.heading * DEG) * r
             return <g key={`h${k.t}`} className={`fp-handle${on ? ' on' : ''}`}>
               <line x1={c.x} y1={c.y} x2={hx} y2={hy} />
-              {on && !dragging && <circle cx={hx} cy={hy} r={4.5} onPointerDown={e => onHeadingDown(e, k)}><title>{`Heading ${((k.heading % 360) + 360) % 360 | 0}° · drag to aim (Shift: 15° steps)`}</title></circle>}
+              {on && (!dragging || aiming === k.t) && <circle cx={hx} cy={hy} r={4.5} onPointerDown={e => onHeadingDown(e, k)}><title>{`Heading ${((k.heading % 360) + 360) % 360 | 0}° · drag to aim (Shift: 15° steps)`}</title></circle>}
             </g>
           })}
           {camKeys.map(k => {

@@ -13,6 +13,8 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 ## In progress
 
+- [ ] (user) Bridge masks in the building light layer: mask bridges out of (or separately into) the city/building lights layer, so bridge decks and towers aren't lit like buildings. Bridge decks are already cut out of the water map in StreetLightMap; reuse that geometry.
+
 - [ ] (user, 0.6.6 app) Export error "The tile cache cannot hold the smallest render region at the requested map detail" on Shot 2 (Mount Saint Elias, UHD, MP4, Ultra: map detail 1.5, 16 motion samples, Ultra clouds), twice. Cause NOT known yet; not reproduced.
   - The error means a piece kept reporting 'overflow' until it was under 2 px. settle() returns 'overflow' for two reasons: 3 tile updates in a row over 400 ms while tiles stream, or the cache refusing tiles while full (5 s busy / 2 s idle).
   - Sandbox, same pose and settings (frame 0): the whole frame overflowed on slow updates (~0.4 s, cache only 833 MB); pieces then shrank and converged (horizon piece 480x270 ~19k tiles hit the 3 GB cap; 240x135 finished at 11.7k). No error in ~7 minutes; stopped before the frame finished. At High (1.5 -> 3, 8 samples) frame 0 rendered fine in 10.5 min (13 pieces).

@@ -65,8 +65,17 @@ export class FlightSim {
   /** Advance the aircraft. groundClear = metres above ground (Infinity if unknown). */
   step(dt: number, inp: FlightInput, rig: RigSpec, groundClear: number): void {
     if (dt <= 0) return
-    const mul = Math.max(0.05, inp.speedMul ?? 1) * (inp.navigationBoost ? 8 : 1)
-    const speed = rig.speeds[inp.speedMode] * mul
+    let mul = Math.max(0.05, inp.speedMul ?? 1)
+    let speed = rig.speeds[inp.speedMode] * mul
+    // Shift: getting somewhere, not flying a shot. At least 15x the fast speed
+    // and 100 m/s, and twice the height above ground per second, so crossing a
+    // city from 1 km up takes seconds (the fly-speed slider no longer holds it back)
+    if (inp.navigationBoost === true) {
+      const agl = Number.isFinite(groundClear) ? Math.max(0, groundClear) : Math.max(0, this.alt)
+      const boosted = Math.min(5000, Math.max(rig.speeds[2] * mul * 15, 100, agl * 2))
+      mul *= boosted / speed
+      speed = boosted
+    }
     // Mouse look turns the craft, and its motion turns with it. Rotating the
     // view while the old velocity kept pointing the old way made the camera
     // slide sideways like it was on ice.
@@ -128,7 +137,7 @@ export class FlightSim {
     const dmag = Math.hypot(dF, dR) / dt
     if (dmag > amax) { dF *= amax / dmag; dR *= amax / dmag }
     vf += dF; vr += dR
-    let tgtU = (inp.up > 0 ? inp.up * rig.climb : inp.up * rig.descent) * mul
+    let tgtU = inp.navigationBoost === true ? inp.up * speed * 0.5 : (inp.up > 0 ? inp.up * rig.climb : inp.up * rig.descent) * mul
     // soft ground cushion: descent slows as the ground gets close
     if (tgtU < 0 && Number.isFinite(groundClear)) tgtU = Math.max(tgtU, -Math.max(0, groundClear - 2) * 1.2)
     const prevVu = this.vu

@@ -55,6 +55,9 @@ export function openContextMenu(e: { clientX: number; clientY: number; target?: 
   emit()
 }
 
+/** a menu is showing (the menu bar switches menus on hover while one is) */
+export const isContextMenuOpen = (): boolean => current != null
+
 let restoreFocus: HTMLElement | null = null
 export function closeContextMenu(): void {
   if (current == null) return

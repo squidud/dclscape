@@ -37,16 +37,6 @@ interface ShakeProfile { drift: Layer; wobble: Layer; buzz: Layer; windGain: num
 const P = (drift: Layer, wobble: Layer, buzz: Layer, windGain = 1): ShakeProfile => ({ drift, wobble, buzz, windGain })
 
 export const SHAKE_PROFILES: Record<string, ShakeProfile> = {
-  // fixed camera on a 100 g quad: everything shows, horizon rolls
-  'toy-quad': P(
-    { hz: 0.18, rot: [0.7, 0.9, 1.3], pos: [0.5, 0.35, 0.5] },
-    { hz: 1.6, rot: [0.25, 0.45, 0.6] },
-    { hz: 24, rot: [0.03, 0.12, 0.08] }, 1.6),
-  // 2-axis gimbal + electronic yaw: pitch/roll held, yaw twitches
-  'budget-quad': P(
-    { hz: 0.14, rot: [0.3, 0.08, 0.12], pos: [0.35, 0.2, 0.3] },
-    { hz: 2.2, rot: [0.12, 0.03, 0.05] },
-    { hz: 32, rot: [0.02, 0.015, 0.01] }, 1.3),
   'mini-quad': P(
     { hz: 0.1, rot: [0.08, 0.05, 0.03], pos: [0.3, 0.18, 0.25] },
     { hz: 2.8, rot: [0.03, 0.025, 0.015] },

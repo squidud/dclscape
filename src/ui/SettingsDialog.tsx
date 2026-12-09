@@ -96,7 +96,7 @@ export const SettingsDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
 
           <section>
             <h3>Files</h3>
-            <Field label="Autosave" title="Saves to the project file when there are changes (only after it has been saved once)">
+            <Field label="Auto-save" title="Writes a timestamped copy to a &quot;DCLScape Auto-Save&quot; folder next to the project (untitled projects: the app data folder), keeping the latest 10. Your project file is only written when you save.">
               <select value={s.autosaveMinutes} onChange={e => set({ autosaveMinutes: parseFloat(e.target.value) })}>
                 <option value={0}>Off</option>
                 {[1, 2, 5, 10, 15].map(m => <option key={m} value={m}>Every {m} min</option>)}

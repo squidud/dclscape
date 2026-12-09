@@ -165,15 +165,71 @@ fn allow_pointer_lock(window: &tauri::WebviewWindow) {
   }
 }
 
+/// A project file the system handed us (double-click, Open With): kept until
+/// the frontend is ready to ask for it, then sent as "open-project" events.
+#[derive(Default)]
+struct PendingOpen(std::sync::Mutex<Option<String>>);
+
+/// The first argument that is a project file (.dclscape, .dclpack, or a
+/// pre-0.6.8 .json project).
+fn project_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
+  args.into_iter().skip(1).find(|a| {
+    let l = a.to_lowercase();
+    (l.ends_with(".dclscape") || l.ends_with(".dclpack") || l.ends_with(".json")) && std::path::Path::new(a).is_file()
+  })
+}
+
+#[tauri::command]
+fn take_pending_project(state: tauri::State<PendingOpen>) -> Option<String> {
+  state.0.lock().ok().and_then(|mut p| p.take())
+}
+
+fn hand_over(app: &tauri::AppHandle, path: String) {
+  use tauri::Emitter;
+  if let Some(state) = app.try_state::<PendingOpen>() {
+    if let Ok(mut p) = state.0.lock() { *p = Some(path.clone()); }
+  }
+  let _ = app.emit("open-project", path);
+}
+
+/// Keep the newest `keep` auto-saves of one project (files `prefix*ext` in `dir`).
+#[tauri::command]
+fn prune_autosaves(dir: String, prefix: String, ext: String, keep: usize) -> Result<usize, String> {
+  let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)
+    .map_err(|e| e.to_string())?
+    .filter_map(|e| e.ok())
+    .filter(|e| {
+      let n = e.file_name().to_string_lossy().to_string();
+      n.starts_with(&prefix) && n.ends_with(&ext)
+    })
+    .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+    .collect();
+  files.sort_by(|a, b| b.0.cmp(&a.0));
+  let mut removed = 0;
+  for (_, p) in files.into_iter().skip(keep) {
+    if std::fs::remove_file(p).is_ok() { removed += 1; }
+  }
+  Ok(removed)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  tauri::Builder::default()
+  let app = tauri::Builder::default()
+    // a second launch (double-clicking another project) opens it in this window
+    .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+      if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+      }
+      if let Some(path) = project_arg(args) { hand_over(app, path); }
+    }))
+    .manage(PendingOpen(std::sync::Mutex::new(project_arg(std::env::args()))))
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_process::init())
     .manage(capture::CaptureJobs::default())
     .manage(tool_install::ToolInstall::default())
-    .invoke_handler(tauri::generate_handler![write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::cancel_tool_install, tool_install::has_homebrew, tool_install::install_homebrew])
+    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::cancel_tool_install, tool_install::has_homebrew, tool_install::install_homebrew])
     .setup(|app| {
       capture::init_tools_dir(app.handle());
       #[cfg(windows)]
@@ -193,6 +249,15 @@ pub fn run() {
       }
       Ok(())
     })
-    .run(tauri::generate_context!())
+    .build(tauri::generate_context!())
     .expect("error while building tauri application");
+  app.run(|_app, _event| {
+    // macOS hands files over as an event, not as arguments
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Opened { urls } = _event {
+      if let Some(path) = urls.into_iter().find_map(|u| u.to_file_path().ok()).map(|p| p.to_string_lossy().to_string()) {
+        hand_over(_app, path);
+      }
+    }
+  });
 }

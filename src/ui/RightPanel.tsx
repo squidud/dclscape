@@ -152,7 +152,7 @@ const CameraTab: FC = () => {
     <>
       <Section title="Body">
         <Row label="Camera">
-          <Select value={p.bodyId} onChange={id => {
+          <Select value={getBody(p.bodyId).id} onChange={id => {
             const b = getBody(id)
             set(pr => ({ bodyId: id, lensId: b.defaultLens, rigId: b.defaultRig ?? pr.rigId, values: { ...pr.values, focal: getLens(b.defaultLens, pr.customLenses).focalMin, iso: b.baseISO } }))
           }} options={BODIES.map(b => ({ value: b.id, label: b.name }))} />
@@ -443,6 +443,7 @@ const WaterSection: FC = () => {
       <fieldset disabled={!live}>
         <ParamRow id="waveHeight" label="Wave height" min={0} max={3} step={0.01} format={v => (v < 0.01 ? 'Calm' : `${v.toFixed(2)}×`)} hint="0 is a mirror-calm surface, 1 is natural for the wind setting, 3 is rough water" />
         <ParamRow id="waveDir" label="Wave direction" min={0} max={360} step={1} format={v => `${Math.round(((v % 360) + 360) % 360)}° ${['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round((((v % 360) + 360) % 360) / 45) % 8]}`} hint="Compass direction the waves travel toward. 90° (east) matches the cloud drift" />
+        <ParamRow id="waterReflect" label="Reflectivity" min={0} max={2} step={0.01} format={v => (v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : v > 1.99 ? 'Mirror' : `${v.toFixed(2)}×`)} hint="How much the water reflects the sky, the sun and the city. 1 is physically correct for the viewing angle, 0 shows only the water's own colour, 2 is a perfect mirror" />
         <ParamRow id="waveSpeed" label="Wave speed" min={0} max={10} step={0.01} format={v => (v < 0.01 ? 'Frozen' : v <= 1.01 && v >= 0.99 ? 'Real time' : `${v.toFixed(2)}×`)} hint="1 is real time for the wave size. Slower reads as slow motion, 0 freezes the surface" />
       </fieldset>
     </Section>

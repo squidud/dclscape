@@ -36,7 +36,7 @@ export const ProjectsDialog: FC<Props> = ({ onClose, onNew, onOpen, onSave, onSa
             <button disabled={locked} onClick={onOpen} title="Ctrl+O">Open…</button>
             <button disabled={locked} onClick={onSave} title="Ctrl+S">Save</button>
             <button disabled={locked} onClick={onSaveAs} title="Ctrl+Shift+S">Save As…</button>
-            <button disabled={locked || onPortable == null} onClick={onPortable}>Save portable project…</button>
+            <button disabled={locked || onPortable == null} onClick={onPortable}>Package Project…</button>
           </div>
           <p className="muted project-file">{filePath != null ? <>Saved to <code>{filePath}</code> · Ctrl+S saves over it</> : 'Not saved to a file yet · Ctrl+S asks where to save it'}</p>
           <label className="project-name">Project name

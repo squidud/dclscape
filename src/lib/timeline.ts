@@ -62,6 +62,7 @@ export const PARAMS: ParamDef[] = [
   { id: 'airSpeed', label: 'Birds & Aircraft Speed', group: 'Environment', unit: '×', min: 0.1, max: 120, step: 0.1, color: '#e5dbff' },
   { id: 'waveHeight', label: 'Wave Height', group: 'Environment', unit: '×', min: 0, max: 3, step: 0.01, color: '#74c0fc' },
   { id: 'waveDir', label: 'Wave Direction', group: 'Environment', unit: '°', min: 0, max: 360, step: 1, angle: true, color: '#4dabf7' },
+  { id: 'waterReflect', label: 'Water Reflectivity', group: 'Environment', unit: '×', min: 0, max: 2, step: 0.01, color: '#99e9f2' },
   { id: 'waveSpeed', label: 'Wave Speed', group: 'Environment', unit: '×', min: 0, max: 10, step: 0.01, color: '#a5d8ff' },
   { id: 'cloudSpeed', label: 'Cloud Drift Speed', group: 'Environment', unit: '×', min: 0, max: 120, step: 0.1, color: '#c5f6fa' },
   { id: 'shake', label: 'Shake Strength', group: 'Motion', unit: '', min: 0, max: 3, step: 0.01, color: '#ff8787' },

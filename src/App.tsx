@@ -1,6 +1,8 @@
 import { UpdateNotice } from './ui/UpdateNotice'
 import { useEffect, useState, type FC } from 'react'
-import { hookWindowClose, newProject, openProject, saveProject } from './state/projectFile'
+import { closeProject, hookWindowClose, newProject, openFromSystem, openProject, saveCopy, saveProject } from './state/projectFile'
+import { selectAllKeys } from './ui/menus'
+import { isTauri } from './lib/native'
 
 import { Viewport } from './render/Viewport'
 import { LeftPanel } from './ui/LeftPanel'
@@ -35,14 +37,39 @@ const App: FC = () => {
   useEffect(() => {
     void hookWindowClose()
     const onFileKey = (e: KeyboardEvent): void => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      if (!(e.ctrlKey || e.metaKey)) return
       const k = e.key.toLowerCase()
-      if (k === 's') { e.preventDefault(); e.stopPropagation(); void saveProject(e.shiftKey) }
-      else if (k === 'o' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); void openProject() }
-      else if (k === 'n' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); void newProject() }
+      const stop = (): void => { e.preventDefault(); e.stopPropagation() }
+      if (e.altKey) { if (k === 's') { stop(); void saveCopy() } return }
+      if (k === 's') { stop(); void saveProject(e.shiftKey) }
+      else if (k === 'o' && !e.shiftKey) { stop(); void openProject() }
+      else if (k === 'n' && !e.shiftKey) { stop(); void newProject() }
+      else if (k === 'w' && !e.shiftKey) { stop(); void closeProject() }
+      else if (k === 'm' && !e.shiftKey) { stop(); getState().setUI({ exportOpen: true, exportStill: false, playing: false }) }
+      else if (k === 'e' && e.shiftKey) { stop(); getState().setUI({ exportOpen: true, exportStill: true, playing: false }) }
     }
     window.addEventListener('keydown', onFileKey, true)
     return () => window.removeEventListener('keydown', onFileKey, true)
+  }, [])
+
+  // a project file opened from Explorer / Finder (double-click, Open With, or a
+  // second launch while this window is open)
+  useEffect(() => {
+    if (!isTauri()) return
+    let off: (() => void) | null = null
+    let gone = false
+    void (async () => {
+      const { invoke } = await import('@tauri-apps/api/core')
+      const { listen } = await import('@tauri-apps/api/event')
+      const take = async (): Promise<void> => {
+        const path = await invoke<string | null>('take_pending_project').catch(() => null)
+        if (path != null) await openFromSystem(path)
+      }
+      const un = await listen('open-project', () => { void take() })
+      if (gone) un(); else off = un
+      await take()
+    })()
+    return () => { gone = true; off?.() }
   }, [])
 
   // global shortcuts
@@ -58,6 +85,15 @@ const App: FC = () => {
       if (mod && !typing && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.target as HTMLElement).blur?.(); if (e.shiftKey) st.redo(); else st.undo(); return }
       if (mod && !typing && e.key.toLowerCase() === 'y') { e.preventDefault(); (e.target as HTMLElement).blur?.(); st.redo(); return }
       if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]') != null) return
+      // Ctrl+A: every keyframe of the shot (dopesheet, curves and flight path share the selection)
+      if (mod && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        if (e.shiftKey) { st.setUI({ selectedKeys: [] }); return } // Ctrl+Shift+A: deselect all
+        selectAllKeys()
+        const n = getState().ui.selectedKeys.length
+        st.setUI({ status: n > 0 ? `${n} keyframes selected` : 'No keyframes in this shot' })
+        return
+      }
       if (st.ui.viewMode !== 'orbit' && 'wasdqe123r'.includes(e.key.toLowerCase())) return
       if (e.key.toLowerCase() === 'f' && !mod) { st.setUI({ focusPick: !st.ui.focusPick }); return }
       if (e.key === 'Escape' && (st.ui.focusPick || st.ui.placeSplat || st.ui.placeLife != null)) { st.setUI({ focusPick: false, placeSplat: false, placeLife: null, placeLifeId: null }); return }

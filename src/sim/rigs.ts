@@ -71,20 +71,6 @@ export const RIGS: RigSpec[] = [
     speeds: [10, 40, 200], climb: 30, descent: 30, accel: 40, response: 0.35, yawRate: 70, stabilisation: 1, vibAmp: 0, wander: 0, dragArea: 0,
   },
   {
-    ...base, id: 'toy-quad', name: 'Toy Camera Drone', kind: 'multirotor',
-    description: '~100 g toy quad with a fixed, unstabilised camera. Wanders in hover, wobbles with wind, jello from the props.',
-    speeds: [2, 5, 8], climb: 2, descent: 1.5, accel: 4, response: 0.35, yawRate: 120, maxTilt: 25, mass: 0.1, dragArea: 0.008,
-    holdFreq: 0.7, holdDamping: 0.45, wander: 1.4, stabilisation: 0.15, gimbalHz: 4, backlash: 0.25, rollLeak: 0.9,
-    vibHz: 260, vibAmp: 1.6, isolation: 0.2, defaultTilt: -8,
-  },
-  {
-    ...base, id: 'budget-quad', name: 'Budget GPS Drone (2-axis + EIS)', kind: 'multirotor',
-    description: 'Entry-level foldable with a 2-axis gimbal and electronic yaw stabilisation. Decent, but yaw twitches and wind shows.',
-    speeds: [3, 8, 12], climb: 3, descent: 2, accel: 5, response: 0.45, yawRate: 80, maxTilt: 25, mass: 0.25, dragArea: 0.02,
-    holdFreq: 0.9, holdDamping: 0.6, wander: 0.8, stabilisation: 0.85, gimbalHz: 10, backlash: 0.08, rollLeak: 0.15,
-    vibHz: 220, vibAmp: 1.0, isolation: 0.55,
-  },
-  {
     ...base, id: 'mini-quad', name: 'Mini Drone · 3-axis (<250 g)', kind: 'multirotor',
     description: 'Sub-250 g folding drone with a real 3-axis gimbal. Light enough that gusts push it around.',
     speeds: [3, 10, 16], climb: 4, descent: 3, accel: 6, response: 0.5, mass: 0.249, dragArea: 0.022,
@@ -131,12 +117,13 @@ export const RIGS: RigSpec[] = [
 ]
 
 export function getRig(id: string): RigSpec {
-  return RIGS.find(r => r.id === id) ?? RIGS.find(r => r.id === 'gimbal-pro')!
+  // a removed rig (toy / budget drones) falls back to its nearest kept one
+  return RIGS.find(r => r.id === id) ?? RIGS.find(r => r.id === LEGACY_SHAKE_TO_RIG[id]) ?? RIGS.find(r => r.id === 'gimbal-pro')!
 }
 
 /** Old projects stored a noise-profile id; map it to the nearest rig. */
 export const LEGACY_SHAKE_TO_RIG: Record<string, string> = {
   none: 'virtual', 'drone-compact': 'mini-quad', 'drone-pro': 'gimbal-pro', 'drone-cine': 'cine-octo',
   'fpv-cinewhoop': 'fpv-cinewhoop', 'fpv-freestyle': 'fpv-freestyle', 'heli-gimbal': 'heli-gimbal', 'heli-door': 'heli-door',
-  'heli-steadicam': 'heli-gimbal', plane: 'heli-door', toy: 'toy-quad', budget: 'budget-quad',
+  'heli-steadicam': 'heli-gimbal', plane: 'heli-door', toy: 'mini-quad', budget: 'mini-quad', 'toy-quad': 'mini-quad', 'budget-quad': 'mini-quad',
 }

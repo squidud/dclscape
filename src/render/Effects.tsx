@@ -221,7 +221,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       water.sync({
         camera, height: Math.max(1, gl.domElement.height), mask: waterMask.target.texture, wind: v.wind ?? 0.3,
         // wave phase: timeline time scaled by the speed (constant speed only; ramps would need integrating like the traffic clocks)
-        time: t * (v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90,
+        time: t * (v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1,
         strength: (project.liveWater ?? true) && np != null ? 1 : 0,
         sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
         shadow: (project.sunShadows ?? true) ? sunShadows.uniforms : null,
@@ -398,7 +398,9 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       const x = 15 + 0.6 * f // mm, pupil sits deeper in longer lenses
       const H = body.sensorHeight
       const near = Math.max(0, 1 - (x / 1000) / Math.max(0.05, p.focusM))
-      g.dirtBlur = Math.min(0.16, Math.max(0.0015, (f * f) / (2 * Math.max(0.7, p.fNumber) * x * H) * near))
+      // capped at 1.2% of the frame: past that the marks averaged into an even
+      // film and every type but water drops was invisible in daylight
+      g.dirtBlur = Math.min(0.012, Math.max(0.0015, (f * f) / (2 * Math.max(0.7, p.fNumber) * x * H) * near))
     }
     // sun position for the dirt (lights dust even from outside the frame)
     {

@@ -155,6 +155,7 @@ uniform float time;
 uniform vec2 windDir;     // ENU, unit
 uniform float windSpeed;  // m/s at 10 m
 uniform float waveHeight; // user scale: 0 calm mirror, 1 natural for the wind, 3 rough
+uniform float reflectK;   // user scale of the reflection (sky, scene and sun): 1 physical
 uniform float pxAngle;
 uniform float strength;
 uniform float shadowOn;
@@ -428,7 +429,10 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   // then add the reflection for this view angle, so steep views keep the
   // photo's colour and grazing ones turn to sky, as real water does.
   vec3 body = max(inputColor.rgb - 0.02 * refl, vec3(0.0)) / 0.98;
-  vec3 water = body * (1.0 - F) + refl * F + glint;
+  // reflectivity: 0 none, 1 physical (Fresnel), 2 a perfect mirror; the sun
+  // glint scales with it
+  float Fr = reflectK <= 1.0 ? F * reflectK : mix(F, 1.0, reflectK - 1.0);
+  vec3 water = body * (1.0 - Fr) + refl * Fr + glint * reflectK;
   outputColor.rgb = mix(inputColor.rgb, water, m);
 }`
 
@@ -453,6 +457,7 @@ export class WaterEffect extends Effect {
         ['windDir', new Uniform(new Vector2(1, 0))],
         ['windSpeed', new Uniform(5)],
         ['waveHeight', new Uniform(1)],
+        ['reflectK', new Uniform(1)],
         ['pxAngle', new Uniform(0.001)],
         ['strength', new Uniform(1)],
         ['shadowOn', new Uniform(0)],
@@ -476,7 +481,7 @@ export class WaterEffect extends Effect {
   sync(o: {
     camera: Camera & { projectionMatrix: Matrix4; projectionMatrixInverse: Matrix4; fov?: number }
     height: number; mask: Texture; time: number; wind: number; strength: number
-    waveHeight: number; waveDirDeg: number
+    waveHeight: number; waveDirDeg: number; reflect?: number
     sunWorld: Vector3; sunE: { r: number; g: number; b: number }
     shadow: { [k: string]: Uniform } | null
     /** mapped water by kind, in the street map frame (uniform values shared with the city lights) */
@@ -513,6 +518,7 @@ export class WaterEffect extends Effect {
     this.u<Vector2>('windDir').set(Math.sin(dir), Math.cos(dir))
     this.set('windSpeed', 2 + o.wind * 14)
     this.set('waveHeight', Math.max(0, o.waveHeight))
+    this.set('reflectK', Math.max(0, o.reflect ?? 1))
     const fov = (cam.fov ?? 50) * Math.PI / 180
     this.set('pxAngle', 2 * Math.tan(fov / 2) / Math.max(1, o.height))
     this.set('strength', o.strength)
