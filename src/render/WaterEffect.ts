@@ -368,33 +368,33 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   float cosV = max(dot(n, -V), 1e-3);
   float F = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
 
-  // --- reflection: what each reflected ray meets on screen, else the sky ----------
-  // The waves too small to draw tilt every glint a little, so one pixel of
-  // water reflects a spread of directions. Trace four rays across that spread
-  // (rotated per pixel, hidden by grain) and average them: a bridge or a hill
-  // then reflects as soft streaks with a broken edge, as on real water, rather
-  // than as a mirror image cut out by a hard hit-or-miss line.
-  float sig = sqrt(unresolved + 0.0004);
-  // per-pixel rotation from an integer hash: interleaved gradient noise drew
-  // diagonal hatching here (its rows line up), and a sin() hash shows rings
-  // at large pixel coordinates
-  uvec2 fc = uvec2(gl_FragCoord.xy);
-  uint h = fc.x * 1973u + fc.y * 9277u;
-  h = (h ^ (h >> 16)) * 0x7feb352du; h = (h ^ (h >> 15)) * 0x846ca68bu; h ^= h >> 16;
-  float rot = float(h) * (6.2831 / 4294967296.0);
-  vec3 tx = normalize(cross(n, abs(n.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
-  vec3 ty = cross(n, tx);
+  // --- reflection: short screen-space trace, else the sky ------------------------
+  // Bridges, hills and buildings reflect sharply along the drawn wave normal:
+  // averaging rays spread by the unresolved slope faded them too much. Only
+  // the sky is averaged over that spread.
   vec3 p0 = viewPos + upV * 0.3;
-  vec3 refl = vec3(0.0);
-  for (int j = 0; j < 4; j++) {
-    float a = rot + float(j) * 1.5708;
-    vec3 nj = normalize(n + (tx * cos(a) + ty * sin(a)) * sig * 1.4);
-    vec3 Rj = reflect(V, nj);
-    if (dot(Rj, upV) < 0.0) Rj = reflect(Rj, upV);
-    vec3 hit;
-    refl += traceHit(p0, Rj, dist, hit) ? hit : skyToward(Rj, inputColor.rgb * 1.5);
+  vec3 refl;
+  if (!traceHit(p0, reflect(V, n), dist, refl)) {
+    float sig = sqrt(unresolved + 0.0004);
+    // per-pixel rotation from an integer hash: interleaved gradient noise drew
+    // diagonal hatching here (its rows line up), and a sin() hash shows rings
+    // at large pixel coordinates
+    uvec2 fc = uvec2(gl_FragCoord.xy);
+    uint h = fc.x * 1973u + fc.y * 9277u;
+    h = (h ^ (h >> 16)) * 0x7feb352du; h = (h ^ (h >> 15)) * 0x846ca68bu; h ^= h >> 16;
+    float rot = float(h) * (6.2831 / 4294967296.0);
+    vec3 tx = normalize(cross(n, abs(n.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+    vec3 ty = cross(n, tx);
+    vec3 acc = vec3(0.0);
+    for (int j = 0; j < 4; j++) {
+      float a = rot + float(j) * 1.5708;
+      vec3 nj = normalize(n + (tx * cos(a) + ty * sin(a)) * sig * 1.4);
+      vec3 Rj = reflect(V, nj);
+      if (dot(Rj, upV) < 0.0) Rj = reflect(Rj, upV);
+      acc += skyToward(Rj, inputColor.rgb * 1.5);
+    }
+    refl = acc * 0.25;
   }
-  refl *= 0.25;
 
   // --- sun glint (GGX) ------------------------------------------------------------
   vec3 L = sunView;
