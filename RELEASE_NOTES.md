@@ -1,1 +1,8 @@
-- Roads, traffic and city lights load again: DCLScape now uses a working OpenStreetMap server and falls back to others automatically. A server that blocks or rate-limits the app is left alone, even after a restart.
+- High-detail exports automatically split large views into smaller regions when the tile cache fills. The selected map detail, output resolution and shutter samples apply across the whole frame.
+- Export progress shows which region is loading. A stalled map source reports an error so you can retry.
+- Traffic height waits now track vehicles in frame. This shortens waits on moving shots when some roads have no measurable surface.
+- Live water follows mapped rivers, docks and ponds, with waves tailored to the body of water. Lightning reflects on water, and heavy rain remains visible when looking down.
+- Double-click a supported slider to restore its default. One undo restores the previous value.
+- Rain no longer jumps or flickers as the camera moves over buildings, and ground fog stays at street level instead of riding on rooftops.
+- Water droplets on the lens now refract the scene, so they show in dim light. New animated Raindrops lens mode with a Drop amount slider.
+- The viewport shows "Loading 3D tiles" with the number left until the view has fully loaded.
