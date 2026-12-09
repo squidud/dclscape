@@ -13,6 +13,10 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
 
 ## In progress
 
+- [ ] (user) Replace the bland onboarding (src/ui/Onboarding.tsx). Two parts, in this order:
+  1. Redo the current welcome walkthrough: same idea as now, but with better graphics (real screenshots or animated illustrations of each panel) and genuinely useful, specific information (what each area does, the key shortcuts, how to get a first shot out) instead of broad word salad.
+  2. Then an interactive, animated tutorial for new users that guides them through creating a basic shot step by step: pick a location, frame the camera, set keyframes / a motion preset, preview, export. It highlights the real UI and waits for them to do each step. Skippable at any point and re-launchable from Help.
+
 - [ ] (user) Bridge masks in the building light layer: mask bridges out of (or separately into) the city/building lights layer, so bridge decks and towers aren't lit like buildings. Bridge decks are already cut out of the water map in StreetLightMap; reuse that geometry.
 
 - [ ] (user, 0.6.6 app) Export error "The tile cache cannot hold the smallest render region at the requested map detail" on Shot 2 (Mount Saint Elias, UHD, MP4, Ultra: map detail 1.5, 16 motion samples, Ultra clouds), twice. Cause NOT known yet; not reproduced.
@@ -28,6 +32,22 @@ This is the one shared to-do list for every AI agent working on this repo. Read 
   - Export: burned into MP4 / 8-bit PNG / JPEG (toggle "Burn into video"); EXR and log get a transparent `name.labels.#####.png` pass instead, and "Separate pass" adds it to 8-bit sequences. Drawn with the camera at the frame's own time (centre of the motion blur), not the last sub-frame.
   - Verified in the sandbox: Empire State Building box (374 m, top includes the mast) matches the tiles in the viewport, a 1080p JPEG still, and a 2-frame log PNG sequence with its label pass. Not checked: MP4 burn-in, a moving camera over a long shot, label/box on scope or vertical formats, strong lens distortion.
   - Overpass can be slow when servers are busy (the first outline took about 40 s); the panel shows "Finding the building…" meanwhile.
+
+- [ ] (user, 2026-12-08, after 0.6.7; committed, not released) Adobe-style project management. Built in the browser sandbox, the desktop parts need a build to verify.
+  - Menu bar File / Edit / Shot / View / Help (TopBar.tsx). Shortcuts: Ctrl+N/O/S/Shift+S, Ctrl+Alt+S Save a Copy, Ctrl+W Close Project, Ctrl+M Render, Ctrl+Shift+E Export Frame, Ctrl+A / Ctrl+Shift+A select / deselect all keyframes. Revert, Open Recent (+ Clear), Package Project (.dclpack).
+  - Projects are `.dclscape` (packages `.dclpack`, sniffed by the DCLPACK1 header). Old `.json` projects open; Save on one asks once for a `.dclscape` path.
+  - Desktop: file associations (tauri.conf.json), single-instance plugin hands a double-clicked file to the open window (`open-project` event; `take_pending_project` for a cold start; macOS RunEvent::Opened). Auto-save writes timestamped copies to "DCLScape Auto-Save" beside the project (appLocalData for untitled), keeps 10 (`prune_autosaves`), never touches the project file. Not verified: all desktop parts (needs a build).
+- [ ] (user) Removed the toy, budget and compact drone bodies (and their shake rigs and looks); their lenses stay. Old projects fall back to the Pro Drone and mini-quad rig.
+- [ ] (user) Shift fly boost: at least 15x the fast speed, 100 m/s, or 2x the height per second (cap 5 km/s), independent of the fly-speed slider (the user's 0.32 slider capped Shift at ~54 m/s). Not judged by the user.
+- [ ] (user) Flight path editor: dragging a key's heading handle moves the playhead to that key so the view turns live. Sandbox: heading -25 -> 95 updated in the view during the drag.
+- [ ] (user) Water Reflectivity (Environment, keyable, 0-2): 0 none, 1 physical Fresnel, 1-2 blends toward a mirror; glint scales with it. Golden Gate sandbox: 0 shows the bay's own teal, 2 mirrors the sky and the bridge.
+- [ ] (user: "make all the other lens dirt overlays visible") Dust / smudged / fingerprint / light were invisible in daylight: measured under 0.5% of pixels changed by >4/255 at 100% (droplets 9%). Two causes: dirt only scattered bright highlights, and the defocus blur (up to 16% of frame) averaged marks into an even film. Now dirt also scatters ambient scene light (GlarePass ambient term) and the blur is capped at 1.2% of frame. Golden Gate sandbox at 100%: light 8%, dusty 22%, smudged 30%, fingerprint 34%, droplets 24% of pixels. Not judged by the user.
+- [ ] (user: "audit all of the motion presets from the perspective of several potential users and redo all of them") Camera presets rewritten (presets.ts). Audit, measured at Golden Gate with a 10 s shot, camera 2 km out: old moves hit 1,072 m/s (Orbit 360), 792 (Dronie), 595 (Pull-Back); Pilot moves silently stretched 10 s to 34-89 s; top-down moves never framed the subject; FPV Dive went 29 m underground on a 48 mm lens; 6 near-duplicates; categories named by technique (Pilot / Motion / Aerial Classic).
+  - Now 21 moves in Establish / Approach & Reveal / Pass & Track / Top-Down / Heli & FPV, all flown by flyMove with real limits (drone 15 m/s, climb 6 m/s, heli 55, FPV 32). They start at the camera's position and look (the aim eases in over ~1.5 s); only Tilt-Up Reveal and the top-down moves set their pitch at the start, as their descriptions say. Sizeable moves shrink to what the craft can fly in the shot; fixed-shape moves (Orbit 360, Flyover, Low Run) lengthen the shot up to 60 s, past that they fly faster than real. Each case prints a note in the status bar.
+  - Merged: Operated Orbit -> Slow Arc, Reveal Over Obstacle + Rise Over Ridge -> Rise Over Obstacle, two FPV dives -> FPV Dive. Heli moves track tighter (the old laggy follow lost the subject at 170+ mm).
+  - Measured at 60 m, 300 m, 2 km: every move starts 0 m from the camera; peak speeds within the craft limits (heli peaks 60-64 m/s from key smoothing); subject in frame 100% for subject-locked moves. Viewed: Flyover at 45% over the bridge deck, FPV at 62% plunging past the bridge.
+  - Bug found and fixed (pilotMoves.ts): the baker could write two keys milliseconds apart at the end of a move; the smooth curves then swung the heading up to ~90° between samples (also in the old Pilot presets).
+  - Not judged by the user. Note far-away full orbits: at 2 km Orbit 360 needs 262 m/s for 60 s, and the status says so.
 
 _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on GitHub at https://github.com/squidud/dclscape. Commit your work there.
 
@@ -193,7 +213,7 @@ _(nothing)_. Installed desktop build: 0.5.7. The repo is git (branch master) on 
   - CameraPass simulates SD video softness instead: about 340 effective lines, luma bandwidth 330 (composite) / 470 (component ENG) samples across, composite chroma smear with a slight offset, and a TBC-free line wobble on composite only.
   - Sensor grain is replaced by faint band-limited streak noise, mostly in shadows and rising with ISO.
   - Test chart, base ISO: noise SD 0.8 (tape) / 0.5 (ENG) vs 5.4 for the digital S35 body; edges softer in that order. Judge it on real footage (built, not verified).
-- [ ] Motion presets start at the live camera instead of snapping to a designed start: applyPreset reads the rig pose. Pilot routes start at the camera (`fromHere`), and any leftover offset fades over the first 40%; other moves are shifted whole. Sandbox: all 24 camera moves start 0.0 m from the camera. The orbit minimum radius is now 20 m (was 80).
+- [x] Motion presets start at the live camera (superseded by the preset rewrite under In progress).
 
 ## 0.5.4: photorealism pass (2026-12-07)
 

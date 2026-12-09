@@ -204,7 +204,12 @@ export function flyMove(subject: { lon: number; lat: number; alt: number }, spec
         const nose = -Math.atan(sp / 18) * DEG * 0.9
         pitch = Math.max(-89, Math.min(60, want.pitch + nose + c.uptilt * Math.min(1, sp / 12) * 0.35))
       }
-      out.push({ t, p: pos, h: hd, pitch, roll: -bank * c.horizon })
+      // the last step can land a hair after a regular key: replace that key
+      // rather than add a second one at almost the same time (two keys
+      // milliseconds apart made the smooth curves overshoot wildly)
+      const o = { t, p: pos, h: hd, pitch, roll: -bank * c.horizon }
+      if (out.length > 0 && t - out[out.length - 1].t < 0.5 / rate) out[out.length - 1] = o
+      else out.push(o)
     }
   }
   void prevVel
