@@ -268,6 +268,7 @@ const LensTab: FC = () => {
           ]} />
         </Row>
         <Row label="Dirt strength"><Slider value={p.dirtAmount} reset={DEF.dirtAmount} min={0} max={2} onChange={v => set(() => ({ dirtAmount: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
+        {p.dirt === 'raindrops' && <Row label="Drop amount" hint="How many raindrops are on the glass. Heavier rain adds more."><Slider value={p.dropAmount} reset={DEF.dropAmount} min={0} max={1} onChange={v => set(() => ({ dropAmount: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>}
       </Section>
     </>
   )

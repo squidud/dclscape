@@ -101,6 +101,8 @@ export interface Project {
   bloom: number // lens scatter (veiling halo)
   dirt: DirtPreset
   dirtAmount: number
+  /** Raindrops lens dirt: how many drops are on the glass, 0..1 */
+  dropAmount: number
   glare: number // diffraction glare strength multiplier
   /** artificial light at night (street lights, windows, sky glow): 0 off, 1 physical */
   cityLights?: number
@@ -171,6 +173,7 @@ export const defaultProject = (): Project => ({
   bloom: 0.5,
   dirt: 'light',
   dirtAmount: 0.5,
+  dropAmount: 0.5,
   glare: 1,
   cityLights: 1,
   grain: 0.5,

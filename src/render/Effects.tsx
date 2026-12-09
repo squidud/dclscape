@@ -386,7 +386,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     // raindrops: drops keep landing on the glass, faster in heavier rain
     g.rainDrops = project.dirt === 'raindrops'
     g.dropTime = t
-    g.dropDensity = Math.min(1, project.dirtAmount * 0.5) * ((v.rain ?? 0) > 0 ? 0.45 + 0.55 * (v.rain ?? 0) : 0.6)
+    g.dropDensity = (project.dropAmount ?? 0.5) * ((v.rain ?? 0) > 0 ? 0.45 + 0.55 * (v.rain ?? 0) : 0.6)
     g.dirtAmount = project.dirtAmount * 0.72
     {
       // Defocus of dust on the front element. A speck x mm in front of the
