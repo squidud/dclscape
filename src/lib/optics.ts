@@ -366,6 +366,67 @@ export function dirtTexture(preset: DirtPreset, seed = 7): CanvasTexture {
 }
 
 /**
+ * Water drops on the front element. Each drop is a small lens: inside it the
+ * scene shows minified and flipped about the drop's centre. RGBA, linear:
+ * R = coverage, G/B = offset (uv of the frame, ×coverage) from this texel to
+ * where the drop shows the scene, A = rim (thick, darker edge).
+ * Offsets are premultiplied by coverage so mip levels average cleanly.
+ */
+export const DROP_OFFSET_MAX = 0.16 // offset range in frame-height units
+let dropTex: DataTexture | null = null
+export function dropletTexture(seed = 11): DataTexture {
+  if (dropTex != null) return dropTex
+  const W = 1536, H = 864
+  const data = new Uint8Array(W * H * 4)
+  const cov = new Float32Array(W * H), ox = new Float32Array(W * H), oy = new Float32Array(W * H), rim = new Float32Array(W * H)
+  const rnd = mulberry32(seed * 131)
+  const drops: { x: number; y: number; r: number; e: number }[] = []
+  // a few large drops, more medium, many small beads
+  for (let i = 0; i < 260; i++) {
+    const big = i < 14, mid = i < 70
+    const r = big ? 34 + rnd() * 46 : mid ? 12 + rnd() * 20 : 3 + rnd() * 8
+    drops.push({ x: rnd() * W, y: rnd() * H, r, e: 0.8 + rnd() * 0.35 })
+  }
+  for (const d of drops) {
+    const ry = d.r * d.e, x0 = Math.max(0, Math.floor(d.x - d.r - 2)), x1 = Math.min(W - 1, Math.ceil(d.x + d.r + 2))
+    const y0 = Math.max(0, Math.floor(d.y - ry - 2)), y1 = Math.min(H - 1, Math.ceil(d.y + ry + 2))
+    // a drop images a field ~4x its own size, flipped: k < 0
+    const k = -0.55
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const dx = (x + 0.5 - d.x) / d.r, dy = (y + 0.5 - d.y) / ry
+      const q = Math.sqrt(dx * dx + dy * dy)
+      if (q >= 1) continue
+      const c = Math.min(1, (1 - q) * d.r * 0.6) // ~1.5 px soft edge
+      const i = y * W + x
+      if (c <= cov[i]) continue
+      // sample point = centre + k·(p − centre); offset = sample − p
+      const offX = (k - 1) * (x + 0.5 - d.x) / H, offY = (k - 1) * (y + 0.5 - d.y) / H
+      cov[i] = c; ox[i] = offX; oy[i] = offY
+      rim[i] = Math.pow(q, 6)
+    }
+  }
+  for (let i = 0; i < W * H; i++) {
+    const c = cov[i]
+    data[i * 4] = Math.round(c * 255)
+    data[i * 4 + 1] = Math.round(Math.max(0, Math.min(1, 0.5 + 0.5 * c * ox[i] / DROP_OFFSET_MAX)) * 255)
+    // texture rows run bottom-up in uv: flip y in both position and offset
+    data[i * 4 + 2] = Math.round(Math.max(0, Math.min(1, 0.5 - 0.5 * c * oy[i] / DROP_OFFSET_MAX)) * 255)
+    data[i * 4 + 3] = Math.round(c * rim[i] * 255)
+  }
+  // rows: canvas y down → uv y up
+  const flipped = new Uint8Array(W * H * 4)
+  for (let y = 0; y < H; y++) flipped.set(data.subarray(y * W * 4, (y + 1) * W * 4), (H - 1 - y) * W * 4)
+  const tex = new DataTexture(flipped, W, H, RGBAFormat)
+  tex.colorSpace = NoColorSpace
+  tex.minFilter = LinearMipmapLinearFilter
+  tex.magFilter = LinearFilter
+  tex.generateMipmaps = true
+  tex.needsUpdate = true
+  dropTex = tex
+  return tex
+}
+
+/**
  * Depth of field from the thin-lens model. CoC limit = sensor diagonal / 1500
  * (the usual "acceptably sharp" criterion). Distances in metres.
  */

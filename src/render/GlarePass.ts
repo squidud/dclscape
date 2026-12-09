@@ -19,6 +19,7 @@
 //     + global veiling glare.
 
 import { Pass } from 'postprocessing'
+import { DROP_OFFSET_MAX } from '../lib/optics'
 import {
   AdditiveBlending,
   Color,
@@ -345,6 +346,11 @@ uniform vec3 veilTint;
 uniform float sunVeil;
 uniform sampler2D sunVis;
 uniform float hasDirt;
+uniform sampler2D drops;
+uniform float hasDrops;
+uniform float dropBlur;
+uniform float dropAmount;
+uniform float dropOffsetMax;
 uniform float dirtBlades;
 uniform float dirtBladeCurve;
 // iris outline: radius scale toward direction t for an N-blade diaphragm
@@ -373,6 +379,26 @@ void main() {
   // energy moves out of the pixel into the halo (keeps exposure honest)
   vec3 scatter = (h - base) * halo;
   vec3 extra = g + scatter;
+  if (hasDrops > 0.5) {
+    // Water drops on the front element refract: each shows a small flipped
+    // view of the scene. Being a few cm from the pupil they are defocused
+    // (less than dust: they are thick and partly self-imaging).
+    vec2 bl = vec2(dropBlur / aspect, dropBlur);
+    float lodD = log2(max(1.0, dropBlur * 864.0 / 2.0));
+    vec4 s = textureLod(drops, vUv, lodD) * 0.4;
+    for (int i = 0; i < 6; i++) {
+      float t = float(i) * 1.04719755;
+      s += textureLod(drops, vUv + vec2(cos(t), sin(t)) * bl * 0.6, lodD) * 0.1;
+    }
+    float c = s.r;
+    if (c > 0.003) {
+      vec2 off = (s.gb - 0.5) * 2.0 * dropOffsetMax / c;
+      vec2 suv = clamp(vUv + vec2(off.x / aspect, off.y), vec2(0.001), vec2(0.999));
+      vec3 refr = textureLod(pyramid, suv, 1.0 + lodD * 0.5).rgb * invExposure;
+      refr *= 1.0 - 0.45 * clamp(s.a / c, 0.0, 1.0); // thick rim bends light away
+      col = mix(col, refr, clamp(c * dropAmount, 0.0, 1.0));
+    }
+  }
   if (hasDirt > 0.5) {
     // dust on the front element is lit by bright light arriving from
     // nearby directions: a wide blur of the highlights
@@ -450,6 +476,8 @@ export interface GlareParams {
   halo: number
   dirt: Texture | null
   dirtAmount: number
+  /** water drops on the front element (refraction), or none */
+  drops: Texture | null
   /** dust defocus radius as a fraction of frame height */
   dirtBlur: number
   /** sun position in uv (may lie outside 0..1) and its strength for lighting dirt */
@@ -524,7 +552,7 @@ export class GlarePass extends Pass {
     this.params = {
       exposure: 1, psf: null, psfDensity: 0, psfSize: 256, glare: 0.04, spriteFull: 0.9, squeeze: 1,
       ghostCount: 0, ghostGain: 1, ghostTints: Array.from({ length: MAX_GHOSTS }, () => new Vector3()), blades: 9, bladeCurve: 0.5,
-      streak: 0, streakLength: 0.5, streakColor: new Vector3(0.3, 0.5, 1), halo: 0.04, dirt: null, dirtAmount: 0, dirtBlur: 0, sunUv: new Vector2(0.5, 2), sunAmt: 0, sunTint: new Vector3(1, 0.95, 0.85),
+      streak: 0, streakLength: 0.5, streakColor: new Vector3(0.3, 0.5, 1), halo: 0.04, dirt: null, drops: null, dirtAmount: 0, dirtBlur: 0, sunUv: new Vector2(0.5, 2), sunAmt: 0, sunTint: new Vector3(1, 0.95, 0.85),
       veil: 0, veilTint: new Vector3(1, 0.97, 0.92), sunVeil: 0, sunGhost: new Vector3(), dispersion: 0.03, sunRadius: 0.005, cloudShadow: null, cameraPos: new Vector3(), enabled: true,
     }
     this.pyramid = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter })
@@ -541,7 +569,7 @@ export class GlarePass extends Pass {
       uniforms: {
         inputBuffer: new Uniform(null), glare: new Uniform(this.glareTarget.texture), pyramid: new Uniform(this.pyramid.texture), pyrSize: new Uniform(new Vector2(1, 1)), dirt: new Uniform(null),
         invExposure: new Uniform(1), halo: new Uniform(0), dirtAmount: new Uniform(0), dirtBlur: new Uniform(0),
-        sunUv: new Uniform(new Vector2()), sunAmt: new Uniform(0), sunTint: new Uniform(new Vector3(1, 1, 1)), aspect: new Uniform(1.78), veil: new Uniform(0), veilTint: new Uniform(new Vector3(1, 1, 1)), sunVeil: new Uniform(0), sunVis: new Uniform(this.sunVisTarget.texture), hasDirt: new Uniform(0), dirtBlades: new Uniform(9), dirtBladeCurve: new Uniform(0.5),
+        sunUv: new Uniform(new Vector2()), sunAmt: new Uniform(0), sunTint: new Uniform(new Vector3(1, 1, 1)), aspect: new Uniform(1.78), veil: new Uniform(0), veilTint: new Uniform(new Vector3(1, 1, 1)), sunVeil: new Uniform(0), sunVis: new Uniform(this.sunVisTarget.texture), hasDirt: new Uniform(0), drops: new Uniform(null), hasDrops: new Uniform(0), dropBlur: new Uniform(0), dropAmount: new Uniform(0), dropOffsetMax: new Uniform(DROP_OFFSET_MAX), dirtBlades: new Uniform(9), dirtBladeCurve: new Uniform(0.5),
       },
     })
     const srcU = (): Record<string, Uniform> => ({ hdrRestore: new Uniform(25), sunCellUv: this.sunCellUv, sunCellR: this.sunCellR, src: new Uniform(this.pyramid.texture), srcLod: new Uniform(1), aspect: new Uniform(1.78), cellArea2: new Uniform(new Vector2()) })
@@ -693,6 +721,10 @@ export class GlarePass extends Pass {
     cu.dirt.value = p.dirt
     cu.hasDirt.value = p.enabled && p.dirt != null && p.dirtAmount > 0 ? 1 : 0
     cu.dirtAmount.value = p.dirtAmount
+    cu.drops.value = p.drops
+    cu.hasDrops.value = p.enabled && p.drops != null && p.dirtAmount > 0 ? 1 : 0
+    cu.dropBlur.value = p.dirtBlur * 0.3
+    cu.dropAmount.value = Math.min(1, p.dirtAmount)
     cu.dirtBlur.value = p.dirtBlur
     cu.dirtBlades.value = p.blades
     cu.dirtBladeCurve.value = p.bladeCurve

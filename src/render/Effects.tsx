@@ -20,7 +20,7 @@ import { LightningPass } from './LightningPass'
 import { LightingMaskPass } from '@takram/three-atmosphere'
 import { K_CAL } from '../lib/exposure'
 import { SkyTrafficPass, skyTraffic } from './SkyTrafficPass'
-import { coatingFor, computePSF, dirtTexture, ghostTint } from '../lib/optics'
+import { coatingFor, computePSF, dirtTexture, dropletTexture, ghostTint } from '../lib/optics'
 import { MeterPass } from './MeterPass'
 import { LIGHTING_MASK_LAYER } from './World'
 import { getState, useStore } from '../state/store'
@@ -101,7 +101,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const skyPass = useMemo(() => new SkyTrafficPass(camera), [camera])
   const precipState = useMemo(() => ({ prevT: 0, anchor: new Vector3(), has: false, prev: new Vector3(), vel: new Vector3(), clock: 0, local: new Vector3(), basis: new Matrix3(), inv: new Matrix3() }), [])
   const opticsKey = useRef('')
-  const fogState = useRef<{ ground: number | null }>({ ground: null })
+  const fogState = useRef<{ ground: number | null; camAlt: number }>({ ground: null, camAlt: 0 })
   const meter = useMemo(() => {
     const m = new MeterPass()
     m.onMeter = (lum, rgb) => { runtime.meteredLum = lum; updateAutoWB(rgb) } // MeterPass removes the pre-exposure
@@ -234,6 +234,20 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     }
     meter.gain = runtime.preExposure
 
+    // --- ground under the camera, for the fog deck and the rain volume -------
+    // On the terrain, fixed in the world (stableGround: the street level of
+    // each 700 m cell). The live AGL ray jumps with every roof and tree; the
+    // fog deck and the rain shafts (placed by height above ground) used to
+    // jump with it. Glide to a new cell's ground instead of stepping.
+    {
+      const cg = ecefToGeo(camera.position)
+      const gTarget = stableGround(cg.lon, cg.lat, cg.alt, runtime.agl, !runtime.exportMode) ?? cg.alt - Math.max(0, runtime.agl)
+      const fs = fogState.current
+      const step = runtime.exportMode ? 1 / Math.max(1, project.fps) : Math.min(0.1, delta)
+      fs.ground = fs.ground == null || Math.abs(fs.ground - gTarget) > 300 ? gTarget : fs.ground + (gTarget - fs.ground) * Math.min(1, step * 0.7)
+      fs.camAlt = cg.alt
+    }
+
     // --- clouds: weather & deterministic wind drift -------------------------
     if (clouds != null) {
       // Full-resolution clouds, no temporal upscaling. Upscaling marches one
@@ -263,16 +277,9 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       // ground fog in the spare 4th layer, sitting on the terrain under us
       const fog = v.fog ?? 0
       const fogLayer = clouds.cloudLayers[3]
-      // on the terrain, fixed in the world: the live AGL reading jumps with
-      // every roof and tree, and the fog deck used to jump with it
-      const cg = ecefToGeo(camera.position)
-      const gTarget = stableGround(cg.lon, cg.lat, cg.alt, runtime.agl, !runtime.exportMode) ?? cg.alt - Math.max(0, runtime.agl)
       const fs = fogState.current
-      // glide to a new cell's ground instead of stepping (export: per frame)
-      const step = runtime.exportMode ? 1 / Math.max(1, project.fps) : Math.min(0.1, delta)
-      fs.ground = fs.ground == null || Math.abs(fs.ground - gTarget) > 300 ? gTarget : fs.ground + (gTarget - fs.ground) * Math.min(1, step * 0.7)
       fogLayer.channel = 'a'
-      fogLayer.altitude = Math.max(-100, fs.ground - 30)
+      fogLayer.altitude = Math.max(-100, (fs.ground ?? 0) - 30)
       fogLayer.height = 60 + fog * 260
       fogLayer.densityScale = fog * 0.06
       fogLayer.shapeAmount = 0.4
@@ -375,6 +382,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     // the old 7% read as fog around every road.
     g.halo = 0.01 + project.bloom * 0.045 + lens.veilingGlare * 0.05 + Math.max(0, -lens.contrast) * 0.05
     g.dirt = project.dirt === 'clean' ? null : dirtTexture(project.dirt)
+    g.drops = project.dirt === 'droplets' ? dropletTexture() : null
     g.dirtAmount = project.dirtAmount * 0.72
     {
       // Defocus of dust on the front element. A speck x mm in front of the
@@ -499,7 +507,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       pp.shutter = (ex?.t ?? 1 / 48) * (nSub > 1 ? 1.2 / (nSub - 1) : 1)
       pp.time = runtime.exportMode ? t : ps.clock
       pp.focusDist = runtime.autoFocus
-      pp.agl = runtime.agl
+      pp.agl = fogState.current.ground != null ? fogState.current.camAlt - fogState.current.ground : runtime.agl
       const fM = runtime.focalEff / 1000
       pp.cocK = (fM * fM / Math.max(p.fNumber, 0.5)) / (p.sensorWmm / 1000) * (composer?.inputBuffer?.width ?? 1920)
       precip.enabled = pp.rain > 0.001 || pp.snow > 0.001

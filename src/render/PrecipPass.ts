@@ -171,6 +171,36 @@ void main() {
 }
 `
 
+// Light the rain sees, estimated once per frame for the whole frame: the mean
+// of sky pixels in the upper half (pixel 0, alpha = sky fraction) and the mean
+// of the frame (pixel 1), from a 16×9 grid, eased over ~0.2 s of scene time.
+// (It used to come from a handful of single pixels at fixed screen spots: as
+// the camera moved, a light, a window or a building edge crossing one of
+// them changed the colour of the rain veil across the whole frame.)
+const envFrag = /* glsl */ `
+uniform sampler2D inputBuffer;
+uniform sampler2D depthBuffer;
+uniform sampler2D prev;
+uniform float alpha;
+varying vec2 vUv;
+void main() {
+  vec3 acc = vec3(0.0), all = vec3(0.0);
+  float n = 0.0;
+  for (int j = 0; j < 9; j++) for (int i = 0; i < 16; i++) {
+    vec2 uv = vec2((float(i) + 0.5) / 16.0, (float(j) + 0.5) / 9.0);
+    vec3 c = min(texture2D(inputBuffer, uv).rgb, vec3(64.0));
+    if (any(isnan(c))) c = vec3(0.0);
+    all += c;
+    if (uv.y > 0.5 && texture2D(depthBuffer, uv).r >= 0.99999) { acc += c; n += 1.0; }
+  }
+  vec4 pr = texture2D(prev, vUv);
+  vec4 cur;
+  if (vUv.x < 0.5) cur = vec4(n > 0.0 ? acc / n : pr.rgb, n / 72.0);
+  else cur = vec4(all / 144.0, 1.0);
+  gl_FragColor = mix(pr, cur, alpha);
+}
+`
+
 const compFrag = /* glsl */ `
 #include <packing>
 uniform sampler2D inputBuffer;
@@ -189,20 +219,16 @@ uniform float rainVol;     // 0..1
 uniform vec2 windH;        // m/s, ENU
 uniform float time;
 uniform float pxAngle;
+uniform sampler2D envTex;
 varying vec2 vUv;
 vec3 tap(vec2 uv) { return texture2D(inputBuffer, clamp(uv, 0.001, 0.999)).rgb; }
-// The sky the drops see (they refract the bright dome above). Read from sky
-// pixels near the top of the frame when there are any; looking down there
-// are none (those taps were ground, and the drops took the colour of the
-// ground behind them and vanished): then estimate the dome from the ground
-// it lights, which an overcast sky outshines about 3x.
-vec3 skyDome(vec3 around) {
-  vec2 t[3]; t[0] = vec2(0.3, 0.92); t[1] = vec2(0.7, 0.92); t[2] = vec2(0.5, 0.97);
-  vec3 acc = vec3(0.0); float n = 0.0;
-  for (int i = 0; i < 3; i++) {
-    if (texture2D(depthBuffer, t[i]).r >= 0.99999) { acc += tap(t[i]); n += 1.0; }
-  }
-  return n > 0.0 ? acc / n : around * 3.0;
+// The sky the drops see (they refract the bright dome above): the frame's
+// sky pixels when there are any; looking down there are none, then estimate
+// the dome from the ground it lights, which an overcast sky outshines ~3x.
+vec3 skyDome() {
+  vec4 sk = texture2D(envTex, vec2(0.25, 0.5));
+  vec3 around = texture2D(envTex, vec2(0.75, 0.5)).rgb;
+  return mix(around * 3.0, sk.rgb, smoothstep(0.0, 0.08, sk.a));
 }
 float rHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float rNoise(vec2 p) {
@@ -253,7 +279,7 @@ vec3 rainVolume(vec3 col, vec3 env) {
 void main() {
   vec3 col = texture2D(inputBuffer, vUv).rgb;
   if (rainVol > 0.0) {
-    vec3 skyC = skyDome((tap(vec2(0.25, 0.5)) + tap(vec2(0.75, 0.5)) + tap(vec2(0.5, 0.25)) + tap(vec2(0.5, 0.75))) * 0.25);
+    vec3 skyC = skyDome();
     // big drops scatter neutrally (Mie) and are lit by the grey cloud base, not the blue sky
     vec3 envR = mix(vec3(dot(skyC, vec3(0.2126, 0.7152, 0.0722))), skyC, 0.35) * 0.6;
     col = rainVolume(col, envR);
@@ -269,7 +295,7 @@ void main() {
   }
   env /= 6.0;
   // drops act as tiny wide-angle lenses: they show the bright sky dome
-  vec3 sky = skyDome(env);
+  vec3 sky = skyDome();
   env = env * 0.5 + sky * 0.5;
   float L = dot(env, vec3(0.2126, 0.7152, 0.0722));
   vec3 lit = isSnow > 0.5 ? vec3(max(L, dot(sky, vec3(0.2126, 0.7152, 0.0722)))) * 1.2 : mix(col, max(env, sky), 0.65);
@@ -283,7 +309,7 @@ varying vec2 vUv;
 void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 1.0, 1.0); }
 `
 
-import { HalfFloatType, LinearFilter, WebGLRenderTarget as RT } from 'three'
+import { HalfFloatType, LinearFilter, NearestFilter, WebGLRenderTarget as RT } from 'three'
 import { enu, geoToECEF } from '../lib/geo'
 
 export interface PrecipParams {
@@ -314,6 +340,10 @@ export class PrecipPass extends Pass {
   private _o = new Vector3()
   private _rot = new Matrix3()
   private _camRot = new Matrix3()
+  private envMat: ShaderMaterial
+  private envRT: [RT, RT]
+  private envIdx = 0
+  private envTime = Number.NaN
 
   constructor(camera: Camera) {
     super('PrecipPass')
@@ -354,8 +384,14 @@ export class PrecipPass extends Pass {
         inputBuffer: new Uniform(null), particles: new Uniform(this.particleTarget.texture), texel: new Uniform(new Vector2()), isSnow: new Uniform(0), brightness: new Uniform(1),
         depthBuffer: new Uniform(null), cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), projInv: new Uniform(new Matrix4()),
         viewToEnuW: new Uniform(new Matrix3()), camEnuW: new Uniform(new Vector3()), groundZ: new Uniform(0), rainVol: new Uniform(0),
-        windH: new Uniform(new Vector2()), time: new Uniform(0), pxAngle: new Uniform(0.001),
+        windH: new Uniform(new Vector2()), time: new Uniform(0), pxAngle: new Uniform(0.001), envTex: new Uniform(null),
       },
+    })
+    const envOpts = { type: HalfFloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter }
+    this.envRT = [new RT(2, 1, envOpts), new RT(2, 1, envOpts)]
+    this.envMat = new ShaderMaterial({
+      vertexShader: fsVert, fragmentShader: envFrag, depthTest: false, depthWrite: false, blending: NoBlending,
+      uniforms: { inputBuffer: new Uniform(null), depthBuffer: new Uniform(null), prev: new Uniform(null), alpha: new Uniform(1) },
     })
     this.fullscreenMaterial = this.comp
   }
@@ -363,6 +399,7 @@ export class PrecipPass extends Pass {
   override setDepthTexture(depthTexture: Texture, _packing: DepthPackingStrategies = BasicDepthPacking): void {
     this.mat.uniforms.depthBuffer.value = depthTexture
     this.comp.uniforms.depthBuffer.value = depthTexture
+    this.envMat.uniforms.depthBuffer.value = depthTexture
   }
 
   override setSize(width: number, height: number): void {
@@ -425,6 +462,22 @@ export class PrecipPass extends Pass {
     }
     const cu = this.comp.uniforms
     cu.inputBuffer.value = inputBuffer.texture
+    if (amount > 0.001) {
+      // ease the rain's light over ~0.2 s of scene time; a jump (scrub, cut,
+      // export start) takes the new frame as is
+      const dt = p.time - this.envTime
+      const alpha = Number.isFinite(dt) && dt >= 0 && dt < 0.5 ? 1 - Math.exp(-dt / 0.2) : 1
+      this.envTime = p.time
+      const eu = this.envMat.uniforms
+      eu.inputBuffer.value = inputBuffer.texture
+      eu.prev.value = this.envRT[this.envIdx].texture
+      eu.alpha.value = alpha
+      this.envIdx ^= 1
+      this.fullscreenMaterial = this.envMat
+      renderer.setRenderTarget(this.envRT[this.envIdx])
+      renderer.render(this.scene, this.camera)
+      cu.envTex.value = this.envRT[this.envIdx].texture
+    }
     cu.isSnow.value = snow ? 1 : 0
     // distant rain volume, in a world-anchored frame (a fixed 0.1° cell)
     cu.rainVol.value = snow ? 0 : p.rain
@@ -455,6 +508,9 @@ export class PrecipPass extends Pass {
   override dispose(): void {
     super.dispose()
     this.particleTarget.dispose()
+    this.envRT[0].dispose()
+    this.envRT[1].dispose()
+    this.envMat.dispose()
     this.mat.dispose()
     this.comp.dispose()
     this.mesh.geometry.dispose()
