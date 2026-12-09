@@ -318,6 +318,67 @@ void main() {
 `
 
 // --- composite -------------------------------------------------------------------
+// Raindrops landing on the front element, animated. Same output as the still
+// droplet texture (lib/optics dropletTexture): R = coverage, G/B = refraction
+// offset in frame-height units premultiplied by coverage, A = rim. Three sizes
+// of drop on cell grids; in each cell a drop lands at a random spot, beads up
+// for a few seconds, the big ones run down the glass, then it dries and a new
+// one lands elsewhere. Driven by shot time, so a render matches the preview.
+const rainDropFrag = /* glsl */ `
+uniform float time;
+uniform float density;
+uniform float aspectF;
+uniform float offMax;
+varying vec2 vUv;
+vec3 h3(vec2 p) {
+  vec3 q = vec3(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)), dot(p, vec2(419.2, 371.9)));
+  return fract(sin(q) * 43758.5453);
+}
+void main() {
+  vec2 P = vec2(vUv.x * aspectF, vUv.y);
+  float cov = 0.0, rim = 0.0;
+  vec2 off = vec2(0.0);
+  for (int L = 0; L < 3; L++) {
+    float fl = float(L);
+    float S = L == 0 ? 3.5 : (L == 1 ? 8.0 : 18.0);      // cells per frame height
+    float rMax = (L == 0 ? 0.36 : (L == 1 ? 0.33 : 0.3)) / S;
+    vec2 ci = floor(P * S);
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+      vec2 c = ci + vec2(float(i), float(j));
+      vec3 h = h3(c + fl * 17.31);
+      if (h.x > density) continue;
+      float T = 3.0 + h.y * 7.0;                        // seconds per drop
+      float cyc = time / T + h.z;
+      float ph = fract(cyc);
+      float life = 0.8;
+      if (ph > life) continue;                          // dry: waiting for the next drop
+      float a = ph / life;
+      vec3 k = h3(c * 1.7 + floor(cyc) * 3.17 + fl * 5.3);
+      vec2 ctr = (c + 0.25 + 0.5 * k.xy) / S;
+      float r = rMax * (0.45 + 0.55 * k.z) * smoothstep(0.0, 0.015, a);
+      // heavy drops run down the glass late in their life, stretching
+      float run = L == 2 ? 0.0 : smoothstep(0.45, 1.0, a) * (L == 0 ? 0.16 : 0.05) * step(0.45, k.z);
+      ctr.y -= run;
+      float stretch = 1.0 + run * S * 0.6;
+      // drying: the bead shrinks and thins
+      r *= 1.0 - 0.35 * smoothstep(0.7, 1.0, a);
+      float thin = 1.0 - smoothstep(0.82, 1.0, a);
+      vec2 d = P - ctr;
+      vec2 dn = vec2(d.x, d.y > 0.0 ? d.y / stretch : d.y);  // tail above a running drop
+      float q = length(dn) / max(r, 1e-5);
+      if (q >= 1.0) continue;
+      float cc = clamp((1.0 - q) * r * 864.0 / 1.5, 0.0, 1.0) * thin;
+      if (cc > cov) {
+        cov = cc;
+        off = -1.55 * vec2(dn.x, dn.y);                 // flipped, minified view (k = -0.55)
+        rim = pow(q, 6.0);
+      }
+    }
+  }
+  gl_FragColor = vec4(cov, 0.5 + 0.5 * cov * off.x / offMax, 0.5 + 0.5 * cov * off.y / offMax, cov * rim);
+}
+`
+
 const compFrag = /* glsl */ `
 uniform sampler2D inputBuffer;
 uniform sampler2D glare;
@@ -478,6 +539,11 @@ export interface GlareParams {
   dirtAmount: number
   /** water drops on the front element (refraction), or none */
   drops: Texture | null
+  /** animated raindrops instead of `drops`: drawn each frame from shot time */
+  rainDrops: boolean
+  dropTime: number
+  /** fraction of drop cells in use, 0..1 */
+  dropDensity: number
   /** dust defocus radius as a fraction of frame height */
   dirtBlur: number
   /** sun position in uv (may lie outside 0..1) and its strength for lighting dirt */
@@ -530,6 +596,8 @@ export class GlarePass extends Pass {
   private probeMat: ShaderMaterial
   private downMat: ShaderMaterial
   private compMat: ShaderMaterial
+  private rainDropMat: ShaderMaterial
+  private rainDropRT: WebGLRenderTarget
   private psfMat: ShaderMaterial
   private ghostMat: ShaderMaterial
   private sunGhostMat: ShaderMaterial
@@ -552,7 +620,7 @@ export class GlarePass extends Pass {
     this.params = {
       exposure: 1, psf: null, psfDensity: 0, psfSize: 256, glare: 0.04, spriteFull: 0.9, squeeze: 1,
       ghostCount: 0, ghostGain: 1, ghostTints: Array.from({ length: MAX_GHOSTS }, () => new Vector3()), blades: 9, bladeCurve: 0.5,
-      streak: 0, streakLength: 0.5, streakColor: new Vector3(0.3, 0.5, 1), halo: 0.04, dirt: null, drops: null, dirtAmount: 0, dirtBlur: 0, sunUv: new Vector2(0.5, 2), sunAmt: 0, sunTint: new Vector3(1, 0.95, 0.85),
+      streak: 0, streakLength: 0.5, streakColor: new Vector3(0.3, 0.5, 1), halo: 0.04, dirt: null, drops: null, rainDrops: false, dropTime: 0, dropDensity: 0.5, dirtAmount: 0, dirtBlur: 0, sunUv: new Vector2(0.5, 2), sunAmt: 0, sunTint: new Vector3(1, 0.95, 0.85),
       veil: 0, veilTint: new Vector3(1, 0.97, 0.92), sunVeil: 0, sunGhost: new Vector3(), dispersion: 0.03, sunRadius: 0.005, cloudShadow: null, cameraPos: new Vector3(), enabled: true,
     }
     this.pyramid = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter })
@@ -610,6 +678,12 @@ export class GlarePass extends Pass {
     this.streakMesh = new Mesh(new PlaneGeometry(), this.streakMat)
     this.sunGhostMesh = new Mesh(cellGeometry(1, 1, MAX_GHOSTS), this.sunGhostMat)
     for (const m of [this.psfMesh, this.ghostMesh, this.streakMesh, this.sunGhostMesh]) { m.frustumCulled = false; this.spriteScene.add(m) }
+    this.rainDropMat = new ShaderMaterial({
+      ...common, vertexShader: fsVert, fragmentShader: rainDropFrag, blending: NoBlending,
+      uniforms: { time: new Uniform(0), density: new Uniform(0.5), aspectF: new Uniform(16 / 9), offMax: new Uniform(DROP_OFFSET_MAX) },
+    })
+    // same size as the still droplet texture; mipmapped for the defocus reads
+    this.rainDropRT = new WebGLRenderTarget(1536, 864, { depthBuffer: false, generateMipmaps: true, minFilter: LinearMipmapLinearFilter, magFilter: LinearFilter })
     this.fullscreenMaterial = this.compMat
   }
 
@@ -721,8 +795,19 @@ export class GlarePass extends Pass {
     cu.dirt.value = p.dirt
     cu.hasDirt.value = p.enabled && p.dirt != null && p.dirtAmount > 0 ? 1 : 0
     cu.dirtAmount.value = p.dirtAmount
-    cu.drops.value = p.drops
-    cu.hasDrops.value = p.enabled && p.drops != null && p.dirtAmount > 0 ? 1 : 0
+    let drops = p.drops
+    if (p.rainDrops && p.enabled && p.dirtAmount > 0) {
+      const du = this.rainDropMat.uniforms
+      du.time.value = p.dropTime
+      du.density.value = p.dropDensity
+      du.aspectF.value = this.glareTarget.width / Math.max(1, this.glareTarget.height)
+      this.fullscreenMaterial = this.rainDropMat
+      renderer.setRenderTarget(this.rainDropRT)
+      renderer.render(this.scene, this.camera)
+      drops = this.rainDropRT.texture
+    }
+    cu.drops.value = drops
+    cu.hasDrops.value = p.enabled && drops != null && p.dirtAmount > 0 ? 1 : 0
     cu.dropBlur.value = p.dirtBlur * 0.3
     cu.dropAmount.value = Math.min(1, p.dirtAmount)
     cu.dirtBlur.value = p.dirtBlur
@@ -745,6 +830,8 @@ export class GlarePass extends Pass {
     this.pyramid.dispose()
     this.glareTarget.dispose()
     this.sunVisTarget.dispose()
+    this.rainDropRT.dispose()
+    this.rainDropMat.dispose()
     this.probeMat.dispose()
     for (const m of [this.downMat, this.compMat, this.psfMat, this.ghostMat, this.sunGhostMat, this.streakMat]) m.dispose()
     for (const m of [this.psfMesh, this.ghostMesh, this.streakMesh, this.sunGhostMesh]) m.geometry.dispose()

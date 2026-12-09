@@ -280,7 +280,7 @@ export function coatingFor(lens: LensSpec): { type: CoatingType; lambda0: number
 
 // --- lens dirt -------------------------------------------------------------------
 
-export type DirtPreset = 'clean' | 'light' | 'dusty' | 'smudged' | 'fingerprint' | 'droplets'
+export type DirtPreset = 'clean' | 'light' | 'dusty' | 'smudged' | 'fingerprint' | 'droplets' | 'raindrops'
 
 const dirtCache = new Map<string, CanvasTexture>()
 
@@ -305,7 +305,7 @@ export function dirtTexture(preset: DirtPreset, seed = 7): CanvasTexture {
     ctx.fillStyle = gr
     ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill()
   }
-  const amount = { clean: 0, light: 0.4, dusty: 1, smudged: 0.7, fingerprint: 0.5, droplets: 0.3 }[preset]
+  const amount = { clean: 0, light: 0.4, dusty: 1, smudged: 0.7, fingerprint: 0.5, droplets: 0.3, raindrops: 0.3 }[preset]
   // out-of-focus dust: soft discs with faint rims
   for (let i = 0; i < 380 * amount; i++) {
     const r = 3 + Math.pow(rnd(), 3) * 38

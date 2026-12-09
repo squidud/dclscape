@@ -264,6 +264,7 @@ const LensTab: FC = () => {
           <Select value={p.dirt} onChange={d => set(() => ({ dirt: d as typeof p.dirt }))} options={[
             { value: 'clean', label: 'Clean' }, { value: 'light', label: 'Light dust' }, { value: 'dusty', label: 'Dusty' },
             { value: 'smudged', label: 'Smudged' }, { value: 'fingerprint', label: 'Fingerprint' }, { value: 'droplets', label: 'Water droplets' },
+            { value: 'raindrops', label: 'Raindrops (animated)' },
           ]} />
         </Row>
         <Row label="Dirt strength"><Slider value={p.dirtAmount} reset={DEF.dirtAmount} min={0} max={2} onChange={v => set(() => ({ dirtAmount: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
