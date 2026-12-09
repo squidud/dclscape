@@ -165,11 +165,19 @@ export class SunShadows {
   }
 
   /** Have `tiles` also load what the near shadow camera sees (coarsely), so buildings just outside the frame still cast into it. */
-  track(tiles: { hasCamera: (c: Camera) => boolean; setCamera: (c: Camera) => boolean; setResolution: (c: Camera, x: number, y: number) => boolean } | null): void {
-    if (tiles == null || tiles.hasCamera(this.near.cam)) return
-    tiles.setCamera(this.near.cam)
-    tiles.setResolution(this.near.cam, 512, 512)
+  track(tiles: { hasCamera: (c: Camera) => boolean; setCamera: (c: Camera) => boolean; setResolution: (c: Camera, x: number, y: number) => boolean; errorTarget: number } | null): void {
+    if (tiles == null) return
+    if (!tiles.hasCamera(this.near.cam)) { tiles.setCamera(this.near.cam); this.trackedRes = 0 }
+    // Tile detail for the shadow camera stays at the preview's (errorTarget 8
+    // at 512 px) whatever the export quality. At Ultra (errorTarget 1.5) it
+    // asked for full detail over its whole box, which at a low sun is a strip
+    // kilometres long: Tokyo at dawn, 9,620 tiles (~2.6 GB) for the shadow
+    // camera alone, more than the cache can spare, so exports kept splitting
+    // pieces down to nothing and failed. At this resolution: 1,082 tiles.
+    const res = Math.round(Math.min(512, Math.max(64, (512 * tiles.errorTarget) / 8)))
+    if (res !== this.trackedRes) { tiles.setResolution(this.near.cam, res, res); this.trackedRes = res }
   }
+  private trackedRes = 0
 
   /** dev: the shadow atlas, for inspection */
   get atlas(): WebGLRenderTarget { return atlas }
