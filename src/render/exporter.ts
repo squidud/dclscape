@@ -17,6 +17,7 @@ import { getState } from '../state/store'
 import { runtime } from '../state/runtime'
 import { passRefs } from './Effects'
 import { CameraPass } from './CameraPass'
+import { drawAnnotations, type Annotation } from './annotations'
 import { encodePNG16, toImageData } from './encoders'
 import { PIECE_MARGIN, PieceRenderer, slotBytes, type Piece } from './pieceRender'
 import { getBody, RESOLUTIONS } from '../lib/bodies'
@@ -101,13 +102,39 @@ interface Sink {
   close: () => Promise<void>
 }
 
+// the camera at the frame's own time (no sub-frame offset, jitter or render
+// piece): labels are drawn with this, so they sit at the centre of the motion blur
+const labelCam = new PerspectiveCamera()
+let labelTime = 0
+labelCam.matrixAutoUpdate = false
+labelCam.matrixWorldAutoUpdate = false
+function snapLabelCam(): void {
+  const c = runtime.camera
+  if (c == null) return
+  labelTime = runtime.exportTime
+  labelCam.matrixWorld.copy(c.matrixWorld)
+  labelCam.matrixWorldInverse.copy(c.matrixWorldInverse)
+  labelCam.projectionMatrix.copy(c.projectionMatrix)
+  labelCam.projectionMatrixInverse.copy(c.projectionMatrixInverse)
+}
+
 async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string): Promise<Sink> {
   const st = getState()
   const fmt = LOG_FORMATS.find(f => f.id === st.project.logFormat) ?? LOG_FORMATS[0]
   const burn = st.project.burnAttribution && credit !== ''
   const pad = (n: number): string => n.toString().padStart(5, '0')
+  // labels and building boxes: drawn with the frame's camera (the export has
+  // just rendered it) through the camera pass's lens distortion
+  const labels: Annotation[] = (st.project.annotations ?? []).filter(a => a.hidden !== true)
+  const scenePixels = opts.format === 'exr' || opts.format === 'png16-log'
+  const burnLabels = labels.length > 0 && (st.project.labelsBurn ?? true) && !scenePixels
+  const labelPass = labels.length > 0 && ((st.project.labelsPass ?? false) || ((st.project.labelsBurn ?? true) && scenePixels))
+  const drawLabels = (ctx: OffscreenCanvasRenderingContext2D): void => {
+    const cp = passRefs.current?.camera.params
+    drawAnnotations(ctx, w, h, labelCam, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0 }, labelTime, labels)
+  }
 
-  if (opts.still === true) return makeStillSink(opts, w, h, fps, name, credit, burn, fmt)
+  if (opts.still === true) return makeStillSink(opts, w, h, fps, name, credit, burn, fmt, burnLabels ? drawLabels : null)
 
   if (opts.format === 'mp4' || opts.format === 'mp4-log') {
     const canvas = new OffscreenCanvas(w, h)
@@ -119,6 +146,7 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
     return {
       write: async (frame, px) => {
         ctx.putImageData(toImageData(px, w, h), 0, 0)
+        if (burnLabels) drawLabels(ctx)
         if (burn) drawCredit(ctx, credit, w, h)
         await source.add(frame / fps, 1 / fps)
       },
@@ -146,7 +174,17 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
     opts.format === 'png16-log' ? `Encoding: ${fmt.name} (16-bit PNG). ${fmt.note}` : opts.format === 'exr' ? 'Encoding: scene-linear, Rec.709 primaries, D65, half-float EXR. 0.18 = middle grey.' : 'Encoding: Rec.709/sRGB display, 8-bit PNG.',
     credit !== '' ? `Map data: ${credit}` : '',
   ].filter(Boolean).join('\n')
-  await writeFile('README.txt', new Blob([meta], { type: 'text/plain' }))
+  await writeFile('README.txt', new Blob([meta + (labelPass ? `
+Labels: ${name}.labels.#####.png, transparent, the same frames (straight alpha).` : '')], { type: 'text/plain' }))
+  // the labels on their own, as transparent PNGs beside the frames
+  const labelCanvas = labelPass ? new OffscreenCanvas(w, h) : null
+  const writeLabels = async (frame: number): Promise<void> => {
+    if (labelCanvas == null) return
+    const lc = labelCanvas.getContext('2d')!
+    lc.clearRect(0, 0, w, h)
+    drawLabels(lc)
+    await writeFile(`${name}.labels.${pad(frame)}.png`, await labelCanvas.convertToBlob({ type: 'image/png' }))
+  }
 
   if (opts.format === 'exr') {
     const exporter = new EXRExporter()
@@ -156,8 +194,10 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
         // EXRExporter reads from a render target; upload via a texture copy
         // is avoided by re-reading the encode target directly (see below).
         void px
+        const labelsDone = writeLabels(frame)
         const data = await exporter.parse(runtime.gl!, exportTargets.out!, { type: HalfFloatType, compression: ZIP_COMPRESSION })
         await writeFile(`${name}.${pad(frame)}.exr`, new Blob([data as BlobPart], { type: 'image/x-exr' }))
+        await labelsDone
       },
       close: async () => { tgt.dispose() },
     }
@@ -165,6 +205,7 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
   if (opts.format === 'png16-log') {
     return {
       write: async (frame, px) => {
+        await writeLabels(frame)
         await writeFile(`${name}.${pad(frame)}.png`, await encodePNG16(px, w, h, { Software: 'DCLScape', Description: fmt.name, ...(credit !== '' ? { Copyright: credit } : {}) }))
       },
       close: async () => {},
@@ -175,7 +216,9 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
   const ctx = canvas.getContext('2d')!
   return {
     write: async (frame, px) => {
+      await writeLabels(frame)
       ctx.putImageData(toImageData(px, w, h), 0, 0)
+      if (burnLabels) drawLabels(ctx)
       if (burn) drawCredit(ctx, credit, w, h)
       await writeFile(`${name}.${pad(frame)}.png`, await canvas.convertToBlob({ type: 'image/png' }))
     },
@@ -211,7 +254,7 @@ const FILE_KINDS: Record<string, { desc: string; mime: string }> = {
 }
 
 /** Single-frame sink: encode the frame and offer one save dialog. */
-function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string, burn: boolean, fmt: { id: string; name: string }): Sink {
+function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string, burn: boolean, fmt: { id: string; name: string }, drawLabels: ((ctx: OffscreenCanvasRenderingContext2D) => void) | null): Sink {
   let blob: Blob | null = null
   let fname = ''
   const tc = (t: number): string => { const f = Math.round(t * fps); return `f${f.toString().padStart(5, '0')}` }
@@ -228,6 +271,7 @@ function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, n
         const canvas = new OffscreenCanvas(w, h)
         const ctx = canvas.getContext('2d')!
         ctx.putImageData(toImageData(px, w, h), 0, 0)
+        drawLabels?.(ctx)
         if (burn) drawCredit(ctx, credit, w, h)
         const jpg = opts.format === 'jpg'
         blob = await canvas.convertToBlob(jpg ? { type: 'image/jpeg', quality: 0.95 } : { type: 'image/png' })
@@ -503,6 +547,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
         step(1000 / fps)
         step(1000 / fps) // let the meter's async read land
+        snapLabelCam()
         runtime.exportWarm = false
 
         // 3. accumulate sub-frames across the shutter interval
@@ -589,6 +634,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
             runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
             step(1000 / fps)
             step(1000 / fps)
+            snapLabelCam()
             runtime.exportWarm = false
           }
           cam.accumTarget = accum

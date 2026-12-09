@@ -402,10 +402,10 @@ export function filterHeights(p: Path, grade: number, fallback: number): void {
 }
 
 // --- OSM fetch + network build -------------------------------------------------------
-interface OsmWay { type: 'way'; id: number; nodes: number[]; geometry: { lat: number; lon: number }[]; tags?: Record<string, string> }
+export interface OsmWay { type: 'way'; id: number; nodes: number[]; geometry: { lat: number; lon: number }[]; tags?: Record<string, string> }
 interface OsmNode { type: 'node'; id: number; lat: number; lon: number; tags?: Record<string, string> }
 interface OsmRelation { type: 'relation'; id: number; members?: { type: string; ref: number; role: string; geometry?: ({ lat: number; lon: number } | null)[] }[]; tags?: Record<string, string> }
-type OsmEl = OsmWay | OsmNode | OsmRelation
+export type OsmEl = OsmWay | OsmNode | OsmRelation
 
 // Public Overpass servers, tried in this order (a server that is resting goes last).
 // overpass-api.de bans heavy users outright; the others are community mirrors.
@@ -502,6 +502,13 @@ out tags 1;`
       void store.delete(best.req)
     }
   }
+  const { elements, text } = await overpass(q, signal)
+  await store?.put(cacheUrl(lon0, lat0), new Response(text, { headers: { 'content-type': 'application/json', 'x-saved': String(Date.now()) } })).catch(() => {})
+  return buildNetwork(elements, lon0, lat0, seed)
+}
+
+/** Run an Overpass query on the public servers, busy or resting ones last. */
+export async function overpass(q: string, signal?: AbortSignal): Promise<{ elements: OsmEl[]; text: string }> {
   // Servers that recently said they were busy go last (or are skipped while resting).
   const now = Date.now()
   const order = [...ENDPOINTS].sort((a, b) => (restUntil.get(a) ?? 0) - (restUntil.get(b) ?? 0))
@@ -532,8 +539,7 @@ out tags 1;`
       // "runtime error: Query timed out / out of memory" = the server is overloaded
       if (json.remark != null && json.elements.length === 0) throw new OsmError(`OpenStreetMap: ${json.remark}`, /timed out|memory|load/i.test(json.remark) ? 'busy' : 'other', 0)
       if (restUntil.has(url)) restServer(url, null)
-      await store?.put(cacheUrl(lon0, lat0), new Response(text, { headers: { 'content-type': 'application/json', 'x-saved': String(Date.now()) } })).catch(() => {})
-      return buildNetwork(json.elements, lon0, lat0, seed)
+      return { elements: json.elements, text }
     } catch (e) {
       if ((e as Error).name === 'AbortError') throw e
       const err = e instanceof OsmError ? e : new OsmError((e as Error).message ?? String(e), 'other', 0)

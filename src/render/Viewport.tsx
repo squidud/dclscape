@@ -18,6 +18,7 @@ import { noteViewportPointer, viewportMenu } from '../ui/menus'
 import { Traffic } from './Traffic'
 import { GroundTraffic } from './GroundTraffic'
 import { SearchOutlineOverlay, SearchOutlineUpdater } from './SearchOutline'
+import { AnnotationOverlay, AnnotationUpdater } from './AnnotationLayer'
 
 const SceneContents: FC = () => {
   const atmoRef = useRef<AtmosphereApi>(null)
@@ -56,6 +57,7 @@ const SceneContents: FC = () => {
       <World />
       <CameraRig />
       <SearchOutlineUpdater />
+      <AnnotationUpdater />
       <Traffic />
       <GroundTraffic />
       <Effects sunDirection={sunDirection} />
@@ -96,6 +98,7 @@ export const Viewport: FC<{ children?: React.ReactNode }> = ({ children }) => {
           <SceneContents />
         </Canvas>
         <SearchOutlineOverlay />
+        <AnnotationOverlay />
         {children}
       </div>
     </div>

@@ -3,7 +3,7 @@
 
 import {
   Bird, ClipboardPaste, Copy, CopyPlus, Crosshair, Diamond, Focus, MapPin, Move, Orbit, Plane, Play, RotateCcw, Trash2,
-  Clock, Spline, Eraser, ListChecks, Eye, EyeOff, LineChart,
+  Clock, Spline, Eraser, ListChecks, Eye, EyeOff, LineChart, Tag, Box,
 } from 'lucide-react'
 import { Raycaster, Vector2 } from 'three'
 
@@ -21,6 +21,7 @@ import { cancelPlacing, placeLifeAt, startPlacing, typeLabel } from './lifePlace
 import { applyPreset, goToLocation } from './LeftPanel'
 import type { Location } from '../lib/locations'
 import { keyCameraPose } from './RightPanel'
+import { addLabelAt, outlineBuildingAt } from './annotationActions'
 
 type Pt = { clientX: number; clientY: number; target?: EventTarget | null; preventDefault?: () => void; stopPropagation?: () => void }
 
@@ -171,6 +172,9 @@ export function viewportMenu(e: React.MouseEvent<HTMLElement>): void {
   openContextMenu(e, [
     { label: 'Place flock here', icon: Bird, onSelect: () => placeLifeAt(el, clientX, clientY, 'birds') },
     { label: 'Place aircraft here', icon: Plane, onSelect: () => placeLifeAt(el, clientX, clientY, 'aircraft') },
+    'sep',
+    { label: 'Add label here', icon: Tag, disabled: hitGeo == null, onSelect: () => { if (hitGeo != null) addLabelAt(hitGeo) } },
+    { label: 'Outline this building', icon: Box, disabled: hitGeo == null, onSelect: () => { if (hitGeo != null) void outlineBuildingAt(hitGeo) } },
     'sep',
     {
       label: hasDist ? `Focus here · ${fmtDistance(dist!)}` : 'Focus here', icon: Focus, shortcut: 'Ctrl+click', disabled: !hasDist, onSelect: () => {

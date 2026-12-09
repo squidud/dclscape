@@ -1,4 +1,4 @@
-import { Bird, Circle, Eye, EyeOff, Move, Plane, Square, Trash2 } from 'lucide-react'
+import { Bird, Box, Circle, Eye, EyeOff, Move, Plane, Square, Tag, Trash2 } from 'lucide-react'
 import { placedLifeMenu, removePlacedLife } from './menus'
 import { useEffect, useState, type FC } from 'react'
 
@@ -20,6 +20,8 @@ import { LensThumb } from './LensModel'
 import { SPECIES, flockSizeRange, type PlacedLife } from '../sim/traffic'
 import { AIRCRAFT_TYPES, cancelPlacing, startPlacing } from './lifePlacement'
 import { groundStatus } from '../render/GroundTraffic'
+import { removeAnnotation, updateAnnotation } from './annotationActions'
+import type { AnnotationStyle } from '../render/annotations'
 
 export function useRuntime(): typeof runtime {
   const [, force] = useState(0)
@@ -406,6 +408,7 @@ const OutputTab: FC = () => {
         <Row label="Burn map credit"><Toggle value={p.burnAttribution} onChange={b => set(() => ({ burnAttribution: b }))} /></Row>
         {!p.burnAttribution && <CreditCopy />}
       </Section>
+      <LabelsSection />
       <div className="btnrow"><button className="primary big" onClick={() => setUI({ exportOpen: true })}>Render & Export…</button></div>
     </>
   )
@@ -463,6 +466,47 @@ const GroundTrafficSection: FC = () => {
           {st.state === 'ready' && ` · ${st.cars} vehicles, ${st.trains} trains in view range`}
         </p>
       )}
+    </Section>
+  )
+}
+
+// Labels, callouts, titles and building boxes drawn into the render, anchored in the scene
+const STYLES: { value: AnnotationStyle; label: string }[] = [
+  { value: 'callout', label: 'Callout' }, { value: 'pin', label: 'Pin' }, { value: 'title', label: 'Title' },
+]
+const LabelsSection: FC = () => {
+  const list = useStore(s => s.project.annotations) ?? []
+  const burn = useStore(s => s.project.labelsBurn ?? true)
+  const pass = useStore(s => s.project.labelsPass ?? false)
+  const selected = useStore(s => s.ui.selectedAnnotation)
+  const status = useStore(s => s.ui.annotationStatus)
+  const set = useStore(s => s.set)
+  const setUI = useStore(s => s.setUI)
+  return (
+    <Section title="Labels & Outlines">
+      <p className="hint">Right-click the view: <b>Add label here</b> or <b>Outline this building</b>. They stay pinned to the place as the camera moves, so they need no tracking in post.</p>
+      {status !== '' && <p className="hint">{status}</p>}
+      {list.map(a => (
+        <div key={a.id} className={`placed-life${selected === a.id ? ' focus' : ''}`} onMouseEnter={() => setUI({ selectedAnnotation: a.id })}>
+          <div className="placed-head">
+            <span className="life-badge">{a.kind === 'box' ? <Box size={11} /> : <Tag size={11} />}</span>
+            <div className="grow"><input aria-label="Label text" value={a.text} onChange={e => updateAnnotation(a.id, { text: e.target.value }, false)} /></div>
+            <button className="icon" title={a.hidden === true ? 'Show' : 'Hide'} onClick={() => updateAnnotation(a.id, { hidden: a.hidden !== true })}>{a.hidden === true ? <EyeOff size={14} /> : <Eye size={14} />}</button>
+            <button className="icon" title="Remove" onClick={() => removeAnnotation(a.id)}><Trash2 size={14} /></button>
+          </div>
+          <Row label="Second line"><input aria-label="Second line" value={a.sub} placeholder="optional" onChange={e => updateAnnotation(a.id, { sub: e.target.value }, false)} /></Row>
+          <Row label="Style"><Segmented value={a.style} onChange={v => updateAnnotation(a.id, { style: v as AnnotationStyle })} options={STYLES} /></Row>
+          <Row label="Shown from">
+            <div className="btnrow tight"><span className="mono">{a.t0 == null ? 'start' : formatTime(a.t0)}</span><button onClick={() => updateAnnotation(a.id, { t0: getState().ui.time })}>Playhead</button>{a.t0 != null && <button onClick={() => updateAnnotation(a.id, { t0: null })}>Clear</button>}</div>
+          </Row>
+          <Row label="Until">
+            <div className="btnrow tight"><span className="mono">{a.t1 == null ? 'end' : formatTime(a.t1)}</span><button onClick={() => updateAnnotation(a.id, { t1: getState().ui.time })}>Playhead</button>{a.t1 != null && <button onClick={() => updateAnnotation(a.id, { t1: null })}>Clear</button>}</div>
+          </Row>
+          {a.box != null && <Row label="Box height"><Slider value={a.box.top - a.box.base} min={3} max={600} log onChange={v => updateAnnotation(a.id, { box: { ...a.box!, top: a.box!.base + v }, alt: a.box!.base + v }, false)} format={v => `${Math.round(v)} m`} /></Row>}
+        </div>
+      ))}
+      <Row label="Burn into video" hint="Draw the labels into MP4, 8-bit PNG and JPEG renders. EXR and log renders get a separate transparent PNG pass instead, since their pixels are scene data."><Toggle value={burn} onChange={b => set(() => ({ labelsBurn: b }))} /></Row>
+      <Row label="Separate pass" hint="Image sequences: also write the labels on their own as transparent PNGs (name.labels.00000.png), to composite in post."><Toggle value={pass} onChange={b => set(() => ({ labelsPass: b }))} /></Row>
     </Section>
   )
 }

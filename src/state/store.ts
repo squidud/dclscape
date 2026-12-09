@@ -36,6 +36,7 @@ import { LOCATIONS } from '../lib/locations'
 import { LEGACY_SHAKE_TO_RIG } from '../sim/rigs'
 import type { ExportOptions } from '../render/exporter'
 import type { PlacedLife } from '../sim/traffic'
+import type { Annotation } from '../render/annotations'
 import { getSettings } from './settings'
 
 export type SourceType = 'google' | 'ion' | 'url' | 'splat'
@@ -128,6 +129,12 @@ export interface Project {
   birdSpecies: string
   /** bird flocks and aircraft placed by hand; they fly on by themselves */
   placedLife: PlacedLife[]
+  /** labels, callouts, titles and building boxes anchored in the scene (drawn into renders) */
+  annotations: Annotation[]
+  /** draw the labels into MP4 / 8-bit PNG / JPEG renders */
+  labelsBurn: boolean
+  /** image sequences: also write the labels as a transparent PNG pass (EXR and log always get one instead of burning) */
+  labelsPass: boolean
   contrails: boolean
   trafficSeed: number
   /** navigation speed multiplier while flying (not physical) */
@@ -191,6 +198,9 @@ export const defaultProject = (): Project => ({
   showOutline: true,
   birdSpecies: 'auto',
   placedLife: [],
+  annotations: [],
+  labelsBurn: true,
+  labelsPass: false,
   contrails: true,
   trafficSeed: 1,
   flySpeed: 1,
@@ -254,6 +264,10 @@ interface UIState {
   lifeFocus: number | null
   /** draw markers for placed flocks/aircraft over the view (never rendered) */
   showLifeMarkers: boolean
+  /** label / building box selected in the Labels list (highlighted in the view) */
+  selectedAnnotation: string | null
+  /** what the label tools are doing ("Finding the building…") or the last problem, shown in the Labels list */
+  annotationStatus: string
 }
 
 interface Store {
@@ -315,7 +329,7 @@ export const useStore = create<Store>()(
           time: 0, playing: false, loop: true, selectedKeys: [], selectedParam: null, timelineView: 'dopesheet',
           rightTab: 'camera', leftTab: 'presets', lensEditor: false, exportOpen: false, helpOpen: false,
           pilot: false, autoKey: false, status: '', tilesPending: 0, tilesPeak: 0, exporting: false,
-          previewMode: 'final', overlay: 'none', previewScale: getSettings().previewScale, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false, placeLife: null, placeLifeId: null, lifeFocus: null, showLifeMarkers: true,
+          previewMode: 'final', overlay: 'none', previewScale: getSettings().previewScale, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false, placeLife: null, placeLifeId: null, lifeFocus: null, showLifeMarkers: true, selectedAnnotation: null, annotationStatus: '',
         },
         past: [],
         future: [],
