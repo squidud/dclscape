@@ -260,7 +260,7 @@ const _shadowMatrix = new Matrix4()
 _ray.firstHitOnly = true
 const _top = new Vector3(), _bot = new Vector3()
 
-interface Sample { p: Path; i: number; rail: boolean; /** in frame and within car range at the last sort */ vis?: boolean }
+interface Sample { p: Path; i: number; rail: boolean; /** in frame and within car range at the last sort */ vis?: boolean; /** no tile surface here once all tiles had loaded (still retried): settled for the HUD progress */ bare?: boolean }
 
 
 // --- materials ----------------------------------------------------------------------------
@@ -703,7 +703,7 @@ export const GroundTraffic: FC = () => {
         cursor.current = 0
         // progress shown in the HUD: road points in frame within car range
         let nt = 0, nd = 0
-        for (const k of keyed) { if (k.s.vis !== true) continue; nt++; if (!Number.isNaN(k.s.p.raw[k.s.i])) nd++ }
+        for (const k of keyed) { if (k.s.vis !== true) continue; nt++; if (!Number.isNaN(k.s.p.raw[k.s.i]) || k.s.bare === true) nd++ }
         groundStatus.hTotal = nt; groundStatus.hDone = nd
       }
       const t0 = performance.now()
@@ -723,7 +723,14 @@ export const GroundTraffic: FC = () => {
         // Bridges and viaducts are the exception: there the deck is the top hit.
         _ray.firstHitOnly = s.p.elev[s.i] === 1
         const hits = _ray.intersectObject(runtime.tiles.group, true)
-        if (hits.length === 0) continue
+        if (hits.length === 0) {
+          // Nothing under this road point (a gap in the tiles). Once the tiles
+          // have all loaded, count it as settled so the HUD's progress can
+          // finish (it used to sit at 99% forever); keep retrying it.
+          if (s.bare !== true && Number.isNaN(s.p.raw[s.i]) && !runtime.tilesBusy()) { s.bare = true; if (s.vis === true) groundStatus.hDone++ }
+          continue
+        }
+        if (s.bare === true) { s.bare = false; if (s.vis === true && Number.isNaN(s.p.raw[s.i])) groundStatus.hDone-- }
         const hit = s.p.elev[s.i] === 1 ? hits[0] : hits[hits.length - 1]
         const h = ecefToGeo(hit.point).alt
         if (Number.isNaN(s.p.raw[s.i])) { s.p.sampled++; if (s.vis === true) groundStatus.hDone++ }
