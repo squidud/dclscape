@@ -262,17 +262,25 @@ vec3 restoreHDR(vec3 c, vec2 uv) {
 }
 void main() {
   vec3 c = restoreHDR(textureLod(src, cell, srcLod).rgb, cell);
-  vec2 halfSize = vec2(streakLen * 0.5, 0.0022);
-  // ∫ exp(-3|x|) * gauss over the sprite ≈ 0.66 * 0.25 of its area
-  float area = 4.0 * halfSize.x * halfSize.y * 0.165;
-  vec3 e = c * streakGain * (cellArea2.x * cellArea2.y) / area;
-  if (max(max(e.r, e.g), e.b) < 0.002) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vColor = vec3(0.0); vLocal = vec2(0.0); return; }
-  // snap to the brightness centroid of the vertical neighbourhood so a
-  // source spanning two cell rows gives one streak, not two
   float lu = max(max(c.r, c.g), c.b);
   vec3 ua = restoreHDR(textureLod(src, cell + vec2(0.0, cellArea2.y), srcLod).rgb, cell + vec2(0.0, cellArea2.y));
   vec3 da = restoreHDR(textureLod(src, cell - vec2(0.0, cellArea2.y), srcLod).rgb, cell - vec2(0.0, cellArea2.y));
   float lA = max(max(ua.r, ua.g), ua.b), lB = max(max(da.r, da.g), da.b);
+  // A lone point source (lamp, headlight, sun glint) gives a thin line. A
+  // field of them (glitter on night water, a lit facade) gives one per cell
+  // row, and thin lines stacked a cell apart read as a striped pattern no
+  // lens makes: there the streak spreads over about two cell rows so the
+  // rows merge into the soft horizontal smear real anamorphics show.
+  // Same energy either way (area below).
+  float iso = lu / max(lu + 0.5 * (lA + lB), 1e-6); // 1 alone, ~0.5 in a field
+  float hy = mix(cellArea2.y * 2.2, 0.0022, smoothstep(0.6, 0.85, iso));
+  vec2 halfSize = vec2(streakLen * 0.5, max(hy, 0.0022));
+  // ∫ exp(-3|x|) * gauss over the sprite ≈ 0.66 * 0.25 of its area
+  float area = 4.0 * halfSize.x * halfSize.y * 0.165;
+  vec3 e = c * streakGain * (cellArea2.x * cellArea2.y) / area;
+  if (max(max(e.r, e.g), e.b) < 0.002 * 0.0022 / halfSize.y) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vColor = vec3(0.0); vLocal = vec2(0.0); return; }
+  // snap to the brightness centroid of the vertical neighbourhood so a
+  // source spanning two cell rows gives one streak, not two
   vec2 centre = cell + vec2(0.0, cellArea2.y * (lA - lB) / max(lA + lB + lu, 1e-6));
   gl_Position = vec4((centre + position.xy * halfSize) * 2.0 - 1.0, 0.0, 1.0);
   vLocal = position.xy;

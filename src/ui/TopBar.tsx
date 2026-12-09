@@ -15,7 +15,7 @@ import { ConfirmHost } from './confirm'
 import { applyUiScale, getSettings } from '../state/settings'
 import { useAutosave } from '../state/autosave'
 
-export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
+export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onTour, onTutorial }) => {
   const name = useStore(s => s.project.name)
   const location = useStore(s => s.project.locationName)
   const canUndo = useStore(s => s.past.length > 0)
@@ -138,6 +138,7 @@ export const TopBar: FC<{ onTour: () => void }> = ({ onTour }) => {
     },
     Help: () => [
       { label: 'Workspace Walkthrough', onSelect: onTour },
+      { label: 'First Shot Tutorial', onSelect: onTutorial },
       desktop && { label: 'Check for Updates…', onSelect: () => window.dispatchEvent(new Event('dclscape-check-updates')) },
       'sep',
       { label: `About DCLScape ${__APP_VERSION__}`, onSelect: () => getState().setUI({ status: `DCLScape ${__APP_VERSION__} · Map data © Google, Cesium, OpenStreetMap contributors` }) },

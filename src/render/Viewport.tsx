@@ -2,7 +2,8 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Atmosphere, Stars, type AtmosphereApi } from '@takram/three-atmosphere/r3f'
 import { getSunLightColor } from '@takram/three-atmosphere'
 import { useEffect, useRef, useState, type FC } from 'react'
-import { NoToneMapping, Vector3 } from 'three'
+import { NoToneMapping, Vector2, Vector3, type Camera, type Points, type WebGLRenderer } from 'three'
+import { K_CAL } from '../lib/exposure'
 
 import { World } from './World'
 import { CameraRig } from './CameraRig'
@@ -19,6 +20,30 @@ import { Traffic } from './Traffic'
 import { GroundTraffic } from './GroundTraffic'
 import { SearchOutlineOverlay, SearchOutlineUpdater } from './SearchOutline'
 import { AnnotationOverlay, AnnotationUpdater } from './AnnotationLayer'
+
+// Stars at their real brightness for the pixel they land on. takram draws a
+// magnitude -2 star at radiance `intensity` (scene units) in one point; at
+// intensity 1 that was ~227,000 cd/m² per pixel, so every star clipped to a
+// white single pixel and read as a hot pixel. A star's illuminance (mag 0:
+// 2.54e-6 lux) spread over the solid angle of the pixels it covers gives the
+// right luminance: ~55 cd/m² for Sirius-class stars on a 4K frame at 35 mm,
+// spread over 2x2 pixels (lens PSF and seeing), so the faint ones fall under
+// the noise like in a real night shot and the bright ones stay points.
+const STAR_PX = 2
+const MAG_M2_LUX = 2.54e-6 * Math.pow(10, 0.8)
+const _bufSize = new Vector2()
+const setStarScale = (pts: Points | null): void => {
+  if (pts == null) return
+  pts.onBeforeRender = (renderer: WebGLRenderer, _s, camera: Camera) => {
+    const rt = renderer.getRenderTarget()
+    const hPx = rt != null ? rt.height : renderer.getDrawingBufferSize(_bufSize).y
+    // vertical angle per pixel from the projection (follows zoom and export view offsets)
+    const pa = 2 / (Math.abs(camera.projectionMatrix.elements[5]) * Math.max(1, hPx))
+    const px = STAR_PX * renderer.getPixelRatio()
+    const cd = MAG_M2_LUX / (pa * pa * px * px)
+    ;(pts.material as unknown as { intensity: number }).intensity = cd * (1.44 / K_CAL)
+  }
+}
 
 const SceneContents: FC = () => {
   const atmoRef = useRef<AtmosphereApi>(null)
@@ -53,7 +78,7 @@ const SceneContents: FC = () => {
 
   return (
     <Atmosphere ref={atmoRef} textures="/assets/atmosphere" correctAltitude>
-      {stars && <Stars data="/assets/atmosphere/stars.bin" />}
+      {stars && <Stars ref={setStarScale} data="/assets/atmosphere/stars.bin" pointSize={STAR_PX} />}
       <World />
       <CameraRig />
       <SearchOutlineUpdater />

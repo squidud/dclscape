@@ -226,6 +226,12 @@ export class StreetLightMap {
   private waterFill = new ShaderMaterial({ vertexShader: waterFillVert, fragmentShader: waterFillFrag, blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneMinusDstColorFactor, blendDst: ZeroFactor, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
   private waterCut = new ShaderMaterial({ vertexShader: waterFillVert, fragmentShader: waterCutFrag, blending: NoBlending, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
   target = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
+  /**
+   * r = 1 on bridges over water (deck, towers, cables: the deck's width plus
+   * 20 m each side). Window lights are switched off there: the built-up strip
+   * along every road lit bridge towers and decks like office blocks.
+   */
+  bridgeMap = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
   /** every mapped carriageway (lit or not), r = 1 on the road: snow cover keeps roads clear */
   roadMask = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
   private maskMat = new ShaderMaterial({ vertexShader: roadMaskVert, fragmentShader: roadMaskFrag, blending: CustomBlending, blendEquation: MaxEquation, blendSrc: OneFactor, blendDst: OneFactor, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
@@ -303,6 +309,7 @@ export class StreetLightMap {
     renderer.clear(true, false, false)
     renderer.render(ms, this.cam)
     this.buildWater(renderer, net)
+    this.buildBridges(renderer, net)
     renderer.setRenderTarget(prevTarget)
     renderer.setClearAlpha(prevClear)
     g.dispose()
@@ -368,13 +375,93 @@ export class StreetLightMap {
     cg.dispose()
   }
 
-  dispose(): void { this.target.dispose(); this.roadMask.dispose(); this.mat.dispose(); this.maskMat.dispose(); this.waterMap.dispose(); this.waterTmp.dispose(); this.waterFill.dispose(); this.waterCut.dispose(); this.waterAdd.dispose() }
+  /**
+   * Bridges over water: runs of elevated road or rail (OSM bridge=* or
+   * layer>0) at least 60 m long with at least a third of their length over
+   * mapped water. Elevated roads over land (urban viaducts, overpasses) are
+   * left alone: buildings stand right beside them.
+   */
+  private buildBridges(renderer: WebGLRenderer, net: Network): void {
+    const tris: Float32Array[] = []
+    for (const kind of ['river', 'still', 'harbour'] as const) { const w = net.water?.[kind]; if (w != null && w.length > 0) tris.push(w) }
+    // the water fill is a fan from the map centre: a point is inside where an
+    // odd number of fan triangles (0,0)-a-b contain it
+    const onWater = (x: number, y: number): boolean => {
+      let n = 0
+      for (const w of tris) {
+        for (let i = 0; i < w.length; i += 4) {
+          const ax = w[i], ay = w[i + 1], bx = w[i + 2], by = w[i + 3]
+          const d = ax * by - ay * bx
+          if (d === 0) continue
+          const u = (x * by - y * bx) / d, v = (ax * y - ay * x) / d
+          if (u >= 0 && v >= 0 && u + v <= 1) n++
+        }
+      }
+      return (n & 1) === 1
+    }
+    const pos: number[] = []
+    for (const p of [...net.roads, ...net.rails]) {
+      const deck = ('lanes' in p ? Math.max(2, p.lanes.length) * 1.75 : 4) + 20
+      let i = 0
+      while (i < p.x.length - 1) {
+        if (p.elev[i] === 0 || p.elev[i + 1] === 0) { i++; continue }
+        let j = i
+        while (j + 1 < p.x.length && p.elev[j + 1] !== 0) j++
+        const len = p.cum[j] - p.cum[i]
+        if (len >= 60 && tris.length > 0) {
+          let wet = 0, all = 0
+          for (let s0 = p.cum[i]; s0 <= p.cum[j]; s0 += 20) {
+            let k = i
+            while (k < j && p.cum[k + 1] < s0) k++
+            const f = Math.min(1, Math.max(0, (s0 - p.cum[k]) / Math.max(1e-6, p.cum[k + 1] - p.cum[k])))
+            all++
+            if (onWater(p.x[k] + (p.x[k + 1] - p.x[k]) * f, p.y[k] + (p.y[k + 1] - p.y[k]) * f)) wet++
+          }
+          if (all > 0 && wet / all >= 1 / 3) {
+            for (let k = i; k < j; k++) {
+              const x0 = p.x[k], y0 = p.y[k], x1 = p.x[k + 1], y1 = p.y[k + 1]
+              const l = Math.hypot(x1 - x0, y1 - y0)
+              if (l < 0.1) continue
+              const nx = -(y1 - y0) / l * deck, ny = (x1 - x0) / l * deck
+              // extend each end a little so the towers at the abutments are covered
+              const ex = (x1 - x0) / l * (k === i ? deck : 0), ey = (y1 - y0) / l * (k === i ? deck : 0)
+              const fx = (x1 - x0) / l * (k === j - 1 ? deck : 0), fy = (y1 - y0) / l * (k === j - 1 ? deck : 0)
+              const a = [x0 - ex - nx, y0 - ey - ny], b = [x0 - ex + nx, y0 - ey + ny], c = [x1 + fx + nx, y1 + fy + ny], d = [x1 + fx - nx, y1 + fy - ny]
+              pos.push(a[0], a[1], 0, b[0], b[1], 0, c[0], c[1], 0, a[0], a[1], 0, c[0], c[1], 0, d[0], d[1], 0)
+            }
+          }
+        }
+        i = j + 1
+      }
+    }
+    renderer.setRenderTarget(this.bridgeMap)
+    renderer.setClearColor(0x000000, 0)
+    renderer.clear(true, false, false)
+    this.bridgeCount = pos.length / 18
+    if (pos.length === 0) return
+    const g = new BufferGeometry()
+    g.setAttribute('position', new Float32BufferAttribute(pos, 3))
+    const m = new Mesh(g, this.waterFill)
+    m.frustumCulled = false
+    const sc = new Scene()
+    sc.add(m)
+    // waterFill XORs; draw with a plain fill instead so overlapping quads stay 1
+    m.material = this.bridgeFill
+    renderer.render(sc, this.cam)
+    g.dispose()
+  }
+  /** bridge segments drawn into bridgeMap by the last build (for diagnostics) */
+  bridgeCount = 0
+  private bridgeFill = new ShaderMaterial({ vertexShader: waterFillVert, fragmentShader: waterFillFrag, blending: NoBlending, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
+
+  dispose(): void { this.bridgeMap.dispose(); this.bridgeFill.dispose(); this.target.dispose(); this.roadMask.dispose(); this.mat.dispose(); this.maskMat.dispose(); this.waterMap.dispose(); this.waterTmp.dispose(); this.waterFill.dispose(); this.waterCut.dispose(); this.waterAdd.dispose() }
 }
 
 // --- the effect ----------------------------------------------------------------------
 const frag = /* glsl */ `
 uniform sampler2D normalBuffer;
 uniform sampler2D lightMap;
+uniform sampler2D bridgeMap; // r = 1 on bridges over water: no windows there
 uniform mat4 projInv;
 uniform mat3 viewToEnu;
 uniform vec3 camEnu;
@@ -451,6 +538,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   // cliffs, quarries and canyon walls stay dark). Beyond it, where only major
   // roads are known: in proportion to how urban the area is.
   float builtUp = mix(smoothstep(0.12, 0.4, uLoc), built, mapped);
+  if (mapRect.w > 0.5 && inMap) builtUp *= 1.0 - texture(bridgeMap, mUv).r;
   // beyond the mapped streets: the area average of a lit residential grid
   // (~6 lux over ~20% of the ground), plus sky glow lighting everything a little
   vec3 Eg = Emap + fillColor * (uLoc * (1.4 * (1.0 - mapped) + 0.15));
@@ -569,6 +657,7 @@ export class CityLightsEffect extends Effect {
       uniforms: new Map<string, Uniform>([
         ['normalBuffer', new Uniform(null)],
         ['lightMap', new Uniform(null)],
+        ['bridgeMap', new Uniform(null)],
         ['projInv', new Uniform(new Matrix4())],
         ['viewToEnu', new Uniform(new Matrix3())],
         ['camEnu', new Uniform(new Vector3())],
@@ -742,6 +831,7 @@ export class CityLightsEffect extends Effect {
     }
     this.u<Vector4>('mapRect').set(0, 0, MAP_HALF, hasMap ? 1 : 0)
     this.set('lightMap', this.map.target.texture)
+    this.set('bridgeMap', this.map.bridgeMap.texture)
     this.set('normalBuffer', o.normalBuffer)
     // no road network yet (still loading, or offline): no city lights rather
     // than guessed ones

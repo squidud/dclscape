@@ -17,6 +17,7 @@ import { ExportDialog } from './ui/ExportDialog'
 import { getState, useStore } from './state/store'
 import { jumpToKey, keyCameraPose } from './ui/RightPanel'
 import { Onboarding, onboardingKey } from './ui/Onboarding'
+import { Tutorial } from './ui/Tutorial'
 
 const App: FC = () => {
   const lensEditor = useStore(s => s.ui.lensEditor)
@@ -30,6 +31,8 @@ const App: FC = () => {
     try { localStorage.setItem(onboardingKey, '1') } catch { /* The tour can still be dismissed. */ }
     setTourOpen(false)
   }
+  const [tutorialOpen, setTutorialOpen] = useState(false)
+  const startTutorial = (): void => { closeTour(); setTutorialOpen(true) }
 
   // File shortcuts work everywhere, even while typing in a field or with a
   // dialog open, like any desktop app (and keep WebView2's own Ctrl+S / Ctrl+O
@@ -136,7 +139,7 @@ const App: FC = () => {
 
   return (
     <div className="app" style={{ '--left-w': `${sizes.left}px`, '--right-w': `${sizes.right}px`, '--tl-h': `${sizes.timeline}px` } as React.CSSProperties}>
-      <TopBar onTour={() => setTourOpen(true)} />
+      <TopBar onTour={() => setTourOpen(true)} onTutorial={startTutorial} />
       <div className="main">
         <LeftPanel />
         <Splitter axis="x" sign={1} value={sizes.left} onChange={v => setSizes({ left: v })} onReset={() => setSizes({ left: DEFAULT_SIZES.left })} />
@@ -151,7 +154,8 @@ const App: FC = () => {
       </div>
       {lensEditor && <LensEditor />}
       {exportOpen && <ExportDialog />}
-      {tourOpen && <Onboarding onClose={closeTour} />}
+      {tourOpen && <Onboarding onClose={closeTour} onTutorial={startTutorial} />}
+      {tutorialOpen && <Tutorial onClose={() => setTutorialOpen(false)} />}
       <UpdateNotice />
     </div>
   )

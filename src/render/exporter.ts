@@ -416,7 +416,12 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
     const cams = (tq as unknown as { cameras?: unknown[] } | null)?.cameras?.length ?? 0
     return `${st?.used ?? '?'} tiles in use, ${st?.inCache ?? '?'} cached, ${Math.round((lru?.cachedBytes ?? 0) / 2 ** 20)} of ${Math.round((lru?.maxBytesSize ?? 0) / 2 ** 20)} MB, ${st?.refused ?? 0} refused, ${cams} cameras`
   }
+  // how far over the cache the last overflowing view was (1 = unknown): a
+  // piece that needs 6x the cache is cut 3x3 at once instead of quartered,
+  // loaded, overflowed and quartered again
+  let overflowRatio = 1
   const settle = async (f: number, stuck: number, stage: () => string): Promise<'done' | 'overflow' | 'timeout'> => {
+    overflowRatio = 1
     runtime.exportSettling = true
     const settleStart = performance.now()
     let calm = 0
@@ -455,6 +460,27 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
           // smaller pieces walk fewer tiles
           slowUpdates = updateCost > 400 && runtime.tilesBusy() ? slowUpdates + 1 : 0
           if (slowUpdates >= 3) { overflowWhy = `tile updates too slow (${Math.round(updateCost)} ms); ${cacheNote()}`; return 'overflow' }
+          // Split early: the tile update already knows how many tiles this view
+          // wants. Waiting for the cache to fill and refuse first downloaded
+          // ~3 GB of tiles for a piece that was split anyway (Tokyo, Ultra 4K:
+          // ~45 s lost per oversized piece). Bytes per tile come from what has
+          // loaded so far; the wanted count only grows as the tree opens up, so
+          // this can't fire on a view that would fit.
+          if (tq != null) {
+            const s = tq.stats as unknown as { used: number; loaded: number }, lru = tq.lruCache as unknown as { cachedBytes: number; maxBytesSize: number }
+            if (s.loaded > 800 && s.used > 4000) {
+              // bytes per tile: what has loaded so far, but at least 140 kB,
+              // measured on full-detail city views (21k tiles in use filled
+              // 2.9 GB). Early in a load most loaded tiles are coarse parents
+              // and the average alone said a whole 4K frame of Tokyo would fit.
+              const need = s.used * Math.max(lru.cachedBytes / s.loaded, 140 * 1024)
+              if (need > lru.maxBytesSize * 1.1) {
+                overflowWhy = `view needs ~${Math.round(need / 2 ** 20)} MB of tiles; ${cacheNote()}`
+                overflowRatio = need / lru.maxBytesSize
+                return 'overflow'
+              }
+            }
+          }
         }
         // downloads finish far faster than tiles parse: hold them back while
         // a backlog waits (each holds its file in memory until parsed)
@@ -542,7 +568,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         if (r === 'overflow') {
           // the whole view needs more tile data than fits: from here on the
           // frame is drawn in pieces, each with its own tiles
-          pieces = gridPieces(w, h, 2)
+          pieces = gridPieces(w, h, splitsFor(overflowRatio))
         }
       }
 
@@ -624,7 +650,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
               if (p.w < 2 || p.h < 2) throw new Error(`The tile cache cannot hold the smallest render region at the requested map detail (frame ${f + 1}, piece at ${p.x},${p.y}: ${overflowWhy}).`)
               // still too much for the cache: quarter this piece (for every
               // later frame too) and redo it
-              pieces.splice(i, 1, ...splitPiece(p))
+              pieces.splice(i, 1, ...splitPiece(p, splitsFor(overflowRatio)))
               i--
               continue
             }
@@ -738,9 +764,14 @@ function gridPieces(w: number, h: number, n: number): Piece[] {
   return out
 }
 
-/** A piece cut into quarters. */
-function splitPiece(p: Piece): Piece[] {
-  return gridPieces(p.w, p.h, 2).map(q => ({ x: p.x + q.x, y: p.y + q.y, w: q.w, h: q.h }))
+/** A piece cut into n x n (quarters by default). */
+function splitPiece(p: Piece, n = 2): Piece[] {
+  return gridPieces(p.w, p.h, n).map(q => ({ x: p.x + q.x, y: p.y + q.y, w: q.w, h: q.h }))
+}
+
+/** Cuts per side for a view needing `ratio` times the cache: 2 to 4, with headroom. */
+function splitsFor(ratio: number): number {
+  return Math.min(4, Math.max(2, Math.ceil(Math.sqrt(ratio * 1.3))))
 }
 
 let previewCanvas: OffscreenCanvas | null = null
