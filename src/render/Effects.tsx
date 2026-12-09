@@ -273,7 +273,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       clouds.shapeOffset.copy(east).multiplyScalar(-dist * 3e-4)
       clouds.shapeDetailOffset.copy(east).multiplyScalar(-dist * 1.15 * 6e-3)
       const unif = (clouds as unknown as { clouds: { hazeDensityScale: number } }).clouds
-      if (unif != null) unif.hazeDensityScale = 3e-5 * (0.2 + (v.haze ?? 0) * 8 + (v.fog ?? 0) * 30 + ((v.rain ?? 0) * 2.5 + (v.rain ?? 0) ** 2 * 2.5) + (v.snow ?? 0) * 10)
+      if (unif != null) unif.hazeDensityScale = 3e-5 * (0.2 + (v.haze ?? 0) * 8 + (v.fog ?? 0) * 30 + ((v.rain ?? 0) * 2.5 + (v.rain ?? 0) ** 2 * 2.5) + (v.snow ?? 0) * 2)
       // ground fog in the spare 4th layer, sitting on the terrain under us
       const fog = v.fog ?? 0
       const fogLayer = clouds.cloudLayers[3]

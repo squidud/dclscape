@@ -67,6 +67,7 @@ uniform float cocK;         // CoC px = cocK * |1/focus - 1/z|
 uniform float focusDist;
 uniform float isSnow;
 uniform float represent;   // real drops each drawn particle stands for
+uniform vec3 innerHalf;    // snow: half size of the next box in (m); this layer draws the shell outside it
 varying vec2 vLocal;
 varying float vAlpha;
 varying float vDepth;
@@ -74,17 +75,39 @@ varying float vRound;
 float hash(float n) { return fract(sin(n) * 43758.5453); }
 void main() {
   if (seed.w > density) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
-  // snow wanders as it falls
-  vec3 wob = vec3(0.0);
+  // Snow: every flake differs. Sizes follow an exponential spectrum (many
+  // small flakes, few big aggregates); fall speeds spread around ~1 m/s;
+  // each flake rocks and spirals as it falls (a few cm to ~20 cm at about
+  // 0.3-1 Hz) on top of a slow sway in the eddies.
+  vec3 wob = vec3(0.0), wobVel = vec3(0.0);
+  float sizeK = 1.0, sp = 1.0;
   if (isSnow > 0.5) {
+    float r1 = hash(seed.w * 91.7 + seed.x * 13.1);
+    float r2 = hash(seed.y * 47.3 + seed.w * 5.9);
+    float r3 = hash(seed.z * 71.9 + seed.x * 3.3);
     float ph = seed.w * 61.0;
-    wob = vec3(sin(time * 0.9 + ph), cos(time * 0.7 + ph * 1.3), 0.0) * 0.25;
+    sizeK = clamp(-log(max(r1, 1e-3)), 0.25, 3.0);
+    sp = mix(0.65, 1.35, r2);
+    float om = mix(2.0, 6.0, r3);
+    float rr = mix(0.04, 0.16, r2) * sqrt(sizeK);
+    wob = vec3(cos(om * time + ph), sin(om * time + ph), 0.0) * rr
+        + vec3(sin(time * 0.9 + ph), cos(time * 0.7 + ph * 1.3), 0.0) * 0.25;
+    wobVel = vec3(-sin(om * time + ph), cos(om * time + ph), 0.0) * rr * om
+        + vec3(cos(time * 0.9 + ph) * 0.9, -sin(time * 0.7 + ph * 1.3) * 0.7, 0.0) * 0.25;
   }
-  vec3 p = (seed.xyz + layerOffset) * boxSize + fallVel * time + wob - camLocal;
+  vec3 fv = vec3(fallVel.xy, fallVel.z * sp);
+  vec3 p = (seed.xyz + layerOffset) * boxSize + fv * time + wob - camLocal;
   // wrap into the box centred on the camera
   p = mod(p + boxSize * 0.5, boxSize) - boxSize * 0.5;
+  // snow layers are shells: skip the part an inner layer already draws
+  // (cross-faded over the same band the inner layer fades out in)
+  float shell = 1.0;
+  if (innerHalf.x > 0.0) {
+    shell = smoothstep(0.7, 1.0, length(p / innerHalf));
+    if (shell <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  }
   // streak: where it was relative to the camera when the shutter opened
-  vec3 rel = fallVel - camVel;
+  vec3 rel = fv + wobVel - camVel;
   vec3 a = p;
   vec3 b = p - rel * shutter;
   vec3 va = enuToView * a;
@@ -100,7 +123,7 @@ void main() {
   float z = -0.5 * (va.z + vb.z);
   // projected drop diameter (px) and defocus blur diameter (px)
   float focalPx = projMat[1][1] * resolution.y * 0.5;
-  float sizePx = dropSize * focalPx / z;
+  float sizePx = dropSize * sizeK * focalPx / z;
   float coc = cocK * abs(1.0 / focusDist - 1.0 / z);
   // Visibility floor for sub-pixel drops, defined relative to the frame (a
   // fixed fraction of the image height) rather than in pixels — otherwise a
@@ -141,7 +164,7 @@ void main() {
   if (isSnow < 0.5) vAlpha *= mix(0.35, 1.0, smoothstep(1.6, 4.0, len / w));
   // distance fade inside the box so the wrap is never visible
   float rad = length(p / (boxSize * 0.5));
-  vAlpha *= 1.0 - smoothstep(0.7, 1.0, rad);
+  vAlpha *= (1.0 - smoothstep(0.7, 1.0, rad)) * shell;
 }
 `
 
@@ -216,6 +239,8 @@ uniform mat3 viewToEnuW;   // world-anchored frame (fixed 0.1° cell)
 uniform vec3 camEnuW;
 uniform float groundZ;     // ground height in that frame, under the camera
 uniform float rainVol;     // 0..1
+uniform float snowSigma;   // snow extinction, 1/m (0: none)
+uniform float snowFall;    // snow fall speed, m/s
 uniform vec2 windH;        // m/s, ENU
 uniform float time;
 uniform float pxAngle;
@@ -276,8 +301,66 @@ vec3 rainVolume(vec3 col, vec3 env) {
   }
   return col * Tacc + L;
 }
+// Falling snow beyond the flakes drawn one by one: a volume that dims what is
+// behind it (extinction from the visibility in snow) and adds the light the
+// flakes scatter. Its density moves with the snow: streamers and gusts
+// drifting with the wind, and, where it resolves, a fine texture of flake
+// clumps falling past (snow at 20-150 m reads as moving grain, not a flat fog).
+vec3 snowVolume(vec3 col, vec3 env) {
+  float d = texture2D(depthBuffer, vUv).r;
+  vec4 vp = projInv * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
+  vec3 dirV = normalize(vp.xyz / vp.w);
+  float dmax = 4000.0;
+  if (d < 0.99999) dmax = min(dmax, -perspectiveDepthToViewZ(d, cameraNear, cameraFar) / max(-dirV.z, 1e-3));
+  float t0 = 12.0;
+  if (dmax <= t0) return col;
+  vec3 dirE = viewToEnuW * dirV;
+  float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float Tacc = 1.0;
+  vec3 L = vec3(0.0);
+  float tPrev = t0;
+  for (int i = 1; i <= 16; i++) {
+    float t = max(t0 * pow(dmax / t0, (float(i) - 1.0 + jit) / 16.0), tPrev);
+    if (i == 16) t = dmax;
+    float seg = t - tPrev;
+    float tm = 0.5 * (t + tPrev);
+    tPrev = t;
+    vec3 p = camEnuW + dirE * tm;
+    float h = p.z - groundZ;
+    // snow falls from a low cloud base
+    float vf = 1.0 - smoothstep(600.0, 1200.0, h);
+    // where the snow at this height was when it left the cloud: streamers
+    // lean and drift with the wind
+    vec2 q = p.xy - windH * (time - (1000.0 - h) / snowFall);
+    float band = rNoise(q / 500.0) * 0.6 + rNoise(q / 180.0 + 3.1) * 0.4;
+    float dens = snowSigma * vf * (0.55 + 0.9 * band);
+    // fine falling texture, only where it spans a few pixels
+    float k = 1.0 - smoothstep(0.6, 2.5, tm * pxAngle);
+    if (k > 0.0) {
+      vec3 f = vec3(p.xy - windH * time, p.z + snowFall * time) / 1.4;
+      float g = rNoise(f.xy + floor(f.z) * 17.13) * (1.0 - fract(f.z)) + rNoise(f.xy + floor(f.z + 1.0) * 17.13) * fract(f.z);
+      dens *= 1.0 + 1.1 * k * (g - 0.5);
+    }
+    float T = exp(-max(dens, 0.0) * seg);
+    L += Tacc * (1.0 - T) * env;
+    Tacc *= T;
+  }
+  return col * Tacc + L;
+}
 void main() {
   vec3 col = texture2D(inputBuffer, vUv).rgb;
+  // What a snowflake looks like: a white matte (albedo ~0.85) aggregate seen
+  // side-on, its top lit by the sky dome, its sides and underside by the
+  // darker ground and air below. Against a bright overcast sky, or the snow
+  // veil, that is darker (flakes read grey there, as on camera); against
+  // buildings and trees it is white.
+  vec3 skyS = skyDome();
+  vec3 aroundS = texture2D(envTex, vec2(0.75, 0.5)).rgb;
+  vec3 flakeL = 0.85 * (0.5 * skyS + 0.5 * min(aroundS, skyS));
+  // The veil a whole snowfall makes is lit by the entire sky above it, many
+  // times over (light scatters flake to flake): it tends to the brightness of
+  // the sky near the horizon, brighter than any one flake.
+  if (snowSigma > 0.0) col = snowVolume(col, 0.9 * skyS);
   if (rainVol > 0.0) {
     vec3 skyC = skyDome();
     // big drops scatter neutrally (Mie) and are lit by the grey cloud base, not the blue sky
@@ -298,7 +381,7 @@ void main() {
   vec3 sky = skyDome();
   env = env * 0.5 + sky * 0.5;
   float L = dot(env, vec3(0.2126, 0.7152, 0.0722));
-  vec3 lit = isSnow > 0.5 ? vec3(max(L, dot(sky, vec3(0.2126, 0.7152, 0.0722)))) * 1.2 : mix(col, max(env, sky), 0.65);
+  vec3 lit = isSnow > 0.5 ? flakeL : mix(col, max(env, sky), 0.65);
   vec3 dropCol = lit * brightness * (p.rgb / max(p.a, 1e-4));
   gl_FragColor = vec4(mix(col, dropCol, clamp(p.a, 0.0, 1.0)), 1.0);
 }
@@ -373,6 +456,7 @@ export class PrecipPass extends Pass {
         projMat: new Uniform(new Matrix4()), resolution: new Uniform(new Vector2(1, 1)), density: new Uniform(0), dropSize: new Uniform(0.002), represent: new Uniform(1),
         cocK: new Uniform(0), focusDist: new Uniform(1000), isSnow: new Uniform(0), depthBuffer: new Uniform(null),
         cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), tint: new Uniform(new Vector3(1, 1, 1)),
+        innerHalf: new Uniform(new Vector3()),
       },
     })
     this.mesh = new Mesh(g, this.mat)
@@ -385,6 +469,7 @@ export class PrecipPass extends Pass {
         depthBuffer: new Uniform(null), cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), projInv: new Uniform(new Matrix4()),
         viewToEnuW: new Uniform(new Matrix3()), camEnuW: new Uniform(new Vector3()), groundZ: new Uniform(0), rainVol: new Uniform(0),
         windH: new Uniform(new Vector2()), time: new Uniform(0), pxAngle: new Uniform(0.001), envTex: new Uniform(null),
+        snowSigma: new Uniform(0), snowFall: new Uniform(1),
       },
     })
     const envOpts = { type: HalfFloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter }
@@ -421,8 +506,17 @@ export class PrecipPass extends Pass {
     ;(u.camLocal.value as Vector3).copy(p.camLocal)
     u.time.value = p.time
     u.shutter.value = p.shutter
+    // Snow by its visibility, as weather reports grade it: light snow ~2 km
+    // and more (0.3: ~4 km), moderate ~0.8–1.6 km (0.7: ~1.1 km), heavy
+    // ≤ 400 m (1). Extinction 3.912 / visibility; flakes (mean
+    // diameter 3–7 mm, exponential spectrum so <D²> = 2 D̄², extinction
+    // efficiency 2) give the number of flakes per m³ that blocks that much.
+    const snowVis = 12000 * Math.pow(30, -amount)
+    const snowSigma = snow ? 3.912 / snowVis : 0
+    const flakeD = 0.003 + 0.004 * amount
+    const flakesPerM3 = snowSigma / (Math.PI * flakeD * flakeD)
     // drop-size spectrum shifts larger with intensity (drizzle ~1 mm, downpour 3–5 mm)
-    u.dropSize.value = snow ? 0.006 : 0.0012 + 0.0018 * amount
+    u.dropSize.value = snow ? flakeD : 0.0012 + 0.0018 * amount
     u.isSnow.value = snow ? 1 : 0
     u.downpour.value = snow ? 0 : Math.max(0, (amount - 0.6) / 0.4) ** 2
     u.cocK.value = p.cocK
@@ -445,8 +539,12 @@ export class PrecipPass extends Pass {
       // right in front of the lens), the mid layer, and a large sparse far
       // layer that reads as sheets of rain. Heavy rain fills the near layers
       // much faster than light rain, as real drop-size spectra do.
+      // Snow layers are shells (each skips the box inside it), drawn at the
+      // real flake density where the particles allow; farther out each drawn
+      // flake stands for a few more, and the snow volume carries the rest.
+      const snowBoxes = [[7, 7, 6], [24, 24, 16], [80, 80, 44]]
       const layers = snow
-        ? [{ box: [14, 14, 11], d: Math.min(1, amount * 1.2) }, { box: [34, 34, 26], d: Math.min(1, amount * 0.8) }, { box: [90, 90, 50], d: Math.min(1, amount * amount * 0.9) }]
+        ? snowBoxes.map(box => ({ box, d: Math.min(1, flakesPerM3 * box[0] * box[1] * box[2] / COUNT) }))
         : [{ box: [12, 12, 10], d: Math.min(1, amount * amount * 1.1) }, { box: [36, 36, 28], d: Math.min(1, amount * 1.2) }, { box: [110, 110, 60], d: Math.min(1, Math.pow(amount, 1.5)) }]
       for (const [i, L] of layers.entries()) {
         if (L.d <= 0.002) continue
@@ -455,7 +553,9 @@ export class PrecipPass extends Pass {
         u.density.value = L.d
         // heavy rain: ~600 drops/m³ of a millimetre or more; snow: drawn 1:1
         const vol = L.box[0] * L.box[1] * L.box[2]
-        u.represent.value = snow ? 1 : Math.min(10, Math.max(1, 600 * amount * vol / (COUNT * L.d)))
+        u.represent.value = snow ? Math.min(4, Math.max(1, flakesPerM3 * vol / (COUNT * L.d))) : Math.min(10, Math.max(1, 600 * amount * vol / (COUNT * L.d)))
+        const inner = snow && i > 0 ? snowBoxes[i - 1] : null
+        ;(u.innerHalf.value as Vector3).set(inner ? inner[0] / 2 : 0, inner ? inner[1] / 2 : 0, inner ? inner[2] / 2 : 0)
         renderer.render(this.pScene, this.pCam)
       }
       renderer.autoClear = ac
@@ -481,7 +581,9 @@ export class PrecipPass extends Pass {
     cu.isSnow.value = snow ? 1 : 0
     // distant rain volume, in a world-anchored frame (a fixed 0.1° cell)
     cu.rainVol.value = snow ? 0 : p.rain
-    if (!snow && p.rain > 0) {
+    cu.snowSigma.value = snowSigma
+    cu.snowFall.value = 1.0
+    if ((snow && snowSigma > 0) || (!snow && p.rain > 0)) {
       const pos = this._o.setFromMatrixPosition(cam.matrixWorld)
       const len = pos.length()
       const lat = Math.asin(pos.z / len) * 180 / Math.PI
