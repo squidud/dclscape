@@ -189,10 +189,15 @@ const Tiles: FC = () => {
   useFrame(() => {
     if (tiles == null) return
     if (runtime.frameCounter % 15 === 0) {
-      const st = (tiles as unknown as { stats: { downloading: number; parsing: number } }).stats
-      const busy = st.downloading + st.parsing
-      const p = busy === 0 ? 1 : Math.max(0, 1 - busy / 40)
-      if (Math.abs(p - useStore.getState().ui.tilesProgress) > 0.05) setUI({ tilesProgress: p })
+      // tiles still to load, for the HUD's loading pill. One load runs from the
+      // first pending tile until none are left; its bar is measured against
+      // the most that were pending at once.
+      const st = (tiles as unknown as { stats: { downloading: number; parsing: number; queued?: number } }).stats
+      const pending = st.downloading + st.parsing + (st.queued ?? 0)
+      const ui = useStore.getState().ui
+      const peak = pending === 0 ? 0 : Math.max(ui.tilesPeak, pending)
+      const step = Math.max(1, Math.round(peak * 0.02))
+      if (pending !== ui.tilesPending && (pending === 0 || ui.tilesPending === 0 || Math.abs(pending - ui.tilesPending) >= step) || peak !== ui.tilesPeak) setUI({ tilesPending: pending, tilesPeak: peak })
       const attrs = (tiles as unknown as { getAttributions?: (t?: unknown[]) => { type: string; value: unknown }[] }).getAttributions?.() ?? []
       runtime.attribution = attrs.filter(a => a.type === 'string').map(a => String(a.value)).join(' · ')
     }

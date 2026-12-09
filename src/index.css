@@ -198,8 +198,6 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .hud-empty { pointer-events: auto; position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); width: min(460px, 90%); background: rgba(16,17,20,.88); backdrop-filter: blur(14px); border: 1px solid var(--line-2); border-radius: 14px; padding: 22px 24px; font-family: var(--sans); text-shadow: none; }
 .hud-empty h2 { margin: 0 0 6px; font-size: 17px; letter-spacing: -.01em; }
 .hud-empty p { color: var(--muted); line-height: 1.5; }
-.tiles-progress { position: absolute; left: 0; right: 0; top: 0; height: 2px; background: rgba(255,255,255,.08); }
-.tiles-progress div { height: 100%; background: var(--accent); transition: width .3s; }
 .guide { position: absolute; inset: 0; pointer-events: none; --g: rgba(255,255,255,.78); --gw: 2px; filter: drop-shadow(0 0 1px rgba(0,0,0,.7)); }
 .guide.thirds::before, .guide.thirds::after { content: ''; position: absolute; }
 .guide.thirds::before { top: 0; bottom: 0; left: 33.333%; width: 33.333%; border-left: var(--gw) solid var(--g); border-right: var(--gw) solid var(--g); transform: translateX(calc(var(--gw) / -2)); }
@@ -381,8 +379,11 @@ input, select { background: var(--bg0); }
 .hud-tl { left: 14px; top: 14px; }
 .hud-tr { right: 14px; top: 14px; }
 .hud-bl { left: 14px; bottom: 14px; }
-.hud-load {
+.hud-loads {
   position: absolute; left: 50%; top: 42px; transform: translateX(-50%); z-index: 3;
+  display: flex; flex-direction: column; align-items: center; gap: 4px; pointer-events: none;
+}
+.hud-load {
   display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 3px; white-space: nowrap;
   font: 11px var(--sans); color: rgba(255, 255, 255, .9); pointer-events: auto;
   background: rgba(0, 0, 0, .7);
@@ -395,7 +396,7 @@ input, select { background: var(--bg0); }
 .hud-load .bar { width: 90px; height: 2px; background: rgba(255, 255, 255, .14); overflow: hidden; }
 .hud-load .bar span { display: block; height: 100%; background: var(--accent); transition: width .3s; }
 @keyframes hud-spin { to { transform: rotate(360deg); } }
-@keyframes hud-load-in { from { opacity: 0; transform: translate(-50%, -4px); } }
+@keyframes hud-load-in { from { opacity: 0; transform: translateY(-4px); } }
 .hud-tl span:last-child, .hud-tr span:last-child, .hud-bl span:last-child { margin-right: 0; }
 .hud-attr { padding: 2px 6px; border-radius: 3px; background: rgba(0, 0, 0, .45); }
 

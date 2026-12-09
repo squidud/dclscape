@@ -119,8 +119,12 @@ export const Hud: FC = () => {
       {p.showGuides === 'thirds' && <div className="guide thirds" />}
       {p.showGuides === 'center' && <div className="guide center" />}
       {p.showGuides === 'safe' && <div className="guide safe"><div /></div>}
-      {!needsKey && !ui.exporting && <GroundLoad />}
-      {ui.tilesProgress < 1 && !needsKey && <div className="tiles-progress"><div style={{ width: `${ui.tilesProgress * 100}%` }} /></div>}
+      {!needsKey && !ui.exporting && (
+        <div className="hud-loads">
+          {ui.tilesPending > 0 && <TilesLoad pending={ui.tilesPending} peak={ui.tilesPeak} />}
+          <GroundLoad />
+        </div>
+      )}
       {needsKey && (
         <div className="hud-empty">
           <h2>Connect a world source</h2>
@@ -128,6 +132,19 @@ export const Hud: FC = () => {
           <button className="primary" onClick={() => getState().setUI({ leftTab: 'source' })}>Open Source panel</button>
         </div>
       )}
+    </div>
+  )
+}
+
+/** Status chip while 3D tiles stream in: the view is coarse until it's gone. */
+const TilesLoad: FC<{ pending: number; peak: number }> = ({ pending, peak }) => {
+  const frac = peak > 0 ? Math.min(1, Math.max(0, 1 - pending / peak)) : 0
+  return (
+    <div className="hud-load" title="Map detail is still streaming in. The view sharpens as tiles arrive.">
+      <i className="spin" />
+      <span className="lbl">Loading 3D tiles</span>
+      <span className="bar"><span style={{ width: `${(frac * 100).toFixed(0)}%` }} /></span>
+      <span className="pct">{pending.toLocaleString()} left</span>
     </div>
   )
 }

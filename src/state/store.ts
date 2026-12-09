@@ -229,7 +229,10 @@ interface UIState {
   pilot: boolean // WASD fly mode
   autoKey: boolean
   status: string
-  tilesProgress: number
+  /** 3D tiles still to load (downloading + parsing + queued); 0 = loaded */
+  tilesPending: number
+  /** most tiles pending during the current load, for its progress bar */
+  tilesPeak: number
   exporting: boolean
   previewMode: PreviewMode
   overlay: Overlay
@@ -311,7 +314,7 @@ export const useStore = create<Store>()(
         ui: {
           time: 0, playing: false, loop: true, selectedKeys: [], selectedParam: null, timelineView: 'dopesheet',
           rightTab: 'camera', leftTab: 'presets', lensEditor: false, exportOpen: false, helpOpen: false,
-          pilot: false, autoKey: false, status: '', tilesProgress: 1, exporting: false,
+          pilot: false, autoKey: false, status: '', tilesPending: 0, tilesPeak: 0, exporting: false,
           previewMode: 'final', overlay: 'none', previewScale: getSettings().previewScale, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false, placeLife: null, placeLifeId: null, lifeFocus: null, showLifeMarkers: true,
         },
         past: [],
