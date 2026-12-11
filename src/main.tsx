@@ -14,9 +14,9 @@ void restoreDurableStorage().then(async () => {
 })
 
 if (import.meta.env.DEV) {
-  void Promise.all([import('./state/runtime'), import('./state/store'), import('./render/Effects'), import('./render/SkyTrafficPass'), import('./sim/flight'), import('./render/GroundTraffic')]).then(([r, s, e, sky, fl, gt]) => {
+  void Promise.all([import('./state/runtime'), import('./state/store'), import('./render/Effects'), import('./render/SkyTrafficPass'), import('./sim/flight'), import('./render/GroundTraffic'), import('./render/tileMemory')]).then(([r, s, e, sky, fl, gt, tm]) => {
     ;(window as unknown as Record<string, unknown>).__dcl = {
-      runtime: r.runtime, store: s.useStore, passes: e.passRefs, sky: sky.skyTraffic, flight: fl.flight, keys: fl.keys, ground: gt.groundStatus,
+      runtime: r.runtime, store: s.useStore, passes: e.passRefs, sky: sky.skyTraffic, flight: fl.flight, keys: fl.keys, ground: gt.groundStatus, tileMemory: tm.tileMemory,
       // dev: freeze the current frame into a zoomable overlay (click to close)
       snap: (scale = 1, ox = '50%', oy = '50%') => new Promise(res => requestAnimationFrame(() => {
         document.getElementById('__shotimg')?.remove()

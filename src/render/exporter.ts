@@ -23,6 +23,7 @@ import { PIECE_MARGIN, PieceRenderer, slotBytes, type Piece } from './pieceRende
 import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { nativePickDirectory, nativeSave } from '../lib/native'
+import { tileMemory } from './tileMemory'
 
 export type ExportFormat = 'mp4' | 'mp4-log' | 'png8' | 'png16-log' | 'exr' | 'jpg'
 
@@ -43,6 +44,8 @@ export interface ExportOptions {
   outputName?: string
   /** draw every frame in n x n pieces from the start (otherwise only once the view doesn't fit in the tile cache) */
   pieces?: number
+  /** testing: draw only these regions of the frame (pixels, top-left origin), the rest stays empty */
+  onlyRegions?: { x: number; y: number; w: number; h: number }[]
 }
 
 export interface R3FHandles {
@@ -384,7 +387,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
 
   // Export in pieces (see pieceRender.ts): switched on when the whole view
   // doesn't fit in the tile cache at this detail.
-  let pieces: Piece[] | null = opts.pieces != null && opts.pieces > 1 ? gridPieces(w, h, opts.pieces) : null
+  let pieces: Piece[] | null = opts.onlyRegions != null ? opts.onlyRegions.map(r => ({ ...r })) : opts.pieces != null && opts.pieces > 1 ? gridPieces(w, h, opts.pieces) : null
   let pr: PieceRenderer | null = null
   // the camera at the shutter's start and end, so a piece loads the tiles
   // every sub-frame sees (a moving camera sweeps past the piece's edges)
@@ -433,6 +436,14 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
     let lastUnplaced = Infinity, progressAt = performance.now()
     let refusedSince = -1
     let lastLoaded = -1, loadedAt = performance.now()
+    // tiles that finished loading since the last check. The queue counters
+    // alone can read empty between checks while tiles still arrive: a tile
+    // restored from system memory loads within one update, so a view opening
+    // up level by level looked settled and was drawn with tiles missing
+    let loads = 0, lastLoads = 0
+    const onLoad = (): void => { loads++ }
+    tq?.addEventListener('load-model', onLoad)
+    tq?.addEventListener('load-tileset', onLoad)
     try {
       while (calm < 3) {
         const ld = tq?.stats.loaded ?? 0
@@ -473,7 +484,10 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
               // measured on full-detail city views (21k tiles in use filled
               // 2.9 GB). Early in a load most loaded tiles are coarse parents
               // and the average alone said a whole 4K frame of Tokyo would fit.
-              const need = s.used * Math.max(lru.cachedBytes / s.loaded, 140 * 1024)
+              // (compressed textures: ~46% of that, measured 1,073 vs 2,330 MB;
+              // ~69% with their copy for system memory, 1,573 MB)
+              const packed = tileMemory.plugin?.active === true && tileMemory.compress
+              const need = s.used * Math.max(lru.cachedBytes / s.loaded, (packed ? (tileMemory.keep ? 0.69 : 0.46) : 1) * 140 * 1024)
               if (need > lru.maxBytesSize * 1.1) {
                 overflowWhy = `view needs ~${Math.round(need / 2 ** 20)} MB of tiles; ${cacheNote()}`
                 overflowRatio = need / lru.maxBytesSize
@@ -506,11 +520,15 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         const un = groundStatus.unplaced ?? 0
         if (un < lastUnplaced || runtime.tilesBusy()) { if (un < lastUnplaced) lastUnplaced = un; progressAt = performance.now() }
         const placing = (un > stuck && performance.now() - progressAt < 1500) || (groundStatus.refining === true && performance.now() - settleStart < 4000)
-        calm = runtime.tilesBusy() || refused || placing ? 0 : calm + 1
+        const arrived = loads !== lastLoads
+        lastLoads = loads
+        calm = runtime.tilesBusy() || arrived || refused || placing ? 0 : calm + 1
         onProgress({ frame: f, total, stage: runtime.tilesBusy() || refused ? stage() : placing ? 'Placing traffic' : 'Settling', eta: 0 })
       }
       return 'done'
     } finally {
+      tq?.removeEventListener('load-model', onLoad)
+      tq?.removeEventListener('load-tileset', onLoad)
       runtime.exportSettling = false
     }
   }
@@ -751,6 +769,8 @@ interface TilesExportView {
   update: () => void
   plugins: { fadeDuration?: number }[]
   dispatchEvent: (e: { type: string }) => void
+  addEventListener: (type: string, cb: () => void) => void
+  removeEventListener: (type: string, cb: () => void) => void
 }
 
 /** The output frame cut into n x n pieces. */

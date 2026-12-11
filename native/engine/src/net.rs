@@ -1,0 +1,136 @@
+//! Downloads with the Google key and session added (as GoogleCloudAuth does),
+//! many at once; finished bodies come back on a channel. URLs are never
+//! logged with the key in them.
+
+use crossbeam_channel::Sender;
+use parking_lot::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+pub struct Done {
+    pub node: u32,
+    pub result: Result<Vec<u8>, String>,
+}
+
+pub struct Net {
+    rt: tokio::runtime::Runtime,
+    client: reqwest::Client,
+    key: String,
+    session: Arc<Mutex<Option<String>>>,
+    sem: Arc<tokio::sync::Semaphore>,
+    pub bytes: Arc<AtomicU64>,
+    pub requests: Arc<AtomicU64>,
+    pub in_flight: Arc<AtomicU64>,
+}
+
+fn authed(url: &str, key: &str, session: Option<&str>) -> Option<url::Url> {
+    let mut u = url::Url::parse(url).ok()?;
+    if u.host_str() == Some("tile.googleapis.com") {
+        let keep: Vec<(String, String)> = u.query_pairs().filter(|(k, _)| k != "key" && k != "session").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+        let mut q = u.query_pairs_mut();
+        q.clear();
+        for (k, v) in keep {
+            q.append_pair(&k, &v);
+        }
+        q.append_pair("key", key);
+        if let Some(s) = session {
+            q.append_pair("session", s);
+        }
+        drop(q);
+    }
+    Some(u)
+}
+
+/// the URL without its query (safe to log)
+pub fn bare(url: &str) -> String {
+    url.split('?').next().unwrap_or("").to_string()
+}
+
+impl Net {
+    pub fn new(key: String, concurrency: usize) -> Net {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
+        let client = reqwest::Client::builder().pool_max_idle_per_host(concurrency).gzip(true).build().unwrap();
+        Net {
+            rt,
+            client,
+            key,
+            session: Arc::new(Mutex::new(None)),
+            sem: Arc::new(tokio::sync::Semaphore::new(concurrency)),
+            bytes: Arc::new(AtomicU64::new(0)),
+            requests: Arc::new(AtomicU64::new(0)),
+            in_flight: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn set_session(&self, s: Option<String>) {
+        *self.session.lock() = s;
+    }
+
+    /// blocking fetch (the root)
+    pub fn get_now(&self, url: &str) -> anyhow::Result<Vec<u8>> {
+        let u = authed(url, &self.key, self.session.lock().as_deref()).ok_or_else(|| anyhow::anyhow!("bad url"))?;
+        let c = self.client.clone();
+        self.rt.block_on(async move {
+            let r = c.get(u).send().await.map_err(|e| anyhow::anyhow!(e.without_url().to_string()))?;
+            let st = r.status();
+            let b = r.bytes().await.map_err(|e| anyhow::anyhow!(e.without_url().to_string()))?;
+            anyhow::ensure!(st.is_success(), "HTTP {}: {}", st.as_u16(), String::from_utf8_lossy(&b[..b.len().min(400)]));
+            Ok(b.to_vec())
+        })
+    }
+
+    pub fn fetch(&self, node: u32, url: &str, tx: Sender<Done>) {
+        let Some(u) = authed(url, &self.key, self.session.lock().as_deref()) else {
+            let _ = tx.send(Done { node, result: Err("bad url".into()) });
+            return;
+        };
+        let (c, sem, bytes, reqs, fl) = (self.client.clone(), self.sem.clone(), self.bytes.clone(), self.requests.clone(), self.in_flight.clone());
+        fl.fetch_add(1, Ordering::Relaxed);
+        self.rt.spawn(async move {
+            let _p = sem.acquire().await;
+            let mut result = Err(String::new());
+            // Google rate-limits bursts (429): back off up to ~1 min before giving up on a tile
+            for attempt in 0..8 {
+                let r = async {
+                    let r = c.get(u.clone()).send().await.map_err(|e| e.without_url().to_string())?;
+                    let st = r.status();
+                    let b = r.bytes().await.map_err(|e| e.without_url().to_string())?;
+                    if !st.is_success() {
+                        return Err(format!("HTTP {}", st.as_u16()));
+                    }
+                    Ok(b.to_vec())
+                }
+                .await;
+                let retry = matches!(&r, Err(e) if e.contains("429") || e.contains("HTTP 5") || !e.starts_with("HTTP"));
+                result = r;
+                if result.is_ok() || !retry {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis((250u64 << attempt).min(30_000))).await;
+            }
+            reqs.fetch_add(1, Ordering::Relaxed);
+            if let Ok(b) = &result {
+                bytes.fetch_add(b.len() as u64, Ordering::Relaxed);
+            }
+            fl.fetch_sub(1, Ordering::Relaxed);
+            let _ = tx.send(Done { node, result });
+        });
+    }
+}
+
+/// the session token in a root tileset (the first content URI with one)
+pub fn find_session(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::Object(m) => {
+            if let Some(u) = m.get("uri").and_then(|u| u.as_str()) {
+                if let Some(i) = u.find("session=") {
+                    let s = &u[i + 8..];
+                    return Some(s.split('&').next().unwrap_or("").to_string());
+                }
+            }
+            m.values().find_map(find_session)
+        }
+        serde_json::Value::Array(a) => a.iter().find_map(find_session),
+        _ => None,
+    }
+}

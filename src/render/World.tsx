@@ -20,6 +20,7 @@ import { runtime } from '../state/runtime'
 import { geoToECEF } from '../lib/geo'
 import { scanRotation } from '../lib/scanRegistration'
 import { alignScanWithMap } from './scanFit'
+import { TileMemoryPlugin } from './tileMemory'
 
 export const LIGHTING_MASK_LAYER = 10
 
@@ -203,6 +204,8 @@ const Tiles: FC = () => {
     }
   })
 
+  const gl = useThree(s => s.gl)
+  const memoryArgs = useMemo(() => [{ renderer: gl }], [gl])
   const googleArgs = useMemo(() => [{ apiToken: source.googleKey, autoRefreshToken: true }], [source.googleKey])
   const ionArgs = useMemo(() => [{ apiToken: source.ionToken, assetId: source.ionAsset, autoRefreshToken: true }], [source.ionToken, source.ionAsset])
   const type = source.type !== 'splat' ? source.type : source.googleKey !== '' ? 'google' : source.ionToken !== '' ? 'ion' : null
@@ -221,6 +224,7 @@ const Tiles: FC = () => {
         <TilesPlugin plugin={CesiumIonAuthPlugin} args={ionArgs} />
       )}
       <TilesPlugin plugin={GLTFExtensionsPlugin} dracoLoader={dracoLoader} />
+      <TilesPlugin plugin={TileMemoryPlugin} args={memoryArgs} />
       <TilesPlugin plugin={TileCompressionPlugin} />
       <TilesPlugin plugin={UpdateOnChangePlugin} />
       <TilesPlugin plugin={TilesFadePlugin} />
