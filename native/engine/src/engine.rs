@@ -206,6 +206,8 @@ struct Store {
     guard: Arc<Guard>,
     /// most downloads and tileset parses under way at once
     max_loading: usize,
+    /// Job.ram_budget_mb in bytes: decoded tiles + mip chains, held to it within a frame too
+    ram_budget: u64,
 }
 
 pub type Status = Arc<Mutex<String>>;
@@ -380,6 +382,23 @@ impl Store {
 
     /// load everything these cameras need; returns the tiles to draw
     /// drop the decoded-tile and mip caches (rebuilt from the disk file when needed)
+    /// back under the RAM budget now, oldest first, this frame's tiles included (they are on the
+    /// GPU already; a later re-upload decodes them again), never those in `protect`
+    fn trim_to_budget(&mut self, protect: &HashSet<u32>) {
+        if (self.dec_bytes + self.mip_bytes) as u64 <= self.ram_budget {
+            return;
+        }
+        let mut v: Vec<(u64, u32)> = self.dec.iter().map(|(k, (_, f))| (*f, *k)).collect();
+        v.extend(self.mips.keys().filter(|k| !self.dec.contains_key(k)).map(|k| (0, *k)));
+        v.sort_unstable();
+        for (_, k) in v {
+            if (self.dec_bytes + self.mip_bytes) as u64 <= self.ram_budget { break; }
+            if protect.contains(&k) { continue; }
+            if let Some((d, _)) = self.dec.remove(&k) { self.dec_bytes -= d.ram_bytes; }
+            if let Some(c) = self.mips.remove(&k) { self.mip_bytes -= c.iter().flatten().map(|x| x.bytes()).sum::<usize>(); }
+        }
+    }
+
     fn shed(&mut self) {
         self.dec.clear();
         self.dec.shrink_to_fit();
@@ -474,6 +493,20 @@ struct Chans {
     rd_rx: Receiver<Ready>,
 }
 
+/// replace piece `i` by its quarters; each starts from `visible` (the parent's visible tiles,
+/// filtered to the quarter's own candidates when used) instead of probing again
+fn split_piece(pieces: &mut Vec<Rect>, i: usize, vis: &mut HashMap<Rect, HashSet<u32>>, parent_of: &mut HashMap<Rect, Rect>, visible: &[u32]) {
+    let p = pieces[i];
+    let s = split(&p);
+    vis.remove(&p);
+    let v: HashSet<u32> = visible.iter().copied().collect();
+    for c in &s {
+        parent_of.insert(*c, p);
+        if !v.is_empty() { vis.insert(*c, v.clone()); }
+    }
+    pieces.splice(i..i + 1, s);
+}
+
 fn split(p: &Rect) -> Vec<Rect> {
     let (w0, h0) = (p.w / 2, p.h / 2);
     vec![
@@ -517,16 +550,47 @@ struct Times {
 }
 
 /// texture levels, decode, mip chains and upload for these tiles (all must be on the GPU after)
-fn ensure_on_gpu(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u32, Vec<u32>>, lv_of: &(dyn Fn(&Decoded, u32) -> Vec<u32> + Sync), mip_skip: bool, frame: u64, keep: &HashSet<u32>, tm: &mut Times) -> anyhow::Result<()> {
+/// Decodes and uploads `ids` 256 at a time, trimming the decoded tiles and mip chains back to the
+/// RAM budget after each chunk. (Mac run 2, 2026-12-10: the 79,080 occluders of Tokyo frame 0
+/// were decoded in one go and took the process from 2.1 to 14.5 GB in seconds; the RAM budget
+/// was only applied at the end of a frame.)
+/// With `stop_if_full`, returns Ok(false) as soon as the set will not fit in the GPU budget
+/// (nothing in `keep` can be evicted), so the caller splits the piece instead of overfilling.
+fn ensure_on_gpu(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u32, Vec<u32>>, lv_of: &(dyn Fn(&Decoded, u32) -> Vec<u32> + Sync), mip_skip: bool, frame: u64, keep: &HashSet<u32>, tm: &mut Times, stop_if_full: bool, status: &Status, what: &str) -> anyhow::Result<bool> {
     st.guard.ok()?;
+    let t0 = Instant::now();
+    for (n, part) in ids.chunks(256).enumerate() {
+        if !ensure_part(st, g, part, levels, lv_of, mip_skip, frame, keep, tm, stop_if_full)? {
+            return Ok(false);
+        }
+        if n % 8 == 7 {
+            log(status, format!("{what}: upload {:.0}s | {} of {} tiles | Rust live {} MB | decoded {} + mips {} MB | GPU counted {} MB in {} tiles | {}", t0.elapsed().as_secs_f64(), ((n + 1) * 256).min(ids.len()), ids.len(), crate::mem::live_and_peak().0 >> 20, st.dec_bytes >> 20, st.mip_bytes >> 20, g.gpu_bytes >> 20, g.tile_count(), st.guard.describe()));
+        }
+    }
+    let tu = Instant::now();
+    g.wait();
+    tm.upload += tu.elapsed().as_secs_f64();
+    Ok(true)
+}
+
+fn ensure_part(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u32, Vec<u32>>, lv_of: &(dyn Fn(&Decoded, u32) -> Vec<u32> + Sync), mip_skip: bool, frame: u64, keep: &HashSet<u32>, tm: &mut Times, stop_if_full: bool) -> anyhow::Result<bool> {
+    st.guard.ok()?;
+    // already on the GPU at fine enough levels: nothing to decode
+    let todo: Vec<u32> = ids.iter().copied().filter(|d| !levels.get(d).is_some_and(|lv| g.has_at(*d, lv))).collect();
+    if todo.is_empty() {
+        return Ok(true);
+    }
     let t = Instant::now();
-    tm.decoded += st.ensure_decoded(ids, frame);
+    tm.decoded += st.ensure_decoded(&todo, frame);
     tm.decode += t.elapsed().as_secs_f64();
-    let new_lv: Vec<(u32, Vec<u32>)> = ids.par_iter().filter(|i| !levels.contains_key(i)).filter_map(|i| Some((*i, lv_of(&st.dec.get(i)?.0, *i)))).collect();
+    let new_lv: Vec<(u32, Vec<u32>)> = todo.par_iter().filter(|i| !levels.contains_key(i)).filter_map(|i| Some((*i, lv_of(&st.dec.get(i)?.0, *i)))).collect();
     levels.extend(new_lv);
-    let missing: Vec<u32> = ids.iter().copied().filter(|d| levels.contains_key(d) && !g.has_at(*d, &levels[d])).collect();
+    let missing: Vec<u32> = todo.iter().copied().filter(|d| levels.contains_key(d) && st.dec.contains_key(d) && !g.has_at(*d, &levels[d])).collect();
     let missing_bytes: u64 = missing.iter().map(|m| gpu_est(&st.dec[m].0, &levels[m])).sum();
     g.make_room(missing_bytes, keep);
+    if stop_if_full && g.gpu_bytes + missing_bytes > g.limit() {
+        return Ok(false);
+    }
     for chunk in missing.chunks(256) {
         st.guard.ok()?;
         let tb = Instant::now();
@@ -556,11 +620,10 @@ fn ensure_on_gpu(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<
         g.queue.submit([]);
         tm.upload += tu.elapsed().as_secs_f64();
     }
-    let tu = Instant::now();
-    g.wait();
-    tm.upload += tu.elapsed().as_secs_f64();
     tm.uploads += missing.len();
-    Ok(())
+    // this part is on the GPU: its CPU copies may go now if the budget needs the room
+    st.trim_to_budget(&HashSet::new());
+    Ok(true)
 }
 
 pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
@@ -579,6 +642,17 @@ pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
     r
 }
 
+/// frame PNGs being written; waited for when the job ends, finished or stopped
+struct Saves(Vec<std::thread::JoinHandle<()>>);
+
+impl Drop for Saves {
+    fn drop(&mut self) {
+        for h in self.0.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
 fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::Result<()> {
     let status = status.clone();
     let t_job = Instant::now();
@@ -589,12 +663,19 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     net.set_session(net::find_session(&root_json));
     let mut tree = Tree::new()?;
     let root = tree.add_tileset(&serde_json::from_slice(&root_bytes)?, &url::Url::parse(root_url)?, NONE)?;
-    let mut st = Store { tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8) };
+    let mut st = Store { tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget: job.ram_budget_mb << 20 };
     let (dl_tx, dl_rx) = unbounded();
     let (rd_tx, rd_rx) = unbounded();
     let ch = Chans { dl_tx, dl_rx, rd_tx, rd_rx };
     let mut gpu = if job.index_only { None } else { Some(Gpu::new(job.width, job.height, job.gpu_budget_mb << 20)?) };
-    if let Some(g) = &gpu { log(&status, format!("GPU: {}", g.adapter_name)); }
+    if let Some(g) = gpu.as_mut() {
+        if g.integrated {
+            g.unified = Some(st.guard.clone());
+            log(&status, format!("GPU: {} - shares the computer's memory: GPU budget = what the {} MB memory limit leaves, at most {} MB", g.adapter_name, st.guard.limit >> 20, job.gpu_budget_mb));
+        } else {
+            log(&status, format!("GPU: {}", g.adapter_name));
+        }
+    }
     // the exact job (camera matrix included), so a run can be repeated pixel for pixel
     std::fs::write(format!("{}/job.json", job.out_dir), serde_json::to_string_pretty(&job).unwrap_or_default()).ok();
     let cam0 = DMat4::from_cols_slice(&job.camera);
@@ -610,6 +691,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     let mut vis: HashMap<Rect, HashSet<u32>> = HashMap::new();
     // split pieces remember their parent, so four small ones can merge back once they fit
     let mut parent_of: HashMap<Rect, Rect> = HashMap::new();
+    let mut saves = Saves(Vec::new());
     for f in 0..job.frames {
         let mut piece_est: HashMap<Rect, u64> = HashMap::new();
         let t_frame = Instant::now();
@@ -677,6 +759,9 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                 v.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
                 v.into_iter().take(k).map(|x| x.1).collect()
             };
+            let splittable = p.w > 64 && p.h > 64;
+            // this piece's visible set, handed to its quarters if it has to split (saves their probes)
+            let mut inherit: Vec<u32> = Vec::new();
             let mut draw: Vec<u32>;
             let mut est: u64;
             if !job.cull {
@@ -698,37 +783,49 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                         g.probe_clear(&p);
                         let mut hz: Option<Hiz> = None;
                         let (mut k, mut drawn, mut batches) = (0usize, 0usize, 0usize);
+                        // A batch is sized by its real decoded geometry, 256 tiles at a time, each group
+                        // uploaded and its CPU copy freed at once. (Mac runs 2 and 3, 2026-12-10/11: sized
+                        // by download size x2, the last batches held ~30k and ~110k Draco tiles decoded at
+                        // once - decoded meshes are many times their download - and took the process
+                        // from 2.1 to 14.5 GB.)
+                        let cap = g.limit() / 3;
                         while k < order.len() {
                             st.guard.ok()?;
                             let mut batch = Vec::new();
                             let mut bytes = 0u64;
-                            while k < order.len() && bytes < g.limit() / 3 {
-                                let t = order[k];
-                                k += 1;
-                                if let Some(h) = &hz {
-                                    if hidden(&obbs[&t], &vps[..1], std::slice::from_ref(h), pw, ph) { continue; }
+                            while k < order.len() && bytes < cap {
+                                let mut group = Vec::with_capacity(256);
+                                while k < order.len() && group.len() < 256 {
+                                    let t = order[k];
+                                    k += 1;
+                                    if let Some(h) = &hz {
+                                        if hidden(&obbs[&t], &vps[..1], std::slice::from_ref(h), pw, ph) { continue; }
+                                    }
+                                    group.push(t);
                                 }
-                                bytes += st.disk.size_of(t) * 2;
-                                batch.push(t);
+                                if group.is_empty() { break; }
+                                st.guard.ok()?;
+                                st.ensure_decoded(&group, frame);
+                                for t in &group {
+                                    if let Some((d, _)) = st.dec.remove(t) {
+                                        st.dec_bytes -= d.ram_bytes;
+                                        bytes += d.prims.iter().map(|p| (p.vertices.len() + p.indices.len() * 4) as u64).sum::<u64>();
+                                        let none = vec![None; d.images.len()];
+                                        g.upload(*t, &d, &none, &vec![u32::MAX; d.images.len()]);
+                                    }
+                                }
+                                batch.extend(group);
                             }
                             if batch.is_empty() { break; }
-                            st.ensure_decoded(&batch, frame);
-                            for t in &batch {
-                                if let Some((d, _)) = st.dec.get(t) {
-                                    let d = d.clone();
-                                    let none = vec![None; d.images.len()];
-                                    g.upload(*t, &d, &none, &vec![u32::MAX; d.images.len()]);
-                                }
-                            }
                             g.probe_draw(&p, &batch, &vps[0]);
                             hz = Some(Hiz::build(g.probe_depth(&p), pw, ph));
                             for t in &batch {
                                 g.drop_tile(*t);
-                                if let Some((d, _)) = st.dec.remove(t) { st.dec_bytes -= d.ram_bytes; }
                             }
+                            g.flush();
                             drawn += batch.len();
                             batches += 1;
-                            log(&status, format!("frame {f} piece {}/{}: probe {:.0}s | {} of {} tiles looked at, {} drawn, {} batches", i + 1, pieces.len(), tp.elapsed().as_secs_f64(), k, order.len(), drawn, batches));
+                            log(&status, format!("frame {f} piece {}/{}: probe {:.0}s | {} of {} tiles looked at, {} drawn, {} batches | Rust live {} MB | malloc in use {} MB | GPU counted {} MB in {} tiles | {} | {}", i + 1, pieces.len(), tp.elapsed().as_secs_f64(), k, order.len(), drawn, batches, crate::mem::live_and_peak().0 >> 20, crate::mem::heap().1 >> 20, g.gpu_bytes >> 20, g.tile_count(), g.resource_report(), st.guard.describe()));
                         }
                         let v: Vec<u32> = g.probe_ids(&p).into_iter().filter(|c| cset.contains(c)).collect();
                         tm.cull += tp.elapsed().as_secs_f64();
@@ -737,7 +834,12 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                     }
                 };
                 let keep: HashSet<u32> = occl.iter().copied().collect();
-                ensure_on_gpu(&mut st, g, &occl, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm)?;
+                if !ensure_on_gpu(&mut st, g, &occl, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm, splittable, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()))? {
+                    log(&status, format!("frame {f} piece {}/{}: {} occluders do not fit the GPU budget ({} MB), splitting", i + 1, pieces.len(), occl.len(), g.limit() >> 20));
+                    split_piece(&mut pieces, i, &mut vis, &mut parent_of, &occl);
+                    continue;
+                }
+                inherit = occl.clone();
                 let tc = Instant::now();
                 let mut hiz: Vec<Hiz> = Vec::with_capacity(vps.len());
                 g.depth_samples(&p, &occl, &vps, |_, d| hiz.push(Hiz::build(d, pw, ph)));
@@ -749,16 +851,18 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                 iters += 1;
                 log(&status, format!("frame {f} piece {}/{}: {} candidates -> {} occluders + {} not hidden = {} to draw (~{} MB)", i + 1, pieces.len(), cand.len(), occl.len(), survivors.len(), draw.len(), est >> 20));
             }
-            if est > g.limit() && p.w > 64 && p.h > 64 {
-                let s = split(&p);
-                vis.remove(&p);
-                for c in &s { parent_of.insert(*c, p); }
-                pieces.splice(i..i + 1, s);
+            if est > g.limit() && splittable {
+                split_piece(&mut pieces, i, &mut vis, &mut parent_of, &inherit);
                 continue;
             }
             piece_est.insert(p, est);
             let keep: HashSet<u32> = draw.iter().copied().collect();
-            ensure_on_gpu(&mut st, g, &draw, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm)?;
+            if !ensure_on_gpu(&mut st, g, &draw, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm, splittable, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()))? {
+                log(&status, format!("frame {f} piece {}/{}: {} tiles to draw do not fit the GPU budget ({} MB), splitting", i + 1, pieces.len(), draw.len(), g.limit() >> 20));
+                piece_est.remove(&p);
+                split_piece(&mut pieces, i, &mut vis, &mut parent_of, &inherit);
+                continue;
+            }
             let t = Instant::now();
             let ids = [0, vps.len() - 1];
             let seen = g.render_piece(&p, &draw, &vps, light, &ids);
@@ -768,6 +872,11 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             n_draw += draw.len();
             n_vis += seen.len();
             vis.insert(p, seen);
+            {
+                let vis_ids: usize = vis.values().map(|v| v.len()).sum();
+                let (heap_c, heap_u) = crate::mem::heap();
+                log(&status, format!("frame {f} piece {}/{} rendered | Rust live {} MB | malloc in use {} MB of {} MB | decoded {} + mips {} MB | GPU counted {} MB in {} tiles | vis sets {} ids in {} | levels {} | {} | {}", i, pieces.len(), crate::mem::live_and_peak().0 >> 20, heap_u >> 20, heap_c >> 20, st.dec_bytes >> 20, st.mip_bytes >> 20, g.gpu_bytes >> 20, g.tile_count(), vis_ids, vis.len(), levels.len(), g.resource_report(), st.guard.describe()));
+            }
             i += 1;
         }
         // merge back: four pieces of one parent whose tiles together fit well within the limit
@@ -797,7 +906,14 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         }
         let rgba = g.read_frame();
         let (w, h, path) = (job.width, job.height, format!("{}/frame_{:04}.png", job.out_dir, f));
-        std::thread::spawn(move || { let _ = image::save_buffer(&path, &rgba, w, h, image::ColorType::Rgba8); });
+        // written in the background; joined before the job ends (the job runs in its own process
+        // now, which exits right after DONE - Mac run 9 lost frame_0011.png half written)
+        saves.0.retain(|h| !h.is_finished());
+        saves.0.push(std::thread::spawn(move || {
+            if let Err(e) = image::save_buffer(&path, &rgba, w, h, image::ColorType::Rgba8) {
+                eprintln!("could not save {path}: {e}");
+            }
+        }));
         let s = format!(
             "FRAME {f}: total {:.1}s | settle {:.1}s (net {} MB / {} req) | tiles {} -> drawn {} (occluders {}, visible {}, cull passes {}) | decode {:.1}s ({} tiles) | cull {:.1}s | textures {:.1}s | upload {:.1}s ({} tiles) | render {:.1}s | pieces {} | GPU {} MB | RAM decoded {} MB + mips {} MB | disk {} MB | failed {} (retried {}) | index {} nodes, {} MB RAM + {} MB URLs on disk | VRAM real {} MB of {} MB allowed, tile limit now {} MB, out-of-memory retries {}, clean restarts {}",
             t_frame.elapsed().as_secs_f64(), t_settle,
@@ -831,6 +947,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             }
         }
     }
+    drop(saves);
     log(&status, format!("DONE in {:.1}s\n{}", t_job.elapsed().as_secs_f64(), summary.join("\n")));
     // tear down off the job thread (and say which part is slow)
     std::thread::spawn(move || {

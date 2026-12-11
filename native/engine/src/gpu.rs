@@ -88,6 +88,8 @@ struct Targets {
 }
 
 pub struct Gpu {
+    /// kept for generate_report (wgpu's own resource counts)
+    instance: wgpu::Instance,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_name: String,
@@ -112,6 +114,10 @@ pub struct Gpu {
     pub budget: u64,
     /// the card's real use, from Windows
     pub vram: Option<crate::vram::Vram>,
+    /// GPU memory is the computer's own RAM (Apple Silicon, integrated GPUs): set by the job, so
+    /// the GPU budget becomes what the memory guard's limit leaves after everything else
+    pub unified: Option<std::sync::Arc<crate::guard::Guard>>,
+    pub integrated: bool,
     pub uploaded_bytes: u64,
     /// bytes written since the GPU last caught up (their staging copies sit in RAM until then)
     pending: u64,
@@ -221,6 +227,7 @@ impl Gpu {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL, ..Default::default() });
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: None }))?;
         let adapter_name = format!("{} ({:?})", adapter.get_info().name, adapter.get_info().backend);
+        let integrated = adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu;
         let mut limits = adapter.limits();
         limits.max_push_constant_size = 128;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -309,8 +316,8 @@ impl Gpu {
         let final_tex = tex2d(width, height, wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         let frame_readback = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (padded_row(width * 4) * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         Ok(Gpu {
-            device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
-            targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, draws: 0, clock: 0, origin: DVec3::ZERO,
+            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
+            targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, draws: 0, clock: 0, origin: DVec3::ZERO,
         })
     }
 
@@ -351,6 +358,16 @@ impl Gpu {
     /// the budget in our own counted bytes: the job's budget, or less if Windows says the card's
     /// real use (driver padding and all) would go past 85% of what this process may use
     pub fn limit(&self) -> u64 {
+        // Mac run 5, 2026-12-11: index 2.1 + decoded 4.0 (ram budget) + GPU 5.8 (of a 6 GB budget)
+        // + ~2 GB else went past the 14.4 GB limit, because on Apple Silicon GPU memory is RAM.
+        // So here the GPU gets what is left under 80% of the guard's limit (the guard holds at 85%)
+        // after everything else the process holds, never more than the job's budget.
+        if let Some(gd) = &self.unified {
+            let own = gd.last.lock().0;
+            let others = own.saturating_sub(self.gpu_bytes);
+            let room = (gd.limit / 100 * 80).saturating_sub(others);
+            return self.budget.min(room.max(256 << 20));
+        }
         let Some((cur, avail)) = self.vram.as_ref().and_then(|v| v.query()) else { return self.budget };
         let target = avail / 100 * 85;
         if cur == 0 {
@@ -504,44 +521,42 @@ impl Gpu {
         });
     }
 
-    /// one bundle drawing these tiles (depth-only or full)
-    fn bundle(&mut self, draw: &[u32], depth_only: bool) -> wgpu::RenderBundle {
-        let formats: &[Option<wgpu::TextureFormat>] = if depth_only { &[] } else { &[Some(wgpu::TextureFormat::Rgba16Float), Some(wgpu::TextureFormat::R32Uint)] };
+    /// mark these tiles used now (eviction goes oldest first)
+    fn touch(&mut self, draw: &[u32]) {
         let clock = self.clock;
         for id in draw {
             if let Some(t) = self.tiles.get_mut(id) {
                 t.last_used = clock;
             }
         }
-        let mut be = self.device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
-            label: None,
-            color_formats: formats,
-            depth_stencil: Some(wgpu::RenderBundleDepthStencil { format: wgpu::TextureFormat::Depth32Float, depth_read_only: false, stencil_read_only: true }),
-            sample_count: 1,
-            multiview: None,
-        });
-        be.set_pipeline(if depth_only { &self.depth_pipeline } else { &self.color_pipeline });
-        be.set_bind_group(0, &self.cam_bind, &[]);
+    }
+
+    /// record the draws for these tiles straight into a render pass (depth-only or full).
+    /// No render bundles: wgpu 25.0.2 never frees them (its RenderBundle has no Drop, so
+    /// render_bundle_drop is never called), and each kept its draw list plus every tile buffer it
+    /// referenced alive - Mac run 7, 2026-12-11: +2 bundles and ~12 MB per piece, which with the
+    /// leaked tile buffers pushed a 4K Tokyo frame past the 14.4 GB limit.
+    fn record(&self, rp: &mut wgpu::RenderPass<'_>, draw: &[u32], depth_only: bool) -> u64 {
+        rp.set_pipeline(if depth_only { &self.depth_pipeline } else { &self.color_pipeline });
+        rp.set_bind_group(0, &self.cam_bind, &[]);
         let origin = self.origin;
         let mut n = 0u64;
         for id in draw {
             let Some(t) = self.tiles.get(id) else { continue };
             let o = (t.center - origin).as_vec3();
             let pc = TilePc { offset: [o.x, o.y, o.z], id: id + 1 };
-            be.set_push_constants(wgpu::ShaderStages::VERTEX, 0, bytemuck::bytes_of(&pc));
+            rp.set_push_constants(wgpu::ShaderStages::VERTEX, 0, bytemuck::bytes_of(&pc));
             for p in &t.prims {
                 if !depth_only {
-                    be.set_bind_group(1, &p.bind, &[]);
+                    rp.set_bind_group(1, &p.bind, &[]);
                 }
-                be.set_vertex_buffer(0, p.vbuf.slice(..));
-                be.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                be.draw_indexed(0..p.count, 0, 0..1);
+                rp.set_vertex_buffer(0, p.vbuf.slice(..));
+                rp.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                rp.draw_indexed(0..p.count, 0, 0..1);
                 n += 1;
             }
         }
-        let b = be.finish(&wgpu::RenderBundleDescriptor { label: None });
-        self.draws += n;
-        b
+        n
     }
 
     fn set_camera(&self, vp: &DMat4, light: DVec3) {
@@ -579,7 +594,8 @@ impl Gpu {
         self.clock += 1;
         let (pw, ph) = (piece.w + 2 * MARGIN, piece.h + 2 * MARGIN);
         self.ensure_targets(pw, ph);
-        let bundle = self.bundle(draw, true);
+        self.touch(draw);
+        let mut n_draws = 0u64;
         let depth = self.targets.as_ref().unwrap().depth.create_view(&Default::default());
         for (s, vp) in vps.iter().enumerate() {
             self.set_camera(vp, DVec3::Z);
@@ -593,13 +609,14 @@ impl Gpu {
                     occlusion_query_set: None,
                 });
                 rp.set_viewport(0.0, 0.0, pw as f32, ph as f32, 0.0, 1.0);
-                rp.execute_bundles(std::iter::once(&bundle));
+                n_draws += self.record(&mut rp, draw, true);
             }
             self.queue.submit([enc.finish()]);
             let mut d = vec![0f32; (pw * ph) as usize];
             self.read_target(pw, ph, true, |y, row| d[(y * pw) as usize..((y + 1) * pw) as usize].copy_from_slice(bytemuck::cast_slice(row)));
             each(s, d);
         }
+        self.draws += n_draws;
     }
 
     /// draw every sub-frame of one piece in full and add them into the frame; returns the tiles
@@ -608,7 +625,8 @@ impl Gpu {
         self.clock += 1;
         let (pw, ph) = (piece.w + 2 * MARGIN, piece.h + 2 * MARGIN);
         self.ensure_targets(pw, ph);
-        let bundle = self.bundle(draw, false);
+        self.touch(draw);
+        let mut n_draws = 0u64;
         let (color, id, depth) = { let t = self.targets.as_ref().unwrap(); (t.color.create_view(&Default::default()), t.id.create_view(&Default::default()), t.depth.create_view(&Default::default())) };
         let accum_view = self.accum.create_view(&Default::default());
         let src_bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.one_tex_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&color) }] });
@@ -629,7 +647,7 @@ impl Gpu {
                     occlusion_query_set: None,
                 });
                 rp.set_viewport(0.0, 0.0, pw as f32, ph as f32, 0.0, 1.0);
-                rp.execute_bundles(std::iter::once(&bundle));
+                n_draws += self.record(&mut rp, draw, false);
             }
             {
                 let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &accum_view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
@@ -653,6 +671,7 @@ impl Gpu {
                 });
             }
         }
+        self.draws += n_draws;
         seen
     }
 
@@ -679,7 +698,8 @@ impl Gpu {
     pub fn probe_draw(&mut self, piece: &Rect, draw: &[u32], vp: &DMat4) {
         self.clock += 1;
         let (pw, ph) = (piece.w + 2 * MARGIN, piece.h + 2 * MARGIN);
-        let bundle = self.bundle(draw, false);
+        self.touch(draw);
+        let mut n_draws = 0u64;
         let (color, id, depth) = { let t = self.targets.as_ref().unwrap(); (t.color.create_view(&Default::default()), t.id.create_view(&Default::default()), t.depth.create_view(&Default::default())) };
         self.set_camera(vp, DVec3::Z);
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -695,9 +715,10 @@ impl Gpu {
                 occlusion_query_set: None,
             });
             rp.set_viewport(0.0, 0.0, pw as f32, ph as f32, 0.0, 1.0);
-            rp.execute_bundles(std::iter::once(&bundle));
+            n_draws += self.record(&mut rp, draw, false);
         }
         self.queue.submit([enc.finish()]);
+        self.draws += n_draws;
     }
 
     /// probe: the depth so far
@@ -725,6 +746,18 @@ impl Gpu {
     }
 
     /// wait for the GPU (for honest timings)
+    /// wgpu's live resources (kept by us / allocated slots): finds leaks in wgpu's own bookkeeping
+    pub fn resource_report(&self) -> String {
+        let Some(r) = self.instance.generate_report() else { return "wgpu report n/a".into() };
+        let h = r.hub_report();
+        let f = |x: &wgpu::wgc::registry::RegistryReport| format!("{}/{}", x.num_kept_from_user, x.num_allocated);
+        format!("wgpu kept/allocated: buffers {} textures {} views {} bind groups {} bundles {} cmd buffers {}", f(&h.buffers), f(&h.textures), f(&h.texture_views), f(&h.bind_groups), f(&h.render_bundles), f(&h.command_buffers))
+    }
+
+    pub fn tile_count(&self) -> usize {
+        self.tiles.len()
+    }
+
     pub fn wait(&self) {
         let _ = self.device.poll(wgpu::PollType::Wait);
     }
