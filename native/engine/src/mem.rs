@@ -107,3 +107,27 @@ pub fn heap() -> (u64, u64) {
         (s.size_allocated as u64, s.size_in_use as u64)
     }
 }
+
+/// Give memory freed inside the process back to the OS. macOS's allocator keeps freed
+/// large blocks cached (measured 2026-12-10: a stopped job still held 1.4 GB of empty
+/// MALLOC_LARGE, footprint 1.5 GB, until this was called).
+#[cfg(target_os = "macos")]
+pub fn release() {
+    extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
+#[cfg(windows)]
+pub fn release() {
+    use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, HEAP_FLAGS};
+    unsafe {
+        if let Ok(h) = GetProcessHeap() {
+            HeapCompact(h, HEAP_FLAGS(0));
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn release() {}

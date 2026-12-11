@@ -41,6 +41,19 @@ fn authed(url: &str, key: &str, session: Option<&str>) -> Option<url::Url> {
     Some(u)
 }
 
+/// a request error with its causes, never its URL (the URL holds the key)
+fn why(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut s = e.to_string();
+    let mut src = std::error::Error::source(&e);
+    while let Some(c) = src {
+        s.push_str(": ");
+        s.push_str(&c.to_string());
+        src = c.source();
+    }
+    s
+}
+
 /// the URL without its query (safe to log)
 pub fn bare(url: &str) -> String {
     url.split('?').next().unwrap_or("").to_string()
@@ -49,7 +62,15 @@ pub fn bare(url: &str) -> String {
 impl Net {
     pub fn new(key: String, concurrency: usize) -> Net {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
-        let client = reqwest::Client::builder().pool_max_idle_per_host(concurrency).gzip(true).build().unwrap();
+        // timeouts: a connection that never answers used to hang the job forever
+        // (seen 2026-12-10: the first request sat 7+ min with no reply)
+        let client = reqwest::Client::builder()
+            .pool_max_idle_per_host(concurrency)
+            .gzip(true)
+            .connect_timeout(std::time::Duration::from_secs(20))
+            .read_timeout(std::time::Duration::from_secs(60))
+            .build()
+            .unwrap();
         Net {
             rt,
             client,
@@ -71,11 +92,30 @@ impl Net {
         let u = authed(url, &self.key, self.session.lock().as_deref()).ok_or_else(|| anyhow::anyhow!("bad url"))?;
         let c = self.client.clone();
         self.rt.block_on(async move {
-            let r = c.get(u).send().await.map_err(|e| anyhow::anyhow!(e.without_url().to_string()))?;
-            let st = r.status();
-            let b = r.bytes().await.map_err(|e| anyhow::anyhow!(e.without_url().to_string()))?;
-            anyhow::ensure!(st.is_success(), "HTTP {}: {}", st.as_u16(), String::from_utf8_lossy(&b[..b.len().min(400)]));
-            Ok(b.to_vec())
+            // a few tries: a dropped connection or a rate limit shouldn't end the job
+            let mut last = anyhow::anyhow!("no attempt");
+            for attempt in 0..4u32 {
+                if attempt > 0 {
+                    tokio::time::sleep(std::time::Duration::from_secs(2u64 << attempt)).await;
+                }
+                let r = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                    let r = c.get(u.clone()).send().await.map_err(|e| anyhow::anyhow!(why(e)))?;
+                    let st = r.status();
+                    let b = r.bytes().await.map_err(|e| anyhow::anyhow!(why(e)))?;
+                    Ok::<_, anyhow::Error>((st, b))
+                })
+                .await;
+                match r {
+                    Err(_) => last = anyhow::anyhow!("no reply from {} in 90 s", u.host_str().unwrap_or("server")),
+                    Ok(Err(e)) => last = e,
+                    Ok(Ok((st, b))) if st.as_u16() == 429 || st.is_server_error() => last = anyhow::anyhow!("HTTP {}", st.as_u16()),
+                    Ok(Ok((st, b))) => {
+                        anyhow::ensure!(st.is_success(), "HTTP {}: {}", st.as_u16(), String::from_utf8_lossy(&b[..b.len().min(400)]));
+                        return Ok(b.to_vec());
+                    }
+                }
+            }
+            Err(last)
         })
     }
 
@@ -92,9 +132,9 @@ impl Net {
             // Google rate-limits bursts (429): back off up to ~1 min before giving up on a tile
             for attempt in 0..8 {
                 let r = async {
-                    let r = c.get(u.clone()).send().await.map_err(|e| e.without_url().to_string())?;
+                    let r = c.get(u.clone()).send().await.map_err(|e| why(e))?;
                     let st = r.status();
-                    let b = r.bytes().await.map_err(|e| e.without_url().to_string())?;
+                    let b = r.bytes().await.map_err(|e| why(e))?;
                     if !st.is_success() {
                         return Err(format!("HTTP {}", st.as_u16()));
                     }

@@ -6,6 +6,7 @@ mod decode;
 mod engine;
 mod fsx;
 mod gpu;
+mod guard;
 mod mem;
 mod net;
 mod tileset;
@@ -34,8 +35,8 @@ fn main() {
     let server = tiny_http::Server::http(format!("127.0.0.1:{port}")).expect("port");
     println!("dcl-engine listening on 127.0.0.1:{port}");
     match vram::Vram::new().and_then(|v| v.query()) {
-        Some((c, b)) => println!("GPU memory (from Windows): this process {} MB, allowed {} MB", c >> 20, b >> 20),
-        None => println!("GPU memory: Windows did not report it (budget falls back to the job's)"),
+        Some((c, b)) => println!("GPU memory (from the OS): this process {} MB, allowed {} MB", c >> 20, b >> 20),
+        None => println!("GPU memory: the OS did not report it (budget falls back to the job's)"),
     }
     let status: engine::Status = Arc::new(Mutex::new("idle".into()));
     let busy = Arc::new(Mutex::new(false));
@@ -58,11 +59,8 @@ fn main() {
                         *busy.lock() = true;
                         let (st, b) = (status.clone(), busy.clone());
                         std::thread::spawn(move || {
-                            if let Err(e) = engine::run(run.job, engine::Auth { key: run.key, ion_token: run.ion_token, ion_asset: run.ion_asset }, st.clone()) {
-                                let s = format!("ERROR: {e}");
-                                println!("{s}");
-                                *st.lock() = s;
-                            }
+                            // run() logs its own error and leaves it in the status
+                            let _ = engine::run(run.job, engine::Auth { key: run.key, ion_token: run.ion_token, ion_asset: run.ion_asset }, st.clone());
                             *b.lock() = false;
                         });
                         tiny_http::Response::from_string("started")

@@ -4,7 +4,48 @@
 //! error in pixels is above the target, and leaves draw themselves.
 
 use glam::{DMat3, DMat4, DVec3, DVec4};
-use serde_json::Value;
+use serde::Deserialize;
+
+/// A tileset JSON, only the parts the engine uses. Parsing straight into this
+/// instead of a generic JSON tree allocates a fraction of the memory: tileset
+/// JSON is ~17 GB per Ultra frame 0, and generic trees of it piled up in RAM.
+#[derive(Deserialize)]
+pub struct TilesetJ {
+    pub root: TileJ,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TileJ {
+    #[serde(default)]
+    bounding_volume: BvJ,
+    #[serde(default)]
+    geometric_error: f64,
+    #[serde(default)]
+    refine: Option<String>,
+    #[serde(default)]
+    content: Option<ContentJ>,
+    #[serde(default)]
+    children: Vec<TileJ>,
+    #[serde(default)]
+    transform: Option<Vec<f64>>,
+}
+
+#[derive(Deserialize, Default)]
+struct BvJ {
+    #[serde(default, rename = "box")]
+    bx: Option<Vec<f64>>,
+    #[serde(default)]
+    sphere: Option<Vec<f64>>,
+}
+
+#[derive(Deserialize)]
+struct ContentJ {
+    #[serde(default)]
+    uri: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Obb {
@@ -73,12 +114,14 @@ pub enum State {
     Failed,
 }
 
+/// one tile of the index (88 bytes: Ultra frame 0 has ~32M of them)
 pub struct Node {
-    pub parent: u32,
     pub first_child: u32,
     pub next_sibling: u32,
-    pub geometric_error: f64,
-    pub obb: Obb,
+    pub geometric_error: f32,
+    /// the bounding box: centre in full precision (Earth-centred metres), half axes in f32
+    center: DVec3,
+    axes: [f32; 9],
     /// index into Tree::xfs (shared: most tiles have their parent's transform)
     pub xf: u32,
     /// where the tile's absolute URL (without key/session) sits in Tree::urls, or NO_URL
@@ -86,6 +129,56 @@ pub struct Node {
     pub kind: Kind,
     pub state: State,
     pub refine_add: bool,
+}
+
+impl Node {
+    pub fn obb(&self) -> Obb {
+        let a = &self.axes;
+        Obb { center: self.center, axes: DMat3::from_cols_array(&[a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]].map(|x| x as f64)) }
+    }
+}
+
+/// Nodes in fixed blocks: a growing Vec would copy itself into one twice its
+/// size (4 GB -> 8 GB, both held during the copy) as the index grows.
+pub struct Nodes {
+    blocks: Vec<Vec<Node>>,
+    len: usize,
+}
+
+const BLOCK: usize = 1 << 20;
+const _: () = assert!(std::mem::size_of::<Node>() == 88);
+
+impl Nodes {
+    fn new() -> Nodes {
+        Nodes { blocks: Vec::new(), len: 0 }
+    }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    fn push(&mut self, n: Node) {
+        if self.len % BLOCK == 0 {
+            self.blocks.push(Vec::with_capacity(BLOCK));
+        }
+        self.blocks.last_mut().unwrap().push(n);
+        self.len += 1;
+    }
+    /// bytes reserved for nodes
+    fn bytes(&self) -> usize {
+        self.blocks.len() * BLOCK * std::mem::size_of::<Node>()
+    }
+}
+
+impl std::ops::Index<usize> for Nodes {
+    type Output = Node;
+    fn index(&self, i: usize) -> &Node {
+        &self.blocks[i / BLOCK][i % BLOCK]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Nodes {
+    fn index_mut(&mut self, i: usize) -> &mut Node {
+        &mut self.blocks[i / BLOCK][i % BLOCK]
+    }
 }
 
 /// One camera as tile selection sees it.
@@ -97,7 +190,7 @@ pub struct CamInfo {
 }
 
 pub struct Tree {
-    pub nodes: Vec<Node>,
+    pub nodes: Nodes,
     pub xfs: Vec<DMat4>,
     /// tile URLs live in a temporary file, not RAM (32M of them is ~8 GB)
     urls: Urls,
@@ -124,7 +217,7 @@ impl Tree {
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let path = std::env::temp_dir().join(format!("dcl-engine-urls-{}-{ms}.bin", std::process::id()));
         let file = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&path)?;
-        Ok(Tree { nodes: Vec::new(), xfs: vec![DMat4::IDENTITY], urls: Urls { file, path, len: 0, buf: Vec::new() } })
+        Ok(Tree { nodes: Nodes::new(), xfs: vec![DMat4::IDENTITY], urls: Urls { file, path, len: 0, buf: Vec::new() } })
     }
 
     fn put_url(&mut self, u: &str) -> u64 {
@@ -173,18 +266,13 @@ impl Tree {
 
     /// (nodes, bytes the tree holds in RAM, bytes of URLs on disk)
     pub fn footprint(&self) -> (usize, usize, u64) {
-        (self.nodes.len(), self.nodes.capacity() * std::mem::size_of::<Node>() + self.xfs.capacity() * 128, self.urls.len)
-    }
-
-    pub fn has_children(&self, i: u32) -> bool {
-        self.nodes[i as usize].first_child != NONE
+        (self.nodes.len(), self.nodes.bytes() + self.xfs.capacity() * 128, self.urls.len)
     }
 
     /// Add a tileset JSON's tiles under `parent` (NONE for the root). `base` is the JSON's URL.
-    pub fn add_tileset(&mut self, json: &Value, base: &url::Url, parent: u32) -> anyhow::Result<u32> {
+    pub fn add_tileset(&mut self, json: &TilesetJ, base: &url::Url, parent: u32) -> anyhow::Result<u32> {
         let parent_xf = if parent == NONE { 0 } else { self.nodes[parent as usize].xf };
-        let root = json.get("root").ok_or_else(|| anyhow::anyhow!("tileset without root"))?;
-        let id = self.add_tile(root, base, parent, parent_xf, false);
+        let id = self.add_tile(&json.root, base, parent_xf, false);
         if parent != NONE {
             let mut c = self.nodes[parent as usize].first_child;
             if c == NONE {
@@ -198,28 +286,25 @@ impl Tree {
         Ok(id)
     }
 
-    fn add_tile(&mut self, t: &Value, base: &url::Url, parent: u32, parent_xf_i: u32, parent_add: bool) -> u32 {
+    fn add_tile(&mut self, t: &TileJ, base: &url::Url, parent_xf_i: u32, parent_add: bool) -> u32 {
         let mut xf_i = parent_xf_i;
-        if let Some(m) = t.get("transform").and_then(|v| v.as_array()) {
-            let a: Vec<f64> = m.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
+        if let Some(a) = t.transform.as_deref() {
             if a.len() == 16 {
-                self.xfs.push(self.xfs[parent_xf_i as usize] * DMat4::from_cols_slice(&a));
+                self.xfs.push(self.xfs[parent_xf_i as usize] * DMat4::from_cols_slice(a));
                 xf_i = (self.xfs.len() - 1) as u32;
             }
         }
         let xf = self.xfs[xf_i as usize];
-        let bv = &t["boundingVolume"];
-        let obb = if let Some(b) = bv.get("box").and_then(|v| v.as_array()) {
-            let a: Vec<f64> = b.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
-            Obb::from_box(&a, &xf)
-        } else if let Some(s) = bv.get("sphere").and_then(|v| v.as_array()) {
-            let a: Vec<f64> = s.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect();
-            Obb::from_sphere(&a, &xf)
+        let bv = &t.bounding_volume;
+        let obb = if let Some(a) = bv.bx.as_deref().filter(|a| a.len() >= 12) {
+            Obb::from_box(a, &xf)
+        } else if let Some(a) = bv.sphere.as_deref().filter(|a| a.len() >= 4) {
+            Obb::from_sphere(a, &xf)
         } else {
             // region (the globe root): treat as the whole Earth
             Obb { center: DVec3::ZERO, axes: DMat3::from_diagonal(DVec3::splat(6.5e6)) }
         };
-        let content = t.get("content").and_then(|c| c.get("uri").or_else(|| c.get("url"))).and_then(|u| u.as_str()).and_then(|u| base.join(u).ok()).map(|mut u| {
+        let content = t.content.as_ref().and_then(|c| c.uri.as_deref().or(c.url.as_deref())).and_then(|u| base.join(u).ok()).map(|mut u| {
             if u.query().is_some_and(|q| q.contains("session=") || q.contains("key=")) {
                 let keep: Vec<(String, String)> = u.query_pairs().filter(|(k, _)| k != "key" && k != "session").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
                 if keep.is_empty() { u.set_query(None); } else { u.query_pairs_mut().clear().extend_pairs(keep); }
@@ -236,31 +321,30 @@ impl Tree {
                 }
             }
         };
-        let refine_add = match t.get("refine").and_then(|r| r.as_str()) {
+        let refine_add = match t.refine.as_deref() {
             Some(r) => r.eq_ignore_ascii_case("ADD"),
             None => parent_add,
         };
         let id = self.nodes.len() as u32;
         let url = match &content { Some(u) => self.put_url(u.as_str()), None => NO_URL };
+        let a = obb.axes.to_cols_array().map(|x| x as f32);
         self.nodes.push(Node {
-            parent,
             first_child: NONE,
             next_sibling: NONE,
-            geometric_error: t.get("geometricError").and_then(|v| v.as_f64()).unwrap_or(0.0),
-            obb,
+            geometric_error: t.geometric_error as f32,
+            center: obb.center,
+            axes: a,
             xf: xf_i,
             url,
             kind,
             state: State::Unloaded,
             refine_add,
         });
-        if let Some(ch) = t.get("children").and_then(|c| c.as_array()) {
-            let mut prev = NONE;
-            for c in ch {
-                let k = self.add_tile(c, base, id, xf_i, refine_add);
-                if prev == NONE { self.nodes[id as usize].first_child = k; } else { self.nodes[prev as usize].next_sibling = k; }
-                prev = k;
-            }
+        let mut prev = NONE;
+        for c in &t.children {
+            let k = self.add_tile(c, base, xf_i, refine_add);
+            if prev == NONE { self.nodes[id as usize].first_child = k; } else { self.nodes[prev as usize].next_sibling = k; }
+            prev = k;
         }
         id
     }
@@ -279,13 +363,14 @@ impl Tree {
         let mut stack = vec![root];
         while let Some(i) = stack.pop() {
             let n = &self.nodes[i as usize];
+            let obb = n.obb();
             let mut in_view = false;
             let mut err: f64 = 0.0;
             for c in cams {
-                if n.obb.in_frustum(&c.planes) {
+                if obb.in_frustum(&c.planes) {
                     in_view = true;
-                    let d = n.obb.distance_to(c.position);
-                    let e = if d == 0.0 { f64::INFINITY } else { n.geometric_error / (d * c.sse_den) };
+                    let d = obb.distance_to(c.position);
+                    let e = if d == 0.0 { f64::INFINITY } else { n.geometric_error as f64 / (d * c.sse_den) };
                     err = err.max(e);
                 }
             }

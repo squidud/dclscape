@@ -13,6 +13,7 @@
 
 use crate::decode::{self, Decoded};
 use crate::gpu::{self, Gpu, Rect, MARGIN};
+use crate::guard::Guard;
 use crate::net::{self, Net};
 use crate::tileset::{self, CamInfo, Kind, State, Tree, NONE};
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -57,6 +58,11 @@ pub struct Job {
     /// skip tiles hidden behind others in every sub-frame (off = draw all, the reference)
     #[serde(default = "yes")]
     pub cull: bool,
+    /// the most memory the engine process may use, MB; 0 = automatic (60% of the
+    /// computer's memory). Past it, or when the computer itself runs low, the job
+    /// stops instead of pushing the system into swap (see guard.rs)
+    #[serde(default)]
+    pub max_ram_mb: u64,
 }
 
 fn yes() -> bool {
@@ -178,7 +184,7 @@ impl Disk {
 }
 
 enum Ready {
-    Json(u32, serde_json::Value, url::Url),
+    Json(u32, tileset::TilesetJ, url::Url),
     Failed(u32, String),
 }
 
@@ -197,12 +203,24 @@ struct Store {
     /// decoded mip chains kept between frames (only the levels in use)
     mips: HashMap<u32, Vec<Option<decode::MipChain>>>,
     mip_bytes: usize,
+    guard: Arc<Guard>,
+    /// most downloads and tileset parses under way at once
+    max_loading: usize,
 }
 
 pub type Status = Arc<Mutex<String>>;
 
+/// the job's log file (out_dir/engine.log): kept on disk so a run can be read
+/// after anything, a reboot included
+static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
 fn log(status: &Status, s: String) {
     println!("{s}");
+    if let Some(f) = LOG_FILE.lock().as_mut() {
+        use std::io::Write;
+        let _ = writeln!(f, "{s}");
+        let _ = f.sync_data();
+    }
     *status.lock() = s;
 }
 
@@ -313,7 +331,7 @@ impl Store {
                                 let url = self.tree.url(d.node);
                                 let tx = ch.rd_tx.clone();
                                 rayon::spawn(move || {
-                                    let r = match (serde_json::from_slice::<serde_json::Value>(&bytes), url::Url::parse(&url)) {
+                                    let r = match (serde_json::from_slice::<tileset::TilesetJ>(&bytes), url::Url::parse(&url)) {
                                         (Ok(v), Ok(u)) => Ready::Json(d.node, v, u),
                                         _ => Ready::Failed(d.node, "bad json".into()),
                                     };
@@ -361,25 +379,46 @@ impl Store {
     }
 
     /// load everything these cameras need; returns the tiles to draw
-    fn settle(&mut self, cams: &[CamInfo], target: f64, net: &Net, ch: &Chans, status: &Status, what: &str) -> Vec<u32> {
+    /// drop the decoded-tile and mip caches (rebuilt from the disk file when needed)
+    fn shed(&mut self) {
+        self.dec.clear();
+        self.dec.shrink_to_fit();
+        self.dec_bytes = 0;
+        self.mips.clear();
+        self.mips.shrink_to_fit();
+        self.mip_bytes = 0;
+        crate::mem::release();
+    }
+
+    fn settle(&mut self, cams: &[CamInfo], target: f64, net: &Net, ch: &Chans, status: &Status, what: &str) -> anyhow::Result<Vec<u32>> {
         let t0 = Instant::now();
         let mut last_log = Instant::now();
         loop {
+            self.guard.ok()?;
+            // downloads in flight and parsed tilesets waiting are capped: queueing every
+            // needed tile at once (50k+) let finished downloads and parsed JSON pile up in RAM
+            let holding = self.guard.level() == crate::guard::Level::Hold;
+            if holding && (self.dec_bytes > 0 || self.mip_bytes > 0) {
+                self.shed();
+            }
+            let cap = if holding { (self.max_loading / 8).max(4) } else { self.max_loading };
             let (mut draw, mut need) = (Vec::new(), Vec::new());
             self.tree.select(self.root, cams, target, &mut draw, &mut need);
             let mut pending = 0;
             for i in need {
-                let url = self.tree.url(i);
+                let state = self.tree.nodes[i as usize].state;
+                // the URL is read from disk only for a tile about to load
+                let url = if state == State::Unloaded && (self.loading < cap || !self.disk.cached.is_empty()) { self.tree.url(i) } else { String::new() };
                 let n = &mut self.tree.nodes[i as usize];
                 if self.index_only && n.kind == Kind::Glb {
                     draw.push(i);
                     continue;
                 }
-                if n.state == State::Unloaded && n.kind == Kind::Glb && self.disk.adopt(i, &url) {
+                if n.state == State::Unloaded && n.kind == Kind::Glb && !url.is_empty() && self.disk.adopt(i, &url) {
                     n.state = State::Ready;
                     continue;
                 }
-                if n.state == State::Unloaded {
+                if n.state == State::Unloaded && self.loading < cap {
                     n.state = State::Loading;
                     self.loading += 1;
                     net.fetch(i, &url, ch.dl_tx.clone());
@@ -387,12 +426,13 @@ impl Store {
                 pending += 1;
             }
             if pending == 0 {
-                return draw;
+                return Ok(draw);
             }
             self.pump(net, ch, true);
             if last_log.elapsed().as_secs_f64() > 2.0 {
                 last_log = Instant::now();
-                log(status, format!("{what}: {:.0}s | draw {} pending {} loading {} | disk {} MB | net {} MB {} req | nodes {}", t0.elapsed().as_secs_f64(), draw.len(), pending, self.loading, self.disk.len >> 20, net.bytes.load(Ordering::Relaxed) >> 20, net.requests.load(Ordering::Relaxed), self.tree.nodes.len()));
+                let (live, _) = crate::mem::live_and_peak();
+                log(status, format!("{what}: {:.0}s | draw {} pending {} loading {} | disk {} MB | net {} MB {} req | nodes {} ({} MB) | Rust live {} MB | {}", t0.elapsed().as_secs_f64(), draw.len(), pending, self.loading, self.disk.len >> 20, net.bytes.load(Ordering::Relaxed) >> 20, net.requests.load(Ordering::Relaxed), self.tree.nodes.len(), self.tree.footprint().1 >> 20, live >> 20, self.guard.describe()));
             }
         }
     }
@@ -477,7 +517,8 @@ struct Times {
 }
 
 /// texture levels, decode, mip chains and upload for these tiles (all must be on the GPU after)
-fn ensure_on_gpu(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u32, Vec<u32>>, lv_of: &(dyn Fn(&Decoded, u32) -> Vec<u32> + Sync), mip_skip: bool, frame: u64, keep: &HashSet<u32>, tm: &mut Times) {
+fn ensure_on_gpu(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u32, Vec<u32>>, lv_of: &(dyn Fn(&Decoded, u32) -> Vec<u32> + Sync), mip_skip: bool, frame: u64, keep: &HashSet<u32>, tm: &mut Times) -> anyhow::Result<()> {
+    st.guard.ok()?;
     let t = Instant::now();
     tm.decoded += st.ensure_decoded(ids, frame);
     tm.decode += t.elapsed().as_secs_f64();
@@ -487,6 +528,7 @@ fn ensure_on_gpu(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<
     let missing_bytes: u64 = missing.iter().map(|m| gpu_est(&st.dec[m].0, &levels[m])).sum();
     g.make_room(missing_bytes, keep);
     for chunk in missing.chunks(256) {
+        st.guard.ok()?;
         let tb = Instant::now();
         let built: Vec<(u32, Vec<Option<decode::MipChain>>)> = chunk.par_iter().filter_map(|m| {
             let lv = &levels[m];
@@ -518,23 +560,41 @@ fn ensure_on_gpu(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<
     g.wait();
     tm.upload += tu.elapsed().as_secs_f64();
     tm.uploads += missing.len();
+    Ok(())
 }
 
 pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
+    std::fs::create_dir_all(&job.out_dir).ok();
+    *LOG_FILE.lock() = std::fs::File::options().create(true).append(true).open(format!("{}/engine.log", job.out_dir)).ok();
+    let guard = Guard::start(job.max_ram_mb);
+    let _watch = crate::guard::JobGuard(guard.clone());
+    log(&status, format!("memory guard: limit {} MB of {} MB ({})", guard.limit >> 20, guard.total >> 20, guard.describe()));
+    let r = run_job(job, auth, &status, guard.clone());
+    // everything the job held is dropped by now: hand it back to the OS
+    crate::mem::release();
+    if let Err(e) = &r {
+        log(&status, format!("ERROR: {e}"));
+    }
+    *LOG_FILE.lock() = None;
+    r
+}
+
+fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::Result<()> {
+    let status = status.clone();
     let t_job = Instant::now();
     let net = Net::new(resolve_key(auth)?, job.concurrency);
     let root_url = "https://tile.googleapis.com/v1/3dtiles/root.json";
-    let root_json: serde_json::Value = serde_json::from_slice(&net.get_now(root_url)?)?;
+    let root_bytes = net.get_now(root_url)?;
+    let root_json: serde_json::Value = serde_json::from_slice(&root_bytes)?;
     net.set_session(net::find_session(&root_json));
     let mut tree = Tree::new()?;
-    let root = tree.add_tileset(&root_json, &url::Url::parse(root_url)?, NONE)?;
-    let mut st = Store { tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0 };
+    let root = tree.add_tileset(&serde_json::from_slice(&root_bytes)?, &url::Url::parse(root_url)?, NONE)?;
+    let mut st = Store { tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8) };
     let (dl_tx, dl_rx) = unbounded();
     let (rd_tx, rd_rx) = unbounded();
     let ch = Chans { dl_tx, dl_rx, rd_tx, rd_rx };
     let mut gpu = if job.index_only { None } else { Some(Gpu::new(job.width, job.height, job.gpu_budget_mb << 20)?) };
     if let Some(g) = &gpu { log(&status, format!("GPU: {}", g.adapter_name)); }
-    std::fs::create_dir_all(&job.out_dir).ok();
     // the exact job (camera matrix included), so a run can be repeated pixel for pixel
     std::fs::write(format!("{}/job.json", job.out_dir), serde_json::to_string_pretty(&job).unwrap_or_default()).ok();
     let cam0 = DMat4::from_cols_slice(&job.camera);
@@ -560,7 +620,7 @@ pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
             st.tree.nodes[k as usize].state = State::Unloaded;
             if let Some((d, _)) = st.dec.remove(&k) { st.dec_bytes -= d.ram_bytes; }
         }
-        let draw_all = st.settle(&cam_infos(&ends, &full, &job), job.error_target, &net, &ch, &status, &format!("frame {f} settle"));
+        let draw_all = st.settle(&cam_infos(&ends, &full, &job), job.error_target, &net, &ch, &status, &format!("frame {f} settle"))?;
         let t_settle = t_frame.elapsed().as_secs_f64();
         if job.index_only {
             let cur: HashSet<u32> = draw_all.iter().copied().collect();
@@ -599,9 +659,9 @@ pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
         while i < pieces.len() {
             let p = pieces[i];
             let (pw, ph) = (p.w + 2 * MARGIN, p.h + 2 * MARGIN);
-            let cand = st.settle(&cam_infos(&ends, &p, &job), job.error_target, &net, &ch, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()));
+            let cand = st.settle(&cam_infos(&ends, &p, &job), job.error_target, &net, &ch, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()))?;
             let vps: Vec<DMat4> = subs.iter().enumerate().map(|(s, c)| gpu::sample_vp(&p, job.width, job.height, vfov, c, s)).collect();
-            let obbs: HashMap<u32, tileset::Obb> = cand.iter().map(|c| (*c, st.tree.nodes[*c as usize].obb)).collect();
+            let obbs: HashMap<u32, tileset::Obb> = cand.iter().map(|c| (*c, st.tree.nodes[*c as usize].obb())).collect();
             let lv_of = |d: &Decoded, id: u32| -> Vec<u32> {
                 let obb = &obbs[&id];
                 let dist = positions.iter().map(|p| obb.distance_to(*p)).fold(f64::INFINITY, f64::min);
@@ -639,6 +699,7 @@ pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
                         let mut hz: Option<Hiz> = None;
                         let (mut k, mut drawn, mut batches) = (0usize, 0usize, 0usize);
                         while k < order.len() {
+                            st.guard.ok()?;
                             let mut batch = Vec::new();
                             let mut bytes = 0u64;
                             while k < order.len() && bytes < g.limit() / 3 {
@@ -676,7 +737,7 @@ pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
                     }
                 };
                 let keep: HashSet<u32> = occl.iter().copied().collect();
-                ensure_on_gpu(&mut st, g, &occl, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm);
+                ensure_on_gpu(&mut st, g, &occl, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm)?;
                 let tc = Instant::now();
                 let mut hiz: Vec<Hiz> = Vec::with_capacity(vps.len());
                 g.depth_samples(&p, &occl, &vps, |_, d| hiz.push(Hiz::build(d, pw, ph)));
@@ -697,7 +758,7 @@ pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
             }
             piece_est.insert(p, est);
             let keep: HashSet<u32> = draw.iter().copied().collect();
-            ensure_on_gpu(&mut st, g, &draw, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm);
+            ensure_on_gpu(&mut st, g, &draw, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm)?;
             let t = Instant::now();
             let ids = [0, vps.len() - 1];
             let seen = g.render_piece(&p, &draw, &vps, light, &ids);
@@ -753,6 +814,10 @@ pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
         }
         log(&status, s.clone());
         summary.push(s);
+        log(&status, format!("frame {f}: {}", st.guard.describe()));
+        if st.guard.level() == crate::guard::Level::Hold {
+            st.shed();
+        }
         // RAM budget: drop decoded tiles this frame didn't use, oldest first
         // (decoded tiles and their mip chains together)
         if (st.dec_bytes + st.mip_bytes) as u64 > job.ram_budget_mb << 20 {
@@ -777,6 +842,7 @@ pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
         println!("teardown: gpu {:.1}s", t.elapsed().as_secs_f64());
         drop(net);
         println!("teardown: net {:.1}s", t.elapsed().as_secs_f64());
+        crate::mem::release();
     });
     Ok(())
 }
