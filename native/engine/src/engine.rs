@@ -208,6 +208,8 @@ struct Store {
     max_loading: usize,
     /// Job.ram_budget_mb in bytes: decoded tiles + mip chains, held to it within a frame too
     ram_budget: u64,
+    /// cache bytes freed since the allocator last gave memory back (see collect_if_due)
+    freed_since_collect: usize,
 }
 
 pub type Status = Arc<Mutex<String>>;
@@ -216,7 +218,40 @@ pub type Status = Arc<Mutex<String>>;
 /// after anything, a reboot included
 static LOG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
+/// when the job last logged (ms since the Unix epoch): the watchdog's sign of progress
+static LAST_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// write a line where the job's log goes and end the job process at once. For states the engine
+/// cannot come back from (a lost graphics card, a stall), so the render stops with a message
+/// instead of hanging. PC run 2026-12-11: the NVIDIA driver reported a GPU error (nvlddmkm 153),
+/// the device was lost, and wgpu deadlocked in its own clean-up (Device::lose -> Buffer::destroy
+/// waiting on a lock): 0% CPU, no log, until killed by hand.
+pub fn fatal(s: &str) -> ! {
+    println!("ERROR: {s}");
+    if let Some(f) = LOG_FILE.lock().as_mut() {
+        use std::io::Write;
+        let _ = writeln!(f, "ERROR: {s}");
+        let _ = f.sync_data();
+    }
+    std::process::exit(3);
+}
+
+/// end the job if nothing has been logged for this long (every phase logs at least every few s)
+const STALL_SECS: u64 = 180;
+
+fn start_watchdog() {
+    LAST_LOG.store(now_ms(), Ordering::Relaxed);
+    std::thread::Builder::new().name("watchdog".into()).spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let quiet = now_ms().saturating_sub(LAST_LOG.load(Ordering::Relaxed)) / 1000;
+        if quiet >= STALL_SECS {
+            fatal(&format!("render stopped: no progress for {quiet} s (the graphics card may have stopped responding)"));
+        }
+    }).ok();
+}
+
 fn log(status: &Status, s: String) {
+    LAST_LOG.store(now_ms(), Ordering::Relaxed);
     println!("{s}");
     if let Some(f) = LOG_FILE.lock().as_mut() {
         use std::io::Write;
@@ -388,6 +423,7 @@ impl Store {
         if (self.dec_bytes + self.mip_bytes) as u64 <= self.ram_budget {
             return;
         }
+        let before = self.dec_bytes + self.mip_bytes;
         let mut v: Vec<(u64, u32)> = self.dec.iter().map(|(k, (_, f))| (*f, *k)).collect();
         v.extend(self.mips.keys().filter(|k| !self.dec.contains_key(k)).map(|k| (0, *k)));
         v.sort_unstable();
@@ -397,6 +433,38 @@ impl Store {
             if let Some((d, _)) = self.dec.remove(&k) { self.dec_bytes -= d.ram_bytes; }
             if let Some(c) = self.mips.remove(&k) { self.mip_bytes -= c.iter().flatten().map(|x| x.bytes()).sum::<usize>(); }
         }
+        self.freed_since_collect += before.saturating_sub(self.dec_bytes + self.mip_bytes);
+        self.collect_if_due();
+    }
+
+    /// give freed cache memory back to the OS once enough has piled up. mimalloc only does that on a
+    /// collect: `--alloc-test` (2026-12-11) freed 10.7 of 16.1 GB and the allocator still held all
+    /// 18.0 GB until mi_collect, then 8.2 GB. Without it the PC run held ~11 GB more than it used,
+    /// which is what pushed the process toward the guard's hold line and kept the cache at ~17 GB.
+    fn collect_if_due(&mut self) {
+        if self.freed_since_collect >= 512 << 20 {
+            self.freed_since_collect = 0;
+            crate::mem::release_all();
+        }
+    }
+
+    /// memory high (guard HOLD): free just enough of the RAM cache to get the process back to 75% of
+    /// its limit, oldest first, and lower the cache's limit to match so it doesn't grow straight
+    /// back. Emptying it all (shed) made every frame decode ~186k tiles again (PC run 2026-12-11:
+    /// 7 holds in 5 frames, ~31 s of each frame redoing decode + textures).
+    fn ease(&mut self) {
+        let own = self.guard.last.lock().0;
+        let target = self.guard.limit / 100 * 75;
+        let cache = (self.dec_bytes + self.mip_bytes) as u64;
+        let goal = cache.saturating_sub(own.saturating_sub(target));
+        self.ram_budget = goal.min(self.ram_budget).max(512 << 20);
+        let keep = self.ram_budget;
+        self.ram_budget = goal;
+        self.trim_to_budget(&HashSet::new());
+        self.ram_budget = keep;
+        self.dec.shrink_to_fit();
+        self.mips.shrink_to_fit();
+        crate::mem::release_all();
     }
 
     fn shed(&mut self) {
@@ -418,7 +486,7 @@ impl Store {
             // needed tile at once (50k+) let finished downloads and parsed JSON pile up in RAM
             let holding = self.guard.level() == crate::guard::Level::Hold;
             if holding && (self.dec_bytes > 0 || self.mip_bytes > 0) {
-                self.shed();
+                self.ease();
             }
             let cap = if holding { (self.max_loading / 8).max(4) } else { self.max_loading };
             let (mut draw, mut need) = (Vec::new(), Vec::new());
@@ -587,12 +655,13 @@ fn ensure_part(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u3
     levels.extend(new_lv);
     let missing: Vec<u32> = todo.iter().copied().filter(|d| levels.contains_key(d) && st.dec.contains_key(d) && !g.has_at(*d, &levels[d])).collect();
     let missing_bytes: u64 = missing.iter().map(|m| gpu_est(&st.dec[m].0, &levels[m])).sum();
-    g.make_room(missing_bytes, keep);
-    if stop_if_full && g.gpu_bytes + missing_bytes > g.limit() {
+    let fits = g.make_room(missing_bytes, keep);
+    if stop_if_full && !fits {
         return Ok(false);
     }
     for chunk in missing.chunks(256) {
         st.guard.ok()?;
+        g.relieve(keep);
         let tb = Instant::now();
         let built: Vec<(u32, Vec<Option<decode::MipChain>>)> = chunk.par_iter().filter_map(|m| {
             let lv = &levels[m];
@@ -627,6 +696,7 @@ fn ensure_part(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u3
 }
 
 pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
+    start_watchdog();
     std::fs::create_dir_all(&job.out_dir).ok();
     *LOG_FILE.lock() = std::fs::File::options().create(true).append(true).open(format!("{}/engine.log", job.out_dir)).ok();
     let guard = Guard::start(job.max_ram_mb);
@@ -663,7 +733,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     net.set_session(net::find_session(&root_json));
     let mut tree = Tree::new()?;
     let root = tree.add_tileset(&serde_json::from_slice(&root_bytes)?, &url::Url::parse(root_url)?, NONE)?;
-    let mut st = Store { tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget: job.ram_budget_mb << 20 };
+    let mut st = Store { tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget: job.ram_budget_mb << 20, freed_since_collect: 0 };
     let (dl_tx, dl_rx) = unbounded();
     let (rd_tx, rd_rx) = unbounded();
     let ch = Chans { dl_tx, dl_rx, rd_tx, rd_rx };
@@ -740,6 +810,9 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         let mut i = 0;
         while i < pieces.len() {
             let p = pieces[i];
+            if g.relieve(&HashSet::new()) {
+                log(&status, format!("frame {f} piece {}/{}: GPU memory past 85% of what Windows allows, dropped all tiles ({} MB real now)", i + 1, pieces.len(), g.vram_mb().0));
+            }
             let (pw, ph) = (p.w + 2 * MARGIN, p.h + 2 * MARGIN);
             let cand = st.settle(&cam_infos(&ends, &p, &job), job.error_target, &net, &ch, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()))?;
             let vps: Vec<DMat4> = subs.iter().enumerate().map(|(s, c)| gpu::sample_vp(&p, job.width, job.height, vfov, c, s)).collect();
@@ -805,6 +878,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                                 }
                                 if group.is_empty() { break; }
                                 st.guard.ok()?;
+                                g.relieve(&HashSet::new());
                                 st.ensure_decoded(&group, frame);
                                 for t in &group {
                                     if let Some((d, _)) = st.dec.remove(t) {
@@ -875,7 +949,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             {
                 let vis_ids: usize = vis.values().map(|v| v.len()).sum();
                 let (heap_c, heap_u) = crate::mem::heap();
-                log(&status, format!("frame {f} piece {}/{} rendered | Rust live {} MB | malloc in use {} MB of {} MB | decoded {} + mips {} MB | GPU counted {} MB in {} tiles | vis sets {} ids in {} | levels {} | {} | {}", i, pieces.len(), crate::mem::live_and_peak().0 >> 20, heap_u >> 20, heap_c >> 20, st.dec_bytes >> 20, st.mip_bytes >> 20, g.gpu_bytes >> 20, g.tile_count(), vis_ids, vis.len(), levels.len(), g.resource_report(), st.guard.describe()));
+                log(&status, format!("frame {f} piece {}/{} rendered | Rust live {} MB | malloc in use {} MB of {} MB | decoded {} + mips {} MB | GPU counted {} MB in {} tiles, real {} MB of {} MB allowed, resets {} | vis sets {} ids in {} | levels {} | {} | {}", i, pieces.len(), crate::mem::live_and_peak().0 >> 20, heap_u >> 20, heap_c >> 20, st.dec_bytes >> 20, st.mip_bytes >> 20, g.gpu_bytes >> 20, g.tile_count(), g.vram_mb().0, g.vram_mb().1, g.compactions, vis_ids, vis.len(), levels.len(), g.resource_report(), st.guard.describe()));
             }
             i += 1;
         }
@@ -932,19 +1006,23 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         summary.push(s);
         log(&status, format!("frame {f}: {}", st.guard.describe()));
         if st.guard.level() == crate::guard::Level::Hold {
-            st.shed();
+            let before = st.dec_bytes + st.mip_bytes;
+            st.ease();
+            log(&status, format!("frame {f}: memory high, RAM cache trimmed {} -> {} MB (cache limit now {} MB)", before >> 20, (st.dec_bytes + st.mip_bytes) >> 20, st.ram_budget >> 20));
         }
         // RAM budget: drop decoded tiles this frame didn't use, oldest first
         // (decoded tiles and their mip chains together)
-        if (st.dec_bytes + st.mip_bytes) as u64 > job.ram_budget_mb << 20 {
+        if (st.dec_bytes + st.mip_bytes) as u64 > st.ram_budget {
             let mut v: Vec<(u64, u32)> = st.dec.iter().map(|(k, (_, f))| (*f, *k)).collect();
             v.extend(st.mips.keys().filter(|k| !st.dec.contains_key(k)).map(|k| (0, *k)));
             v.sort_unstable();
             for (used, k) in v {
-                if (st.dec_bytes + st.mip_bytes) as u64 <= job.ram_budget_mb << 20 || used >= frame { break; }
+                if (st.dec_bytes + st.mip_bytes) as u64 <= st.ram_budget || used >= frame { break; }
                 if let Some((d, _)) = st.dec.remove(&k) { st.dec_bytes -= d.ram_bytes; }
                 if let Some(c) = st.mips.remove(&k) { st.mip_bytes -= c.iter().flatten().map(|x| x.bytes()).sum::<usize>(); }
             }
+            st.freed_since_collect = 512 << 20;
+            st.collect_if_due();
         }
     }
     drop(saves);

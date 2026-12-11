@@ -125,6 +125,9 @@ pub struct Gpu {
     pub oom_retries: u64,
     /// times every tile was dropped to undo drift (see compact_if_drifted)
     pub compactions: u64,
+    /// the card memory this process uses with no tiles on it (render targets, driver), bytes:
+    /// read whenever we hold no tiles, the largest kept
+    fixed: std::sync::atomic::AtomicU64,
     pub draws: u64,
     clock: u64,
     /// world origin the camera matrices and tile offsets are relative to (f32 precision near the camera)
@@ -237,6 +240,13 @@ impl Gpu {
             memory_hints: wgpu::MemoryHints::Performance,
             ..Default::default()
         }))?;
+        // a lost card can't be recovered here, and wgpu 25 deadlocked cleaning up after one
+        // (PC 2026-12-11): end the job with a message straight away
+        device.set_device_lost_callback(|reason, msg| {
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                crate::engine::fatal(&format!("render stopped: the graphics card was lost ({reason:?}: {msg})"));
+            }
+        });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("dcl"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
         let cam_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -317,7 +327,7 @@ impl Gpu {
         let frame_readback = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (padded_row(width * 4) * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         Ok(Gpu {
             instance, device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
-            targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, draws: 0, clock: 0, origin: DVec3::ZERO,
+            targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, fixed: std::sync::atomic::AtomicU64::new(0), draws: 0, clock: 0, origin: DVec3::ZERO,
         })
     }
 
@@ -333,10 +343,15 @@ impl Gpu {
     }
 
     /// make room for `need` more bytes, never evicting tiles in `keep`
-    pub fn make_room(&mut self, need: u64, keep: &HashSet<u32>) {
+    /// evict tiles not in `keep` (oldest first) until `need` more bytes fit; false if they can't.
+    /// Judged against the limit read once at the start: Windows reports the card's real use with a
+    /// lag after tiles are freed, so re-reading it after evicting gives a limit that fell by as much
+    /// as was freed, and every eviction looked like "does not fit" (PC run 2026-12-11: frame 0 split
+    /// into 235 pieces, a piece with 814 tiles "did not fit" 3.3 GB).
+    pub fn make_room(&mut self, need: u64, keep: &HashSet<u32>) -> bool {
         let limit = self.limit();
         if self.gpu_bytes + need <= limit {
-            return;
+            return true;
         }
         let mut v: Vec<(u64, u32)> = self.tiles.iter().filter(|(k, _)| !keep.contains(k)).map(|(k, t)| (t.last_used, *k)).collect();
         v.sort_unstable();
@@ -353,6 +368,7 @@ impl Gpu {
         if dropped {
             self.flush();
         }
+        self.gpu_bytes + need <= limit
     }
 
     /// the budget in our own counted bytes: the job's budget, or less if Windows says the card's
@@ -369,14 +385,21 @@ impl Gpu {
             return self.budget.min(room.max(256 << 20));
         }
         let Some((cur, avail)) = self.vram.as_ref().and_then(|v| v.query()) else { return self.budget };
-        let target = avail / 100 * 85;
-        if cur == 0 {
-            return self.budget;
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.gpu_bytes == 0 {
+            self.fixed.fetch_max(cur, Relaxed);
         }
-        // what we hold now plus the real room left (padding, fragmentation and targets all
-        // show up in `cur`, so this never overcommits; above the target it forces eviction)
-        let room = target as i64 - cur as i64;
-        self.budget.min((self.gpu_bytes as i64 + room).max(0) as u64)
+        // A fixed share of the card in our own counted bytes: 85% of what Windows allows, less what
+        // the process holds with no tiles, over the driver's overhead per counted byte (measured
+        // 1.24 with `--vram-test`, 2026-12-11; 1.3 used). NOT "what we hold + (allowed - Windows'
+        // current figure)": the allocator keeps memory in big blocks, so freeing scattered tiles
+        // barely lowers Windows' figure (1.27 GB freed -> 0.22 GB lower) though the space is reused
+        // (1.2 GB new -> 0.13 GB higher); with that formula the limit fell to 66 MB while we held
+        // ~2.5 GB, and frame 0 split without end. Real overflow is still caught: an upload that
+        // runs out of memory drops tiles and retries, and compact_if_drifted resets fragmentation.
+        let target = avail / 100 * 85;
+        let fixed = self.fixed.load(Relaxed).min(target);
+        self.budget.min((target - fixed) * 10 / 13)
     }
 
     /// (this process's real use, what it may use) of the card's memory, MB
@@ -393,6 +416,25 @@ impl Gpu {
     /// scattered gaps the allocator can't hand back), drop every tile and start clean; reloading
     /// them from the RAM cache costs seconds, while the drift makes every later frame split into
     /// more and more pieces (measured 2026-12-10: 5-15 s frames grew to 25-185 s by frame 90)
+    /// if the card's real use (Windows' figure) is past 85% of what this process may use, drop
+    /// every tile not in `keep` and let the GPU free them. Run between pieces and uploads: within
+    /// one frame the allocator's scattered gaps took real use to 10.4 GB of 6.7 GB allowed while
+    /// our tiles counted 4.2 GB (PC run 2026-12-11), and past the allowance Windows starts moving
+    /// GPU memory out to RAM (the path of the 14:08 blue screen, dxgmms2 HandleTrimWnf).
+    pub fn relieve(&mut self, keep: &HashSet<u32>) -> bool {
+        let Some((cur, avail)) = self.vram.as_ref().and_then(|v| v.query()) else { return false };
+        if self.unified.is_some() || cur <= avail / 100 * 85 {
+            return false;
+        }
+        let drop: Vec<u32> = self.tiles.keys().copied().filter(|k| !keep.contains(k)).collect();
+        for k in drop {
+            self.drop_tile(k);
+        }
+        self.flush();
+        self.compactions += 1;
+        true
+    }
+
     pub fn compact_if_drifted(&mut self) -> bool {
         let Some((cur, _)) = self.vram.as_ref().and_then(|v| v.query()) else { return false };
         let extra = cur.saturating_sub(self.gpu_bytes);
@@ -796,4 +838,63 @@ impl Gpu {
         self.frame_readback.unmap();
         out
     }
+}
+
+/// `dcl-engine --vram-test`: does freeing scattered GPU resources give memory back to Windows,
+/// and is freed space reused by new resources? (2026-12-11: the engine's limit, read from
+/// Windows' figure, collapsed to 66 MB while our own tiles held ~2.5 GB.)
+pub fn vram_test() -> anyhow::Result<()> {
+    let g = Gpu::new(256, 256, 6000 << 20)?;
+    let q = |what: &str, counted: u64| {
+        let (c, a) = g.vram_mb();
+        println!("{what:<44} counted {:>5} MB | Windows: this process {:>5} MB of {:>5} MB allowed", counted >> 20, c, a);
+    };
+    let mut seed = 12345u64;
+    let mut rnd = move |lo: u64, hi: u64| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); lo + (seed >> 33) % (hi - lo) };
+    enum R { B(wgpu::Buffer, u64), T(wgpu::Texture, u64) }
+    let mut alloc = |g: &Gpu, total: u64, out: &mut Vec<R>| {
+        let mut sum = 0;
+        while sum < total {
+            if rnd(0, 2) == 0 {
+                let size = rnd(100 << 10, 3 << 20) & !3;
+                let b = g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                g.queue.write_buffer(&b, 0, &vec![1u8; size as usize]);
+                sum += size;
+                out.push(R::B(b, size));
+            } else {
+                let s = 1u32 << rnd(8, 11);
+                let t = g.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+                let bytes = s as u64 * s as u64 * 4;
+                g.queue.write_texture(wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }, &vec![1u8; bytes as usize], wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(s * 4), rows_per_image: None }, wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 });
+                sum += bytes;
+                out.push(R::T(t, bytes));
+            }
+        }
+        g.queue.submit([]);
+        let _ = g.device.poll(wgpu::PollType::Wait);
+    };
+    let size = |r: &R| match r { R::B(_, s) | R::T(_, s) => *s };
+    let kill = |r: R| match r { R::B(b, _) => b.destroy(), R::T(t, _) => t.destroy() };
+    let flush = |g: &Gpu| { g.queue.submit([]); let _ = g.device.poll(wgpu::PollType::Wait); std::thread::sleep(std::time::Duration::from_millis(500)); };
+    q("start", 0);
+    let mut live = Vec::new();
+    alloc(&g, 2500 << 20, &mut live);
+    flush(&g);
+    q("1. made 2.5 GB of tile-sized resources", live.iter().map(size).sum());
+    let (mut keep, mut gone) = (Vec::new(), 0u64);
+    for (i, r) in live.into_iter().enumerate() {
+        if i % 2 == 0 { gone += size(&r); kill(r); } else { keep.push(r); }
+    }
+    flush(&g);
+    q(&format!("2. destroyed every other one ({} MB)", gone >> 20), keep.iter().map(size).sum());
+    alloc(&g, 1200 << 20, &mut keep);
+    flush(&g);
+    q("3. made 1.2 GB more", keep.iter().map(size).sum());
+    for r in keep.drain(..) { kill(r); }
+    flush(&g);
+    q("4. destroyed everything", 0);
+    alloc(&g, 1000 << 20, &mut keep);
+    flush(&g);
+    q("5. made 1 GB again", keep.iter().map(size).sum());
+    Ok(())
 }

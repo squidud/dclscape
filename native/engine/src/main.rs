@@ -115,6 +115,14 @@ fn run_child(body: String, status: engine::Status) {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--alloc-test") {
+        mem::alloc_test();
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--vram-test") {
+        if let Err(e) = gpu::vram_test() { println!("vram test failed: {e}"); }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some(JOB_CHILD_ARG) {
         std::process::exit(job_child());
     }

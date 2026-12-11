@@ -95,10 +95,37 @@ fn sys() -> Sys {
     if unsafe { GlobalMemoryStatusEx(&mut m) }.is_err() {
         return Sys { total: 0, available: u64::MAX, swap_used: 0, pressure: 0, load: 0 };
     }
-    // commit beyond physical memory is what has to live in the page file
-    let commit = m.ullTotalPageFile - m.ullAvailPageFile;
-    let in_ram = m.ullTotalPhys - m.ullAvailPhys;
-    Sys { total: m.ullTotalPhys, available: m.ullAvailPhys, swap_used: commit.saturating_sub(in_ram), pressure: 0, load: m.dwMemoryLoad }
+    Sys { total: m.ullTotalPhys, available: m.ullAvailPhys, swap_used: pagefile_in_use(), pressure: 0, load: m.dwMemoryLoad }
+}
+
+/// bytes actually written to the page files (what Windows has swapped out). Not "commit minus RAM in
+/// use": that counts memory programs reserved but never touched, and measured 2026-12-11 it jumped
+/// 4.6 GB in 50 s with 40 GB of RAM free, which stopped a render for nothing.
+#[cfg(windows)]
+fn pagefile_in_use() -> u64 {
+    #[repr(C)]
+    struct PageFileInfo { next: u32, total_pages: u32, in_use_pages: u32, peak_pages: u32, name_len: u16, name_max: u16, name: *const u16 }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQuerySystemInformation(class: u32, buf: *mut u8, len: u32, ret: *mut u32) -> i32;
+    }
+    const SYSTEM_PAGE_FILE_INFORMATION: u32 = 18;
+    let mut buf = vec![0u64; 512];
+    let mut ret = 0u32;
+    let st = unsafe { NtQuerySystemInformation(SYSTEM_PAGE_FILE_INFORMATION, buf.as_mut_ptr() as *mut u8, (buf.len() * 8) as u32, &mut ret) };
+    if st < 0 || ret == 0 {
+        return 0;
+    }
+    let base = buf.as_ptr() as *const u8;
+    let (mut off, mut pages) = (0usize, 0u64);
+    loop {
+        if off + std::mem::size_of::<PageFileInfo>() > buf.len() * 8 { break; }
+        let e = unsafe { &*(base.add(off) as *const PageFileInfo) };
+        pages += e.in_use_pages as u64;
+        if e.next == 0 { break; }
+        off += e.next as usize;
+    }
+    pages * 4096
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
