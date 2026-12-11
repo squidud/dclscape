@@ -218,7 +218,7 @@ fn padded_row(bytes: u32) -> u32 {
 
 impl Gpu {
     pub fn new(width: u32, height: u32, budget: u64) -> anyhow::Result<Gpu> {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN | wgpu::Backends::DX12, ..Default::default() });
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL, ..Default::default() });
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: None }))?;
         let adapter_name = format!("{} ({:?})", adapter.get_info().name, adapter.get_info().backend);
         let mut limits = adapter.limits();
