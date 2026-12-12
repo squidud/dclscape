@@ -283,6 +283,9 @@ pub struct Gpu {
     /// camera body: stage A (lens, exposure) into cam_a, stage B (sensor, encode) into the frame
     cam_a_pipeline: wgpu::RenderPipeline,
     cam_b_pipeline: wgpu::RenderPipeline,
+    /// the camera's last stage into half floats (log and scene-linear output)
+    cam_b16_pipeline: wgpu::RenderPipeline,
+    final16: Option<wgpu::Texture>,
     cam_layout_b: wgpu::BindGroupLayout,
     cam_ubuf: wgpu::Buffer,
     cam_a: wgpu::Texture,
@@ -554,7 +557,7 @@ impl Gpu {
             Self::city_tex(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0u8; 4]),
             Self::city_tex(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0u8; 4]),
         ];
-        let (cam_a_pipeline, cam_b_pipeline, cam_layout_b, cam_ubuf) = Self::make_camera(&device);
+        let (cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, cam_layout_b, cam_ubuf) = Self::make_camera(&device);
         let cam_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("cam"), size: std::mem::size_of::<CamUbo>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let cam_bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &cam_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: cam_buf.as_entire_binding() }] });
         let mk_sampler = |mode: wgpu::AddressMode| device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: mode, address_mode_v: mode, mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, mipmap_filter: wgpu::FilterMode::Linear, ..Default::default() });
@@ -567,7 +570,7 @@ impl Gpu {
         let view_z = tex2d(width, height, wgpu::TextureFormat::Rg32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
         let frame_readback = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (padded_row(width * 4) * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         Ok(Gpu {
-            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
+            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
             targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, fixed: std::sync::atomic::AtomicU64::new(0), draws: 0, clock: 0, origin: DVec3::ZERO,
         })
     }
@@ -876,7 +879,7 @@ impl Gpu {
         (pipeline, star_pipeline, layout, luts, sampler, buf)
     }
 
-    fn make_camera(device: &wgpu::Device) -> (wgpu::RenderPipeline, wgpu::RenderPipeline, wgpu::BindGroupLayout, wgpu::Buffer) {
+    fn make_camera(device: &wgpu::Device) -> (wgpu::RenderPipeline, wgpu::RenderPipeline, wgpu::RenderPipeline, wgpu::BindGroupLayout, wgpu::Buffer) {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("camera"), source: wgpu::ShaderSource::Wgsl(CAMERA_SHADER.into()) });
         let frag = wgpu::ShaderStages::FRAGMENT;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -901,12 +904,13 @@ impl Gpu {
         });
         let a = mk("fs_stage_a", wgpu::TextureFormat::Rgba16Float);
         let b = mk("fs_stage_b", wgpu::TextureFormat::Rgba8Unorm);
+        let b16 = mk("fs_stage_b", wgpu::TextureFormat::Rgba16Float);
         let buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("camera"), size: std::mem::size_of::<CamU>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        (a, b, layout, buf)
+        (a, b, b16, layout, buf)
     }
 
     /// run the camera body over the frame's accumulation into the final frame
-    fn camera_passes(&mut self, enc: &mut wgpu::CommandEncoder, c: &CameraFrame) {
+    fn camera_passes(&mut self, enc: &mut wgpu::CommandEncoder, c: &CameraFrame, out16: bool) {
         // water was applied to accum already (apply_water); then lens blur -> glare -> camera
         let base = unsafe { &*(&self.accum as *const wgpu::Texture) };
         let blurred = if let Some(d) = c.dof.as_ref() {
@@ -959,8 +963,13 @@ impl Gpu {
         let src_a = if glared { &self.glare.as_ref().unwrap().out } else if blurred { &self.dof.as_ref().unwrap().out } else { base };
         let (ba, bb) = (bind(src_a), bind(&self.cam_a));
         let av = self.cam_a.create_view(&Default::default());
-        let fv = self.final_tex.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8Unorm), ..Default::default() });
-        for (view, pipe, b) in [(&av, &self.cam_a_pipeline, &ba), (&fv, &self.cam_b_pipeline, &bb)] {
+        let fv = if out16 {
+            self.final16.as_ref().unwrap().create_view(&Default::default())
+        } else {
+            self.final_tex.create_view(&wgpu::TextureViewDescriptor { format: Some(wgpu::TextureFormat::Rgba8Unorm), ..Default::default() })
+        };
+        let pb = if out16 { &self.cam_b16_pipeline } else { &self.cam_b_pipeline };
+        for (view, pipe, b) in [(&av, &self.cam_a_pipeline, &ba), (&fv, pb, &bb)] {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
             rp.set_pipeline(pipe);
             rp.set_bind_group(0, b, &[]);
@@ -1455,6 +1464,19 @@ impl Gpu {
         out
     }
 
+    /// the finished frame as RGBA half floats (rows top-down): the camera's log or scene-linear
+    /// encoding (mode 1) for 16-bit and EXR output
+    pub fn read_frame16(&mut self, camera: &CameraFrame) -> Vec<u8> {
+        if self.final16.is_none() {
+            self.final16 = Some(self.device.create_texture(&wgpu::TextureDescriptor { label: Some("final16"), size: wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba16Float, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[] }));
+        }
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        self.camera_passes(&mut enc, camera, true);
+        self.queue.submit([enc.finish()]);
+        let t = unsafe { &*(self.final16.as_ref().unwrap() as *const wgpu::Texture) };
+        self.read_f16(t)
+    }
+
     /// the finished frame as RGBA8 (sRGB)
     /// live water on the averaged frame (the app runs it before pre-exposure; it is linear in
     /// the colour, so on the pre-exposed frame with the sun scaled to match); result back in accum
@@ -1527,7 +1549,7 @@ impl Gpu {
         let row = padded_row(self.width * 4);
         let mut enc = self.device.create_command_encoder(&Default::default());
         if let Some(c) = camera {
-            self.camera_passes(&mut enc, c);
+            self.camera_passes(&mut enc, c, false);
         } else {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &final_view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
             rp.set_pipeline(&self.final_pipeline);

@@ -43,6 +43,8 @@ export interface Annotation {
   wireAngle?: number
   /** hidden where something in the scene is in front of it, as if drawn into the space */
   occlude?: boolean
+  /** how the outline is drawn (unset fields: the project's default, then OUTLINE_LOOK) */
+  look?: Partial<OutlineLook>
   /** shown from / until this time on the shot's timeline (s); null = from the start / to the end */
   t0: number | null
   t1: number | null
@@ -50,6 +52,24 @@ export interface Annotation {
 }
 
 export interface LensWarp { distortion: number; mumps: number }
+
+/** an outline's appearance */
+export interface OutlineLook {
+  /** line colour (#rrggbb) */
+  color: string
+  /** line width, x the default */
+  width: number
+  opacity: number
+  /** a dark line under the colour, for contrast on bright skies and roofs */
+  under: boolean
+  dash: 'solid' | 'dashed' | 'dotted'
+  /** soft light around the line, 0-1 */
+  glow: number
+  /** box faces tinted with the colour, 0-1 opacity */
+  fill: number
+}
+export const OUTLINE_LOOK: OutlineLook = { color: '#ffffff', width: 1, opacity: 1, under: true, dash: 'solid', glow: 0, fill: 0 }
+export const outlineLook = (a: Annotation, project?: Partial<OutlineLook>): OutlineLook => ({ ...OUTLINE_LOOK, ...project, ...a.look })
 
 /**
  * Edges of a building's 3D-tile mesh, in metres east / north / up of `origin`
@@ -148,14 +168,73 @@ function ecefLine(ctx: Ctx, a: Vector3, b: Vector3, cam: Camera, w: number, h: n
 }
 
 /** a dark line under a light one: legible over sky and over bright walls */
-function strokeTwice(ctx: Ctx, h: number, selected: boolean, thin: boolean): void {
+function strokeTwice(ctx: Ctx, h: number, selected: boolean, thin: boolean, look: OutlineLook = OUTLINE_LOOK): void {
   ctx.lineJoin = 'round'; ctx.lineCap = 'round'
-  ctx.strokeStyle = thin ? 'rgba(0, 0, 0, 0.35)' : 'rgba(0, 0, 0, 0.45)'
-  ctx.lineWidth = thin ? Math.max(2, h * 0.003) : Math.max(3, h * 0.005)
+  const lw = (thin ? Math.max(1, h * 0.0012) : Math.max(1.5, h * 0.0022)) * look.width
+  const dash = look.dash === 'dashed' ? [lw * 6, lw * 4] : look.dash === 'dotted' ? [0.01, lw * 2.5] : []
+  ctx.setLineDash(dash)
+  if (look.dash === 'dotted') ctx.lineCap = 'round'
+  const a0 = ctx.globalAlpha
+  ctx.globalAlpha = a0 * look.opacity
+  if (look.under) {
+    ctx.strokeStyle = thin ? 'rgba(0, 0, 0, 0.35)' : 'rgba(0, 0, 0, 0.45)'
+    ctx.lineWidth = (thin ? Math.max(2, h * 0.003) : Math.max(3, h * 0.005)) * look.width
+    ctx.stroke()
+  }
+  if (look.glow > 0) {
+    ctx.shadowColor = look.color
+    ctx.shadowBlur = h * 0.02 * look.glow * Math.sqrt(look.width)
+  }
+  ctx.strokeStyle = selected ? '#ffd43b' : look.color
+  ctx.globalAlpha = a0 * look.opacity * (thin ? 0.85 : 0.95)
+  ctx.lineWidth = lw
   ctx.stroke()
-  ctx.strokeStyle = selected ? '#ffd43b' : thin ? 'rgba(255, 255, 255, 0.85)' : 'rgba(255, 255, 255, 0.95)'
-  ctx.lineWidth = thin ? Math.max(1, h * 0.0012) : Math.max(1.5, h * 0.0022)
-  ctx.stroke()
+  ctx.shadowBlur = 0
+  ctx.setLineDash([])
+  ctx.globalAlpha = a0
+}
+
+/** the box's faces, tinted (where the scene isn't in front of them, with a depth map) */
+function fillBox(ctx: Ctx, box: NonNullable<Annotation['box']>, cam: Camera, w: number, h: number, warp: LensWarp, look: OutlineLook, depth: DepthMap | null): void {
+  const { corners, base, top } = box
+  const P = (c: [number, number], alt: number): [number, number] | null => projectGeo(c[0], c[1], alt, cam, w, h, warp)
+  const faces: ([number, number] | null)[][] = []
+  for (let i = 0; i < 4; i++) {
+    const c0 = corners[i], c1 = corners[(i + 1) % 4]
+    faces.push([P(c0, base), P(c1, base), P(c1, top), P(c0, top)])
+  }
+  faces.push(corners.map(c => P(c, top)))
+  const path = new Path2D()
+  for (const f of faces) {
+    if (f.some(p => p == null)) continue
+    path.moveTo(f[0]![0], f[0]![1])
+    for (let i = 1; i < f.length; i++) path.lineTo(f[i]![0], f[i]![1])
+    path.closePath()
+  }
+  ctx.save()
+  ctx.globalAlpha *= look.fill
+  ctx.fillStyle = look.color
+  if (depth != null) {
+    // only where the scene is not nearer than the box's front (a box is convex: its nearest corner)
+    cam.updateMatrixWorld()
+    const inv = cam.matrixWorldInverse
+    let near = Infinity
+    for (const c of corners) for (const alt of [base, top]) near = Math.min(near, -geoToECEF(c[0], c[1], alt, _a).applyMatrix4(inv).z)
+    const mask = new Path2D()
+    const sx = depth.w / w, sy = depth.h / h
+    for (let y = 0; y < depth.h; y++) {
+      let run = -1
+      for (let x = 0; x <= depth.w; x++) {
+        const z = x < depth.w ? depth.z[(y * depth.w + x) * 4] : 0
+        const open = x < depth.w && z > near * 0.97
+        if (open && run < 0) run = x
+        if (!open && run >= 0) { mask.rect(run / sx, h - (y + 1) / sy, (x - run) / sx, 1 / sy + 0.5); run = -1 }
+      }
+    }
+    ctx.clip(mask)
+  }
+  ctx.fill(path, 'nonzero')
+  ctx.restore()
 }
 
 const _o = new Vector3(), _e = new Vector3(), _n = new Vector3(), _u = new Vector3()
@@ -169,6 +248,18 @@ function enu(lon: number, lat: number, alt: number): void {
 }
 const local = (x: number, y: number, z: number, out: Vector3): Vector3 =>
   out.copy(_o).addScaledVector(_e, x).addScaledVector(_n, y).addScaledVector(_u, z)
+
+/** a building box in the world (ECEF): its middle, up / east / north axes, and the radius that holds it */
+export function boxFrame(box: NonNullable<Annotation['box']>): { centre: Vector3; up: Vector3; east: Vector3; north: Vector3; reach: number } {
+  const ring = box.footprint ?? box.corners
+  const lon = ring.reduce((s, p) => s + p[0], 0) / ring.length, lat = ring.reduce((s, p) => s + p[1], 0) / ring.length
+  enu(lon, lat, box.base)
+  const mPerLon = 111320 * Math.cos(lat * Math.PI / 180), mPerLat = 110540
+  let R = 0
+  for (const g of ring) R = Math.max(R, Math.hypot((g[0] - lon) * mPerLon, (g[1] - lat) * mPerLat))
+  const H = box.top - box.base
+  return { centre: _o.clone().addScaledVector(_u, H / 2), up: _u.clone(), east: _e.clone(), north: _n.clone(), reach: Math.hypot(R + 2, H / 2 + 3) }
+}
 
 /** does any visible annotation at time t need the scene's depth? */
 export function needsDepth(list: Annotation[], t: number): boolean {
@@ -229,7 +320,7 @@ function textBox(ctx: Ctx, x: number, y: number, a: Annotation, s: number, align
  * Draw the annotations visible at time `t` into a w×h frame seen through `cam`.
  * Sizes are fractions of the frame height, so the viewport and a 4K render match.
  */
-export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, warp: LensWarp, t: number, list: Annotation[], selected?: string | null, depth?: DepthMap | null): void {
+export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, warp: LensWarp, t: number, list: Annotation[], selected?: string | null, depth?: DepthMap | null, lookDefault?: Partial<OutlineLook>): void {
   cam.updateMatrixWorld()
   const s = h * 0.024
   for (const a of list) {
@@ -240,6 +331,8 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
     if (a.box != null) {
       const { corners, base, top, wire } = a.box
       const dm = a.occlude === true ? depth ?? null : null
+      const look = outlineLook(a, lookDefault)
+      if (look.fill > 0 && (a.outline ?? 'box') === 'box') fillBox(ctx, a.box, cam, w, h, warp, look, dm)
       ctx.beginPath()
       if (a.outline === 'wire' && wire != null) {
         enu(wire.origin[0], wire.origin[1], wire.origin[2])
@@ -248,7 +341,7 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
           if (sg[i + 6] < min) continue
           ecefLine(ctx, local(sg[i], sg[i + 1], sg[i + 2], _a), local(sg[i + 3], sg[i + 4], sg[i + 5], _b), cam, w, h, warp, dm, 1)
         }
-        strokeTwice(ctx, h, a.id === selected, true)
+        strokeTwice(ctx, h, a.id === selected, true, look)
       } else {
         for (let i = 0; i < 4; i++) {
           const c0 = corners[i], c1 = corners[(i + 1) % 4]
@@ -256,7 +349,7 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
           ecefLine(ctx, geoToECEF(c0[0], c0[1], top, _a), geoToECEF(c1[0], c1[1], top, _b), cam, w, h, warp, dm, 10)
           ecefLine(ctx, geoToECEF(c0[0], c0[1], base, _a), geoToECEF(c0[0], c0[1], top, _b), cam, w, h, warp, dm, 10)
         }
-        strokeTwice(ctx, h, a.id === selected, false)
+        strokeTwice(ctx, h, a.id === selected, false, look)
       }
     }
     const p = projectGeo(a.lon, a.lat, a.alt, cam, w, h, warp)

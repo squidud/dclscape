@@ -24,7 +24,11 @@ const build = t => {
 }
 
 if (triple === 'universal-apple-darwin') {
-  const parts = ['aarch64-apple-darwin', 'x86_64-apple-darwin'].map(build)
+  // a universal build compiles the app once per architecture, and each pass looks for its own
+  // dcl-engine-<arch>; the bundle then takes the universal one
+  const arches = ['aarch64-apple-darwin', 'x86_64-apple-darwin']
+  const parts = arches.map(build)
+  arches.forEach((t, i) => copyFileSync(parts[i], join(outDir, `dcl-engine-${t}`)))
   execFileSync('lipo', ['-create', '-output', dest, ...parts], { stdio: 'inherit' })
 } else {
   copyFileSync(build(triple), dest)

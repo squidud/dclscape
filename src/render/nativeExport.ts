@@ -35,7 +35,7 @@ export function engineSupport(format: string): string | null {
   if (src.type !== 'google' && src.type !== 'ion') return 'only for Google 3D Tiles (directly or through Cesium ion)'
   if (src.type === 'google' && src.googleKey === '') return 'needs a Google Maps key'
   if (src.type === 'ion' && src.ionToken === '') return 'needs a Cesium ion token'
-  if (format !== 'mp4' && format !== 'png8' && format !== 'jpg') return 'for MP4, 8-bit PNG and JPEG for now'
+  if (!['mp4', 'png8', 'jpg', 'mp4-log', 'png16-log', 'exr'].includes(format)) return 'not for this format yet'
   return null
 }
 
@@ -264,8 +264,8 @@ export async function lookOf(time: number, up: EngineUploads): Promise<Any> {
 }
 
 /** follow a running engine job: resolves when frame `f` is on disk (or throws with the engine's error) */
-export async function waitForFrame(base: string, f: number, signal: AbortSignal, onStatus: (s: string) => void): Promise<Blob> {
-  const name = `frame_${String(f).padStart(4, '0')}.png`
+export async function waitForFrame(base: string, f: number, signal: AbortSignal, onStatus: (s: string) => void, ext = 'png'): Promise<Blob> {
+  const name = `frame_${String(f).padStart(4, '0')}.${ext}`
   for (;;) {
     if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
     const r = await fetch(`${base}/out/${name}`)

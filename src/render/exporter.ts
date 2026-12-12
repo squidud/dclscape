@@ -10,7 +10,7 @@
 import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_VERY_HIGH, canEncodeVideo } from 'mediabunny'
 import { groundStatus } from './GroundTraffic'
 import { Scheduler } from '3d-tiles-renderer/core'
-import { HalfFloatType, PerspectiveCamera, type Camera, type WebGLRenderTarget } from 'three'
+import { DataTexture, DataUtils, FloatType, HalfFloatType, RGBAFormat, PerspectiveCamera, type Camera, type WebGLRenderTarget } from 'three'
 import { EXRExporter, ZIP_COMPRESSION } from 'three/addons/exporters/EXRExporter.js'
 
 import { getState } from '../state/store'
@@ -143,7 +143,7 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
   labelDepthWanted = burnLabels || labelPass ? labels : []
   const drawLabels = (ctx: OffscreenCanvasRenderingContext2D): void => {
     const cp = passRefs.current?.camera.params
-    drawAnnotations(ctx, w, h, labelCam, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0 }, labelTime, labels, null, labelDepth)
+    drawAnnotations(ctx, w, h, labelCam, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0 }, labelTime, labels, null, labelDepth, st.project.outlineLook)
   }
 
   if (opts.still === true) return makeStillSink(opts, w, h, fps, name, credit, burn, fmt, burnLabels ? drawLabels : null)
@@ -205,9 +205,8 @@ Labels: ${name}.labels.#####.png, transparent, the same frames (straight alpha).
       write: async (frame, px) => {
         // EXRExporter reads from a render target; upload via a texture copy
         // is avoided by re-reading the encode target directly (see below).
-        void px
         const labelsDone = writeLabels(frame)
-        const data = await exporter.parse(runtime.gl!, exportTargets.out!, { type: HalfFloatType, compression: ZIP_COMPRESSION })
+        const data = await exrData(exporter, px, w, h)
         await writeFile(`${name}.${pad(frame)}.exr`, new Blob([data as BlobPart], { type: 'image/x-exr' }))
         await labelsDone
       },
@@ -265,6 +264,13 @@ const FILE_KINDS: Record<string, { desc: string; mime: string }> = {
   exr: { desc: 'OpenEXR image', mime: 'image/x-exr' },
 }
 
+/** the frame as EXR: from the encode target (browser render) or the pixels given (native engine) */
+async function exrData(exporter: EXRExporter, px: Float32Array, w: number, h: number): Promise<Uint8Array> {
+  if (!exactPixels) return await exporter.parse(runtime.gl!, exportTargets.out!, { type: HalfFloatType, compression: ZIP_COMPRESSION })
+  const tex = new DataTexture(px, w, h, RGBAFormat, FloatType)
+  return await exporter.parse(tex, { type: HalfFloatType, compression: ZIP_COMPRESSION })
+}
+
 /** Single-frame sink: encode the frame and offer one save dialog. */
 function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string, burn: boolean, fmt: { id: string; name: string }, drawLabels: ((ctx: OffscreenCanvasRenderingContext2D) => void) | null): Sink {
   let blob: Blob | null = null
@@ -273,7 +279,7 @@ function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, n
   return {
     write: async (_frame, px) => {
       if (opts.format === 'exr') {
-        const data = await new EXRExporter().parse(runtime.gl!, exportTargets.out!, { type: HalfFloatType, compression: ZIP_COMPRESSION })
+        const data = await exrData(new EXRExporter(), px, w, h)
         blob = new Blob([data as BlobPart], { type: 'image/x-exr' })
         fname = `${name}_${tc(opts.start)}.exr`
       } else if (opts.format === 'png16-log') {
@@ -858,6 +864,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   const credits = [runtime.attribution, runtime.osmCredit].filter(s => s !== '').join(' · ')
   const credit = credits !== '' ? `Map data: ${credits}` : ''
   const sink = await makeSink(opts, w, h, fps, name, credit)
+  const isLog = opts.format === 'mp4-log' || opts.format === 'png16-log' || opts.format === 'exr'
   const S = Math.max(1, opts.motionSamples)
 
   // record at a small size with the same shape (the view, lens and exposure match the export)
@@ -900,13 +907,31 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
       step(1000 / fps)
       step(1000 / fps) // let the meter's async read land
+      if (f === 0) {
+        // the meter reads the frame asynchronously: on frame 0 wait until two reads agree, so the
+        // shot's exposure is settled before it is recorded (just after a load it can be a stop off)
+        let prev = runtime.exposure?.scale ?? 0
+        for (let i = 0; i < 40; i++) {
+          step(1000 / fps)
+          await sleep(30)
+          const cur = runtime.exposure?.scale ?? 0
+          if (prev > 0 && Math.abs(cur / prev - 1) < 0.005) break
+          prev = cur
+        }
+      }
       runtime.exportWarm = false
       const c = runtime.camera as PerspectiveCamera
       c.updateMatrixWorld()
       labelCams.push({ m: Array.from(c.matrixWorld.elements), p: Array.from(c.projectionMatrix.elements), t })
       if (f === 0) vfov = c.getEffectiveFOV()
       atmosphere.push(NE.atmosphereOf(t, fps))
-      looks.push(await NE.lookOf(t, up))
+      const look = await NE.lookOf(t, up)
+      // log and EXR: the camera's log (or, for EXR, scene-linear) encoding, as half floats
+      if (isLog) {
+        look.mode = 1
+        if (opts.format === 'exr') { look.curve = 0; look.gamut = [1, 0, 0, 0, 1, 0, 0, 0, 1] }
+      }
+      looks.push(look)
       const subCams: number[][] = []
       for (let s = 0; s < S; s++) {
         runtime.exportTime = subs[s]
@@ -929,6 +954,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       atmosphere, camera_look: looks, glare_assets: up.glareAssets(), city_maps: cityMaps, stars_file: 'embedded', cloud_assets: 'embedded',
       precip_seeds: precipSeeds, traffic: trafficDir == null ? null : { dir: trafficDir },
       label_depth: labelDepthWanted.length > 0 ? [Math.ceil(w / 2), Math.ceil(h / 2)] : null,
+      encoded_hdr: isLog,
     }
     const src = project.source
     const auth = src.type === 'ion' ? { ion_token: src.ionToken, ion_asset: src.ionAsset || '2275207' } : { key: src.googleKey }
@@ -946,15 +972,24 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       const blob = await NE.waitForFrame(base, f, signal, s => {
         const stage = /settle/.test(s) ? 'Streaming tiles' : 'Rendering'
         onProgress({ frame: f, total, stage: `${stage} (native engine)`, eta: f > 0 ? ((performance.now() - tr) / 1000 / f) * (total - f) : 0 })
-      })
-      const bmp = await createImageBitmap(blob)
-      ctx.drawImage(bmp, 0, 0)
-      bmp.close()
-      const d = ctx.getImageData(0, 0, w, h).data
-      // the sinks take rows bottom-up as floats (as read back from a render target)
-      for (let y = 0; y < h; y++) {
-        const so = y * w * 4, dO = (h - 1 - y) * w * 4
-        for (let x = 0; x < w * 4; x++) px[dO + x] = d[so + x] / 255
+      }, isLog ? 'f16' : 'png')
+      if (isLog) {
+        // half floats, rows top-down
+        const d = new Uint16Array(await blob.arrayBuffer())
+        for (let y = 0; y < h; y++) {
+          const so = y * w * 4, dO = (h - 1 - y) * w * 4
+          for (let x = 0; x < w * 4; x++) px[dO + x] = DataUtils.fromHalfFloat(d[so + x])
+        }
+      } else {
+        const bmp = await createImageBitmap(blob)
+        ctx.drawImage(bmp, 0, 0)
+        bmp.close()
+        const d = ctx.getImageData(0, 0, w, h).data
+        // the sinks take rows bottom-up as floats (as read back from a render target)
+        for (let y = 0; y < h; y++) {
+          const so = y * w * 4, dO = (h - 1 - y) * w * 4
+          for (let x = 0; x < w * 4; x++) px[dO + x] = d[so + x] / 255
+        }
       }
       const lc = labelCams[f]
       labelCam.matrixWorld.fromArray(lc.m)
@@ -965,7 +1000,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       labelDepth = needsDepth(labelDepthWanted, labelTime) ? await NE.readDepth(base, f, Math.ceil(w / 2), Math.ceil(h / 2)) : null
       await sink.write(f, px, w, h)
       const nm = `frame_${String(f).padStart(4, '0')}`
-      void fetch(`${base}/out/${nm}.png`, { method: 'DELETE' })
+      void fetch(`${base}/out/${nm}.${isLog ? 'f16' : 'png'}`, { method: 'DELETE' })
       void fetch(`${base}/out/${nm}.depth`, { method: 'DELETE' })
       const el = (performance.now() - tr) / 1000
       onProgress({ frame: f + 1, total, stage: 'Rendering (native engine)', eta: (el / (f + 1)) * (total - f - 1), preview: f % 6 === 0 ? previewURL(px, w, h) : undefined })

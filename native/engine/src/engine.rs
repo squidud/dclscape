@@ -85,6 +85,10 @@ pub struct Job {
     /// the bottom, metres along the view axis, 1e9 for sky
     #[serde(default)]
     pub label_depth: Option<[u32; 2]>,
+    /// write the camera's half-float output (frame_NNNN.f16: RGBA half floats, rows top-down;
+    /// log or scene-linear, set by the frame's camera look) instead of the PNG
+    #[serde(default)]
+    pub encoded_hdr: bool,
     /// the camera body per frame, recorded from the app (frames entries; the last is reused).
     /// None = plain linear output, clipped
     #[serde(default)]
@@ -1519,7 +1523,14 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             let p = format!("{}/frame_{:04}.depth", job.out_dir, f);
             saves.0.push(std::thread::spawn(move || save_whole(&p, bytemuck::cast_slice::<f32, u8>(&z))));
         }
-        let rgba = g.read_frame(look.as_ref());
+        if job.encoded_hdr {
+            if let Some(l) = look.as_ref() {
+                let raw = g.read_frame16(l);
+                let p = format!("{}/frame_{:04}.f16", job.out_dir, f);
+                saves.0.push(std::thread::spawn(move || save_whole(&p, &raw)));
+            }
+        }
+        let rgba = if job.encoded_hdr { Vec::new() } else { g.read_frame(look.as_ref()) };
         if job.hdr {
             let raw = g.read_accum();
             let p = format!("{}/frame_{:04}.rgba16f", job.out_dir, f);
@@ -1529,14 +1540,14 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         // written in the background; joined before the job ends (the job runs in its own process
         // now, which exits right after DONE - Mac run 9 lost frame_0011.png half written)
         saves.0.retain(|h| !h.is_finished());
-        saves.0.push(std::thread::spawn(move || {
+        if !rgba.is_empty() { saves.0.push(std::thread::spawn(move || {
             // written under a temporary name and renamed: the app reads frames while the job runs
             let tmp = format!("{path}.part.png");
             match image::save_buffer(&tmp, &rgba, w, h, image::ColorType::Rgba8) {
                 Ok(()) => { if let Err(e) = std::fs::rename(&tmp, &path) { eprintln!("could not save {path}: {e}"); } }
                 Err(e) => eprintln!("could not save {path}: {e}"),
             }
-        }));
+        })); }
         let s = format!(
             "FRAME {f}: total {:.1}s | settle {:.1}s (net {} MB / {} req) | tiles {} -> drawn {} (occluders {}, visible {}, cull passes {}) | decode {:.1}s ({} tiles) | cull {:.1}s | textures {:.1}s | upload {:.1}s ({} tiles) | render {:.1}s | pieces {} | GPU {} MB | RAM decoded {} MB + mips {} MB | disk {} MB | failed {} (retried {}) | index {} nodes, {} MB RAM + {} MB URLs on disk | VRAM real {} MB of {} MB allowed, tile limit now {} MB, out-of-memory retries {}, clean restarts {}",
             t_frame.elapsed().as_secs_f64(), t_settle,

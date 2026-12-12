@@ -36,7 +36,7 @@ import { LOCATIONS } from '../lib/locations'
 import { LEGACY_SHAKE_TO_RIG } from '../sim/rigs'
 import type { ExportOptions } from '../render/exporter'
 import type { PlacedLife } from '../sim/traffic'
-import type { Annotation } from '../render/annotations'
+import type { Annotation, OutlineLook } from '../render/annotations'
 import { getSettings } from './settings'
 
 export type SourceType = 'google' | 'ion' | 'url' | 'splat'
@@ -131,6 +131,8 @@ export interface Project {
   placedLife: PlacedLife[]
   /** labels, callouts, titles and building boxes anchored in the scene (drawn into renders) */
   annotations: Annotation[]
+  /** how building outlines are drawn unless an outline sets its own */
+  outlineLook?: Partial<OutlineLook>
   /** draw the labels into MP4 / 8-bit PNG / JPEG renders */
   labelsBurn: boolean
   /** image sequences: also write the labels as a transparent PNG pass (EXR and log always get one instead of burning) */

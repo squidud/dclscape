@@ -21,7 +21,7 @@ import { SPECIES, flockSizeRange, type PlacedLife } from '../sim/traffic'
 import { AIRCRAFT_TYPES, cancelPlacing, startPlacing } from './lifePlacement'
 import { groundStatus } from '../render/GroundTraffic'
 import { captureWireframe, removeAnnotation, updateAnnotation } from './annotationActions'
-import type { AnnotationStyle } from '../render/annotations'
+import { outlineLook, type Annotation, type AnnotationStyle, type OutlineLook } from '../render/annotations'
 
 export function useRuntime(): typeof runtime {
   const [, force] = useState(0)
@@ -475,6 +475,25 @@ const GroundTrafficSection: FC = () => {
 const STYLES: { value: AnnotationStyle; label: string }[] = [
   { value: 'callout', label: 'Callout' }, { value: 'pin', label: 'Pin' }, { value: 'title', label: 'Title' },
 ]
+const DASHES: { value: OutlineLook['dash']; label: string }[] = [{ value: 'solid', label: 'Solid' }, { value: 'dashed', label: 'Dashed' }, { value: 'dotted', label: 'Dotted' }]
+/** an outline's appearance; "Make default" sets the project's default for every outline without its own */
+const OutlineLookRows: FC<{ a: Annotation }> = ({ a }) => {
+  const def = useStore(s => s.project.outlineLook)
+  const set = useStore(s => s.set)
+  const look = outlineLook(a, def)
+  const put = (patch: Partial<OutlineLook>, history = true): void => updateAnnotation(a.id, { look: { ...a.look, ...patch } }, history)
+  return <>
+    <Row label="Line colour"><div className="btnrow tight"><input type="color" aria-label="Outline colour" value={look.color} onChange={e => put({ color: e.target.value }, false)} />
+      {a.look != null && <button title="Use the project's default look" onClick={() => updateAnnotation(a.id, { look: undefined })}>Reset</button>}
+      <button title="Every outline without its own look uses this one" onClick={() => { set(p => ({ outlineLook: { ...look }, annotations: (p.annotations ?? []).map(x => (x.id === a.id ? { ...x, look: undefined } : x)) })) }}>Make default</button></div></Row>
+    <Row label="Line width"><Slider value={look.width} min={0.25} max={6} step={0.05} log onChange={v => put({ width: v }, false)} format={v => `${v.toFixed(2)}×`} /></Row>
+    <Row label="Opacity"><Slider value={look.opacity} min={0} max={1} step={0.01} onChange={v => put({ opacity: v }, false)} format={v => `${Math.round(v * 100)}%`} /></Row>
+    <Row label="Line style"><Segmented value={look.dash} onChange={v => put({ dash: v as OutlineLook['dash'] })} options={DASHES} /></Row>
+    <Row label="Dark under-line" hint="A dark line under the colour, so it reads on bright skies and roofs"><Toggle value={look.under} onChange={b => put({ under: b })} /></Row>
+    <Row label="Glow"><Slider value={look.glow} min={0} max={1} step={0.01} onChange={v => put({ glow: v }, false)} format={v => `${Math.round(v * 100)}%`} /></Row>
+    {(a.outline ?? 'box') === 'box' && <Row label="Tint faces" hint="Fill the box's sides and top with the line colour"><Slider value={look.fill} min={0} max={0.8} step={0.01} onChange={v => put({ fill: v }, false)} format={v => `${Math.round(v * 100)}%`} /></Row>}
+  </>
+}
 const OUTLINES: { value: 'box' | 'wire'; label: string }[] = [{ value: 'box', label: 'Box' }, { value: 'wire', label: 'Wireframe' }]
 const LabelsSection: FC = () => {
   const list = useStore(s => s.project.annotations) ?? []
@@ -504,11 +523,12 @@ const LabelsSection: FC = () => {
           <Row label="Until">
             <div className="btnrow tight"><span className="mono">{a.t1 == null ? 'end' : formatTime(a.t1)}</span><button onClick={() => updateAnnotation(a.id, { t1: getState().ui.time })}>Playhead</button>{a.t1 != null && <button onClick={() => updateAnnotation(a.id, { t1: null })}>Clear</button>}</div>
           </Row>
-          {a.box != null && <Row label="Outline" hint="Box: a box around the building's footprint. Wireframe: the edges of the building's own 3D model."><Segmented value={a.outline ?? 'box'} onChange={v => { if (v === 'wire' && a.box?.wire == null) captureWireframe(a.id); else updateAnnotation(a.id, { outline: v as 'box' | 'wire' }) }} options={OUTLINES} /></Row>}
+          {a.box != null && <Row label="Outline" hint="Box: a box around the building's footprint. Wireframe: the edges of the building's own 3D model."><Segmented value={a.outline ?? 'box'} onChange={v => { if (v === 'wire' && a.box?.wire == null) void captureWireframe(a.id); else updateAnnotation(a.id, { outline: v as 'box' | 'wire' }) }} options={OUTLINES} /></Row>}
           {a.box != null && a.outline === 'wire' && <>
             <Row label="Edges" hint="Only edges where the model's faces meet at more than this angle. Lower shows more of the mesh."><Slider value={a.wireAngle ?? 25} min={0} max={80} step={1} onChange={v => updateAnnotation(a.id, { wireAngle: v }, false)} format={v => `> ${Math.round(v)}°`} /></Row>
-            <Row label="Model" hint="The wireframe is taken from the map detail loaded when it was captured. Move the view closer to the building and recapture for finer edges."><div className="btnrow tight"><span className="mono">{Math.round((a.box.wire?.seg.length ?? 0) / 7).toLocaleString()} edges</span><button onClick={() => captureWireframe(a.id)}>Recapture</button></div></Row>
+            <Row label="Model" hint="Captured from the building's 3D model at full map detail (loaded for the capture, wherever the view is). Recapture if the map changed."><div className="btnrow tight"><span className="mono">{Math.round((a.box.wire?.seg.length ?? 0) / 7).toLocaleString()} edges</span><button onClick={() => void captureWireframe(a.id)}>Recapture</button></div></Row>
           </>}
+          {a.box != null && <OutlineLookRows a={a} />}
           {a.box != null && <Row label="Behind objects" hint="Hide the lines wherever something in the scene is in front of them (including the building itself), so the outline looks drawn into the space."><Toggle value={a.occlude ?? false} onChange={b => updateAnnotation(a.id, { occlude: b })} /></Row>}
           {a.box != null && (a.outline ?? 'box') === 'box' && <Row label="Box height"><Slider value={a.box.top - a.box.base} min={3} max={600} log onChange={v => updateAnnotation(a.id, { box: { ...a.box!, top: a.box!.base + v }, alt: a.box!.base + v }, false)} format={v => `${Math.round(v)} m`} /></Row>}
         </div>
