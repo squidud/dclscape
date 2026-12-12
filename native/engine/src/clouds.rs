@@ -8,6 +8,8 @@ use serde::Deserialize;
 
 pub const COMMON: &str = include_str!("clouds_common.wgsl");
 pub const LIGHT: &str = include_str!("clouds_light.wgsl");
+/// cloud shadow map lookups (the light pass and the water)
+pub const GROUND: &str = include_str!("clouds_ground.wgsl");
 const SHADOW: &str = include_str!("cloud_shadow.wgsl");
 
 #[repr(C)]
@@ -148,7 +150,12 @@ pub struct CloudsJob {
     pub shadow_map_size: u32,
     /// the AP effect's shadowRadius
     pub ap_shadow_radius: f64,
+    /// test switch: false leaves out the clouds' shadows on the ground (default true)
+    #[serde(default = "yes")]
+    pub ground_shadows: bool,
 }
+
+fn yes() -> bool { true }
 
 fn m4(v: &[f64]) -> DMat4 { if v.len() == 16 { DMat4::from_cols_slice(v) } else { DMat4::IDENTITY } }
 fn f4(a: [f64; 4]) -> [f32; 4] { [a[0] as f32, a[1] as f32, a[2] as f32, a[3] as f32] }
@@ -170,7 +177,7 @@ pub fn uniforms(c: &CloudsJob, origin: DVec3, width: u32, height: u32, vfov: f64
     let px_angle = 2.0 * (vfov / 2.0).tan() / height as f64;
     CloudsU {
         alt_corr: f3(c.altitude_correction, c.bottom_radius),
-        misc0: [c.coverage as f32, c.scattering_coefficient as f32, c.absorption_coefficient as f32, 1.0],
+        misc0: [c.coverage as f32, c.scattering_coefficient as f32, c.absorption_coefficient as f32, if c.ground_shadows { 1.0 } else { 2.0 }],
         lw: [c.local_weather_repeat[0] as f32, c.local_weather_repeat[1] as f32, c.local_weather_offset[0] as f32, c.local_weather_offset[1] as f32],
         shape_rep: f3(c.shape_repeat, c.turbulence_displacement),
         shape_off: f3(c.shape_offset, c.mip_level_scale),

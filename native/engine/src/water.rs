@@ -38,8 +38,10 @@ pub struct Water {
 }
 
 impl Water {
-    pub fn new(device: &wgpu::Device, w: u32, h: u32) -> Water {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+    pub fn new(device: &wgpu::Device, w: u32, h: u32, clouds_layout: &wgpu::BindGroupLayout) -> Water {
+        // the clouds' shadow map lookups dim the sun glint under clouds (group 1, as in the light pass)
+        let src = format!("{SHADER}\n{}\n{}", crate::clouds::COMMON, crate::clouds::GROUND);
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("water"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let frag = wgpu::ShaderStages::FRAGMENT;
         let tex = |b: u32, filterable: bool| wgpu::BindGroupLayoutEntry { binding: b, visibility: frag, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None };
         let depth = |b: u32| wgpu::BindGroupLayoutEntry { binding: b, visibility: frag, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None };
@@ -55,7 +57,7 @@ impl Water {
                 depth(6),
             ],
         });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&layout, clouds_layout], push_constant_ranges: &[] });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("water"),
             layout: Some(&pl),
@@ -77,7 +79,7 @@ impl Water {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, frame: &wgpu::TextureView, vz: &wgpu::TextureView, water_map: &wgpu::TextureView, sh0: &wgpu::TextureView, sh1: &wgpu::TextureView, u: &WaterU) {
+    pub fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, frame: &wgpu::TextureView, vz: &wgpu::TextureView, water_map: &wgpu::TextureView, sh0: &wgpu::TextureView, sh1: &wgpu::TextureView, clouds: &wgpu::BindGroup, u: &WaterU) {
         queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(u));
         fn tv(b: u32, v: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> { wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::TextureView(v) } }
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -97,6 +99,7 @@ impl Water {
         let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("water"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &ov, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
         rp.set_pipeline(&self.pipeline);
         rp.set_bind_group(0, &bg, &[]);
+        rp.set_bind_group(1, clouds, &[]);
         rp.draw(0..3, 0..1);
     }
 }

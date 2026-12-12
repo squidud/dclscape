@@ -288,6 +288,7 @@ function patch<T extends MeshStandardMaterial>(m: T, o: Patch): T {
     }
   }
   m.customProgramCacheKey = () => `veh-${o.instanceColor ? 1 : 0}${o.sunVis ? 1 : 0}`
+  m.userData.nativePatch = o // read by nativeTraffic.ts
   return m
 }
 
@@ -358,10 +359,19 @@ function shadowMaterial(): MeshBasicMaterial {
   g.putImageData(img, 0, 0)
   const tex = new CanvasTexture(c)
   const m = new MeshBasicMaterial({ color: 0x000000, alphaMap: tex, transparent: true, depthWrite: false, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 })
+  // each decal's strength rides in its instance colour's r. three only defines
+  // USE_INSTANCING_COLOR in the vertex shader, so it is passed on in a varying of our own
+  // (testing that define in the fragment shader silently skipped it: every decal drew at
+  // full alpha, near-black, even inside building shadow).
   m.onBeforeCompile = sh => {
-    sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', '#ifdef USE_INSTANCING_COLOR\ndiffuseColor.a *= vColor.r;\n#endif\ndiffuseColor.rgb = vec3(0.0);')
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying float vShadowK;')
+      .replace('#include <color_vertex>', '#include <color_vertex>\n#ifdef USE_INSTANCING_COLOR\nvShadowK = instanceColor.r;\n#else\nvShadowK = 1.0;\n#endif')
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vShadowK;')
+      .replace('#include <color_fragment>', 'diffuseColor.a *= vShadowK;\ndiffuseColor.rgb = vec3(0.0);')
   }
-  m.customProgramCacheKey = () => 'veh-shadow'
+  m.customProgramCacheKey = () => 'veh-shadow-k'
   return m
 }
 
@@ -386,6 +396,8 @@ function makeFleet(model: Model, lod1Geo: BufferGeometry, mats: MeshStandardMate
     lamps.instanceMatrix = lod0.instanceMatrix
     lamps.setColorAt(0, new Color(0, 0, 0))
   }
+  lod0.userData.native = 'lit'; lod1.userData.native = 'lit'
+  if (lamps != null) lamps.userData.native = 'lamp'
   for (const m of [lod0, lod1, lamps]) {
     if (m == null) continue
     m.frustumCulled = false
@@ -503,6 +515,9 @@ function depthLift(d2Horizontal: number): number {
   return Math.min(1.5, 0.03 + z2 * 6e-7 / Math.max(0.05, near))
 }
 
+/** The vehicles' light sources, for the native renderer (nativeTraffic.ts). */
+export const vehicleLight: { sun: SunDirectionalLight | null; sky: SkyLightProbe | null; env: WebGLRenderTarget | null; envVersion: number } = { sun: null, sky: null, env: null, envVersion: 0 }
+
 const NEAR_CAR = 320 // m: detailed models within this distance
 const NEAR_RAIL = 900
 const SHADOW_DIST = 600
@@ -521,7 +536,7 @@ export const GroundTraffic: FC = () => {
   }), [mats, lampMat, group])
   const shadows = useMemo(() => {
     const geo = new PlaneGeometry(1, 1)
-    const mk = (): InstancedMesh => { const m = new InstancedMesh(geo, shadowMat, 6000); m.frustumCulled = false; m.count = 0; m.setColorAt(0, new Color(1, 1, 1)); m.renderOrder = -1; group.add(m); return m }
+    const mk = (): InstancedMesh => { const m = new InstancedMesh(geo, shadowMat, 6000); m.frustumCulled = false; m.count = 0; m.setColorAt(0, new Color(1, 1, 1)); m.renderOrder = -1; m.userData.native = 'decal'; group.add(m); return m }
     return { ao: mk(), sun: mk(), nAo: 0, nSun: 0 }
   }, [shadowMat, group])
   const pmrem = useMemo(() => new PMREMGenerator(gl), [gl])
@@ -676,7 +691,9 @@ export const GroundTraffic: FC = () => {
       envRT.current?.dispose()
       envRT.current = rt
       for (const m of mats.lit) { m.envMap = rt.texture; if (first) m.needsUpdate = true }
+      vehicleLight.envVersion++
     }
+    vehicleLight.sun = sunL; vehicleLight.sky = sky; vehicleLight.env = envRT.current
     mats.litGlass.emissiveIntensity = runtime.sunElevation < 4 ? 60 * CD_TO_UNITS * Math.min(1, (4 - runtime.sunElevation) / 8) : 0
 
     // --- refine heights (and sun visibility) from the tiles: nearest vertices first ---

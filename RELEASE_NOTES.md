@@ -1,3 +1,7 @@
+- Building outlines can trace the building's own 3D model (Outline: Wireframe, with an Edges slider and a Recapture button for finer detail), and a Behind objects option hides outline lines wherever something in the scene is in front of them.
+- City lights now work at full night: windows and street light were missing because they read the already-darkened image; they now use the buildings' daytime colours.
+- Sun sparkle on water fades under cloud shadows instead of shining through them.
+- Car shadows are drawn at their intended strength: lighter contact shadows, and sun shadows that fade inside building shadow and with distance (they were all near-black).
 - New welcome walkthrough: what each part of the workspace does, with its keys, and a hands-on First Shot Tutorial (Help menu) that lights up the real controls and moves on as you pick a place, frame, key, play and export.
 - Fixed exports failing at Ultra detail with "The tile cache cannot hold the smallest render region" (the sun-shadow camera asked for full map detail over kilometres at a low sun).
 - Ultra exports split oversized views straight away instead of filling the tile cache first: about 100 s faster on a heavy 4K first frame.

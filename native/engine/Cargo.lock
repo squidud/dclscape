@@ -321,6 +321,7 @@ dependencies = [
  "crossbeam-channel",
  "draco-core",
  "glam",
+ "half",
  "image",
  "libmimalloc-sys",
  "metal",

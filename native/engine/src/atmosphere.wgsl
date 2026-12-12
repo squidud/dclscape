@@ -88,6 +88,20 @@ struct Atmos {
   sh_far: vec4<f32>,
   // x: STBN slice (the sub-frame) for the clouds
   cloud: vec4<f32>,
+  // --- fallen snow (the app's SnowEffect) ---
+  // x: amount (0 = none), y: radians per pixel
+  snow: vec4<f32>,
+  // rows of world -> the noise frame's ENU (a fixed 0.1 degree cell), and its origin relative to the frame origin
+  snow0: vec4<f32>,
+  snow1: vec4<f32>,
+  snow2: vec4<f32>,
+  snow_rel: vec4<f32>,
+  // --- lightning (the app's LightningPass comp): xyz world direction to the flash's glow, w ground lux
+  flash0: vec4<f32>,
+  // x sky glow cd/m^2, y sky fill cd/m^2, z cdUnits
+  flash1: vec4<f32>,
+  // xyz the up direction at the camera
+  up: vec4<f32>,
 }
 @group(0) @binding(14) var water_map: texture_2d<f32>;
 @group(0) @binding(12) var shadow0: texture_depth_2d;
@@ -145,6 +159,71 @@ fn ground_at(uv: vec2<f32>) -> vec4<f32> {
   let v01 = textureLoad(ground_map, vec2<i32>(a.x, b.y), 0); let v11 = textureLoad(ground_map, b, 0);
   return mix(mix(v00, v10, t.x), mix(v01, v11, t.x), t.y);
 }
+@group(0) @binding(15) var road_map: texture_2d<f32>;
+
+// ---- fallen snow: a port of the app's SnowEffect. Whitens the photo colour before it is
+// lit, on upward surfaces, broken up by world-anchored noise; not on open water, mapped
+// roads (plowed: wet, a little darker) or half of the tree canopy ----
+fn s_hash(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453); }
+fn s_noise(p: vec2<f32>) -> f32 {
+  let i = floor(p); let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(s_hash(i), s_hash(i + vec2<f32>(1.0, 0.0)), u.x), mix(s_hash(i + vec2<f32>(0.0, 1.0)), s_hash(i + vec2<f32>(1.0, 1.0)), u.x), u.y) * 2.0 - 1.0;
+}
+// `rel` the surface point (frame-relative), `nw` its world normal, `wm` the water mask
+fn snow_albedo(albedo: vec3<f32>, rel: vec3<f32>, nw: vec3<f32>, wm: f32) -> vec3<f32> {
+  let a = at.snow.x;
+  if (a <= 0.0) { return albedo; }
+  let dist = length(rel - at.cam_rel.xyz);
+  let n = normalize(nw);
+  let up = dot(at.snow2.xyz, n);
+  let d = rel - at.snow_rel.xyz;
+  let pW = vec3<f32>(dot(at.snow0.xyz, d), dot(at.snow1.xyz, d), dot(at.snow2.xyz, d));
+  let slope = smoothstep(mix(0.9, 0.5, a), mix(0.98, 0.78, a), up);
+  let foot = dist * at.snow.y;
+  let nz = 0.65 * s_noise(pW.xy / 21.0 + 3.1) + 0.35 * s_noise(pW.xy / 3.2) * (1.0 - smoothstep(0.6, 2.0, foot / 3.2));
+  let patches = smoothstep(0.0, 0.35, a * 1.1 + nz * 0.3 - 0.15);
+  var cover = slope * patches;
+  let lum = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let leafy = step(albedo.r * 1.12, albedo.g) * step(albedo.b, albedo.g);
+  cover *= 1.0 - 0.5 * leafy;
+  cover *= 1.0 - wm;
+  var road = 0.0;
+  if (at.enu_rel.w > 0.5) {
+    let pM = to_enu(rel - at.enu_rel.xyz);
+    let mUv = pM.xy / (2.0 * at.c2.w) + 0.5;
+    if (mUv.x > 0.0 && mUv.x < 1.0 && mUv.y > 0.0 && mUv.y < 1.0) {
+      let gZ = select(at.c3.x, ground_at(mUv).r, at.c3.y > 0.5);
+      road = textureSampleLevel(road_map, lut_smp, mUv, 0.0).r * (1.0 - smoothstep(4.0, 8.0, pM.z - gZ));
+    }
+  }
+  cover *= 1.0 - 0.95 * road;
+  let opacity = mix(0.45, 1.0, smoothstep(0.05, 0.45, a));
+  let shade = clamp(0.84 + 0.6 * lum, 0.84, 1.03);
+  let snow = vec3<f32>(0.84, 0.87, 0.92) * shade;
+  var c = mix(albedo, snow, cover * opacity);
+  c *= 1.0 - 0.25 * road * smoothstep(0.0, 0.3, a);
+  return c;
+}
+
+// the flash's light: on the sky (glow around the strike, above the horizon) and on surfaces
+// (from the cloud deck above: roofs and ground most); scene units, added like the city lights
+const FLASH_COLOR: vec3<f32> = vec3<f32>(0.85, 0.88, 1.0);
+fn flash_sky(ray: vec3<f32>) -> vec3<f32> {
+  if (at.flash0.w <= 0.0 && at.flash1.x <= 0.0) { return vec3<f32>(0.0); }
+  let c = max(dot(ray, at.flash0.xyz), -1.0);
+  let ang = acos(clamp(c, -1.0, 1.0));
+  let above = smoothstep(-0.05, 0.15, dot(ray, at.up.xyz));
+  return FLASH_COLOR * (at.flash1.x * exp(-ang * ang / 0.09) + at.flash1.y) * above * at.flash1.z;
+}
+fn flash_surface(albedo: vec3<f32>, nw: vec3<f32>) -> vec3<f32> {
+  if (at.flash0.w <= 0.0 && at.flash1.x <= 0.0) { return vec3<f32>(0.0); }
+  var up = 0.6;
+  if (any(nw != vec3<f32>(0.0))) { up = dot(normalize(nw), at.up.xyz); }
+  let k = mix(0.35, 1.0, clamp(up * 0.5 + 0.5, 0.0, 1.0));
+  return albedo * FLASH_COLOR * (at.flash0.w * k / 3.14159265) * at.flash1.z;
+}
+
 fn hash2(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453); }
 fn to_enu(v: vec3<f32>) -> vec3<f32> { return vec3<f32>(dot(at.enu0.xyz, v), dot(at.enu1.xyz, v), dot(at.enu2.xyz, v)); }
 
@@ -690,18 +769,27 @@ struct LightOut {
   var radiance: vec3<f32>;
   if (clouds_on && cl.color.a == 1.0) {
     radiance = cl.color.rgb;
-    if (depth <= 0.0) { radiance += city_light(vec3<f32>(0.0), ray, vec3<f32>(0.0), vec3<f32>(0.0), true); }
+    if (depth <= 0.0) { radiance += city_light(vec3<f32>(0.0), ray, vec3<f32>(0.0), vec3<f32>(0.0), true) + flash_sky(ray); }
   } else if (depth <= 0.0) {
     radiance = getSkyRadiance(camera, ray, shadow_length, sun, fragment_angle);
     radiance = radiance * (1.0 - cl.color.a) + cl.color.rgb;
-    if (at.misc.w <= 0.5) { radiance += city_light(vec3<f32>(0.0), ray, vec3<f32>(0.0), vec3<f32>(0.0), true); }
+    if (at.misc.w <= 0.5) { radiance += city_light(vec3<f32>(0.0), ray, vec3<f32>(0.0), vec3<f32>(0.0), true) + flash_sky(ray); }
   } else {
     let wh = at.inv_vp * vec4<f32>(ndc, depth, 1.0);
     let rel = wh.xyz / wh.w;
     let geom_corr = at.alt_corr.xyz * METER_TO_LENGTH_UNIT * (1.0 - at.alt_corr.w);
     var pos = (at.origin.xyz + rel) * METER_TO_LENGTH_UNIT + geom_corr;
-    let albedo = textureLoad(g_albedo, px, 0).rgb;
+    var albedo = textureLoad(g_albedo, px, 0).rgb;
+    // the photo colour before the snow (the app's lightning reads it from its water-mask pass)
+    let photo = albedo;
     let nn = textureLoad(g_normal, px, 0);
+    // finished radiance from the app's forward-lit traffic (its lighting mask: no lighting, no snow)
+    let prelit = nn.w > 1.5;
+    // fallen snow on the tiles' colours, before lighting (the app's SnowEffect runs before
+    // its unlit copy and the AP, so the city lights see the snow too)
+    if (at.snow.x > 0.0 && at.misc.w <= 0.5 && nn.w > 0.5 && !prelit && any(nn.xyz != vec3<f32>(0.0))) {
+      albedo = snow_albedo(albedo, rel, nn.xyz, water_mask(px));
+    }
     var normal = nn.xyz;
     // correctGeometricError
     let radii = at.radii.xyz * METER_TO_LENGTH_UNIT;
@@ -709,7 +797,7 @@ struct LightOut {
     let sphere_pos = BOTTOM_RADIUS * sphere_normal;
     normal = mix(normal, sphere_normal, at.alt_corr.w);
     pos = mix(pos, sphere_pos, at.alt_corr.w);
-    if (at.misc.w > 0.5) {
+    if (at.misc.w > 0.5 || prelit) {
       radiance = albedo;
     } else if (nn.w > 0.5) {
       // getSunSkyIrradiance: Lambert, albedoScale / PI
@@ -721,7 +809,7 @@ struct LightOut {
       // cast shadows: the receiver in view space before the geometric-error correction, the G-buffer normal
       if (at.sh.w > 0.0) { sun_irr *= dcl_sun_visibility(rel, nn.xyz, dot(normalize(normal), sun)); }
       // ground cloud shadows (the AP effect's HAS_SHADOW, PCF radius from the pixel size of a shadow texel)
-      if (clouds_on) {
+      if (clouds_on && cu.misc0.w < 1.5) {
         let px_m = max(scene_dist, 1.0) * cu.sh_int1.w;
         let size = cu.sh_int1.z / px_m;
         let radius = clamp(0.0 + (size - 10.0) / 40.0 * cu.shf.w, 0.0, cu.shf.w);
@@ -740,6 +828,7 @@ struct LightOut {
       // buffer and turns every wall into 'trees' with no windows), at the surface
       // point before the geometric-error correction moved `pos`
       radiance += city_light(rel, ray, albedo, select(vec3<f32>(0.0), nn.xyz, nn.w > 0.5), false);
+      radiance += flash_surface(photo, select(vec3<f32>(0.0), nn.xyz, nn.w > 0.5));
     }
   }
   // the app's PreExposure pass: radiance x gain, finite, at most 30000

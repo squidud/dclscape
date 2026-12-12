@@ -2,7 +2,7 @@
 
 import { getState } from '../state/store'
 import { runtime } from '../state/runtime'
-import { buildingBoxAt, type Annotation } from '../render/annotations'
+import { buildingBoxAt, captureWire, type Annotation } from '../render/annotations'
 
 const list = (): Annotation[] => getState().project.annotations ?? []
 
@@ -22,7 +22,23 @@ export async function outlineBuildingAt(geo: { lon: number; lat: number }): Prom
   getState().setUI({ annotationStatus: 'Finding the building…', rightTab: 'output' })
   try {
     const b = await buildingBoxAt(geo.lon, geo.lat, runtime.tiles)
+    // the building's own mesh edges too, so the Wireframe outline is one click away
+    if (b.box != null && runtime.tiles != null) { try { b.box.wire = captureWire(runtime.tiles, b.box) } catch { /* not loaded yet: captured when Wireframe is picked */ } }
     add({ id: crypto.randomUUID(), kind: 'box', style: 'callout', t0: null, t1: null, ...b })
+  } catch (e) {
+    getState().setUI({ annotationStatus: (e as Error).message ?? String(e) })
+  }
+}
+
+/** (re)capture a building's wireframe from the 3D tiles loaded now, and show it */
+export function captureWireframe(id: string): void {
+  const a = list().find(x => x.id === id)
+  if (a?.box == null) return
+  if (runtime.tiles == null) { getState().setUI({ annotationStatus: 'The 3D map is not loaded.' }); return }
+  try {
+    const wire = captureWire(runtime.tiles, a.box)
+    updateAnnotation(id, { box: { ...a.box, wire }, outline: 'wire' })
+    getState().setUI({ annotationStatus: '' })
   } catch (e) {
     getState().setUI({ annotationStatus: (e as Error).message ?? String(e) })
   }

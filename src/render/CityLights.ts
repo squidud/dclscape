@@ -10,7 +10,9 @@
 //     lamp pools every ~30–40 m, sodium (2050 K) or LED (4000 K) by road. It
 //     lights the photo albedo (read from the effect pass's input buffer, which
 //     holds the unlit tiles) near street level, and building faces with a
-//     falloff up the facade.
+//     falloff up the facade. (The colour comes from UnlitCopyPass, a copy taken
+//     before lighting: the lit image is ~1e-9 at night and rounds to zero in a
+//     half-float buffer, which once turned every wall into 'trees' with no windows.)
 //  2. Lit windows on facades: a world-anchored floor/bay grid per block, with
 //     occupancy by time of night, warm residential or neutral office lighting,
 //     and per-window variation. Sub-pixel windows resolve to their average.
@@ -21,7 +23,7 @@
 // Everything is attenuated through the haze to the camera and scaled by an
 // urban-density estimate from the road network, so countryside stays dark.
 
-import { BlendFunction, Effect, EffectAttribute } from 'postprocessing'
+import { BlendFunction, CopyMaterial, Effect, EffectAttribute, Pass } from 'postprocessing'
 import {
   AddEquation,
   MaxEquation,
@@ -460,6 +462,7 @@ export class StreetLightMap {
 // --- the effect ----------------------------------------------------------------------
 const frag = /* glsl */ `
 uniform sampler2D normalBuffer;
+uniform sampler2D albedoBuffer; // the tiles' colours before lighting (UnlitCopyPass)
 uniform sampler2D lightMap;
 uniform sampler2D bridgeMap; // r = 1 on bridges over water: no windows there
 uniform mat4 projInv;
@@ -508,7 +511,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   vec3 pE = camEnu + viewToEnu * viewPos;
   vec3 nRaw = texture(normalBuffer, uv).xyz;
   vec3 nE = nRaw == vec3(0.0) ? vec3(0.0, 0.0, 1.0) : normalize(viewToEnu * (nRaw * 2.0 - 1.0));
-  vec3 albedo = texture(inputBuffer, uv).rgb;
+  vec3 albedo = texture(albedoBuffer, uv).rgb;
   float lumA = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
 
   // --- street lighting ---------------------------------------------------------
@@ -647,6 +650,27 @@ const _m3 = new Matrix3()
 const _camRot = new Matrix3()
 const _v = new Vector3()
 
+/**
+ * Copies the frame as it is before lighting (the tiles' photo colours, after
+ * fallen snow) for the city lights. Leaves the frame untouched.
+ */
+export class UnlitCopyPass extends Pass {
+  readonly target = new WebGLRenderTarget(1, 1, { type: HalfFloatType, depthBuffer: false })
+  private copy = new CopyMaterial()
+  constructor() {
+    super('UnlitCopyPass')
+    this.fullscreenMaterial = this.copy
+    this.needsSwap = false
+  }
+  override render(renderer: WebGLRenderer, inputBuffer: WebGLRenderTarget): void {
+    this.copy.inputBuffer = inputBuffer.texture
+    renderer.setRenderTarget(this.target)
+    renderer.render(this.scene, this.camera)
+  }
+  override setSize(width: number, height: number): void { this.target.setSize(width, height) }
+  override dispose(): void { super.dispose(); this.target.dispose(); this.copy.dispose() }
+}
+
 export class CityLightsEffect extends Effect {
   readonly map = new StreetLightMap()
 
@@ -656,6 +680,7 @@ export class CityLightsEffect extends Effect {
       attributes: EffectAttribute.DEPTH,
       uniforms: new Map<string, Uniform>([
         ['normalBuffer', new Uniform(null)],
+        ['albedoBuffer', new Uniform(null)],
         ['lightMap', new Uniform(null)],
         ['bridgeMap', new Uniform(null)],
         ['projInv', new Uniform(new Matrix4())],
@@ -780,7 +805,7 @@ export class CityLightsEffect extends Effect {
    */
   sync(o: {
     renderer: WebGLRenderer; camera: { matrixWorld: Matrix4; projectionMatrix: Matrix4; projectionMatrixInverse: Matrix4; position: Vector3 }
-    cameraEnu: Matrix4; normalBuffer: Texture | null; agl: number; urban: number; strength: number
+    cameraEnu: Matrix4; normalBuffer: Texture | null; albedoBuffer: Texture | null; agl: number; urban: number; strength: number
     sunElevationDeg: number; hourLocal: number; visibilityM: number; cdUnits: number; seed: number
   }): void {
     let net = cityNet.active ? cityNet.net : null
@@ -833,11 +858,12 @@ export class CityLightsEffect extends Effect {
     this.set('lightMap', this.map.target.texture)
     this.set('bridgeMap', this.map.bridgeMap.texture)
     this.set('normalBuffer', o.normalBuffer)
+    this.set('albedoBuffer', o.albedoBuffer)
     // no road network yet (still loading, or offline): no city lights rather
     // than guessed ones
     // regional density for the sky glow: the dense end of the area, not its centre
     this.set('urban', hasMap ? Math.max(o.urban, this.urbanFar) : 0)
-    this.set('strength', o.normalBuffer == null ? 0 : o.strength)
+    this.set('strength', o.normalBuffer == null || o.albedoBuffer == null ? 0 : o.strength)
     // street lights switch on around sunset (photocells at ~10–50 lux)
     this.set('streetOn', Math.min(1, Math.max(0, (1.5 - o.sunElevationDeg) / 3)))
     // fraction of windows lit through the night

@@ -104,6 +104,7 @@ export const Traffic: FC = () => {
       m.frustumCulled = false
       m.count = 0
       m.setColorAt(0, new Color(1, 1, 1))
+      m.userData.native = 'albedo' // handed to the native renderer (nativeTraffic.ts)
       return m
     }
     return { body: mk(geos.body), inR: mk(geos.inR), inL: mk(geos.inL), outR: mk(geos.outR), outL: mk(geos.outL) }
@@ -130,9 +131,11 @@ export const Traffic: FC = () => {
       const obj = new Mesh(md.geo, acMat)
       obj.matrixAutoUpdate = false
       obj.frustumCulled = false
+      obj.userData.native = 'albedo'
       let rotor: Mesh | undefined
       if (md.rotor != null) {
         rotor = new Mesh(md.rotor, acMat)
+        rotor.userData.native = 'albedo'
         rotor.position.set(...md.rotorPos!)
         obj.add(rotor)
       }

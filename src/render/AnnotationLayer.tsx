@@ -7,7 +7,7 @@ import { type FC } from 'react'
 import { getState, useStore } from '../state/store'
 import { runtime } from '../state/runtime'
 import { passRefs } from './Effects'
-import { drawAnnotations, type LensWarp } from './annotations'
+import { drawAnnotations, needsDepth, type LensWarp } from './annotations'
 
 let overlay: HTMLCanvasElement | null = null
 
@@ -33,7 +33,13 @@ export const AnnotationUpdater: FC = () => {
     const ctx = c.getContext('2d')
     if (ctx == null) return
     ctx.clearRect(0, 0, W, H)
-    drawAnnotations(ctx, W, H, cam, currentWarp(), ui.time, list, ui.selectedAnnotation)
+    // labels hidden behind the scene test against a small copy of its depth
+    let depth = null
+    if (needsDepth(list, ui.time)) {
+      const dw = Math.min(640, Math.max(1, Math.round(W / 2)))
+      depth = runtime.readDepth(dw, Math.max(1, Math.round(dw * H / W)))
+    }
+    drawAnnotations(ctx, W, H, cam, currentWarp(), ui.time, list, ui.selectedAnnotation, depth)
   }, 2)
   return null
 }

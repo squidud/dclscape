@@ -101,6 +101,12 @@ pub struct AtmosFrame {
     pub star_k: f64,
     pub star_px: f64,
     pub shadow: Option<ShadowFrame>,
+    /// fallen snow (0 none .. 1 deep) and this render's radians per pixel
+    pub snow: f64,
+    pub px_angle: f64,
+    /// lightning per sub-frame (index clamped): world direction to the flash, ground lux,
+    /// sky glow cd/m^2, sky fill cd/m^2, cdUnits
+    pub flash: [[f32; 8]; 32],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -234,6 +240,14 @@ struct AtmosUbo {
     sh: [f32; 4],
     sh_far: [f32; 4],
     cloud: [f32; 4],
+    snow: [f32; 4],
+    snow0: [f32; 4],
+    snow1: [f32; 4],
+    snow2: [f32; 4],
+    snow_rel: [f32; 4],
+    flash0: [f32; 4],
+    flash1: [f32; 4],
+    up: [f32; 4],
 }
 
 const ATMOS_SHADER: &str = include_str!("atmosphere.wgsl");
@@ -276,6 +290,14 @@ pub struct Gpu {
     view_z: wgpu::Texture,
     dof: Option<crate::dof::Dof>,
     water: Option<crate::water::Water>,
+    precip: Option<crate::precip::Precip>,
+    bolts: Option<crate::lightning::Bolts>,
+    /// the app's particle seeds for the rain / snow (none = the engine's own)
+    pub precip_seeds: Option<Vec<f32>>,
+    /// the app's traffic (traffic.rs), drawn into the G-buffer after the tiles
+    pub traffic: Option<crate::traffic::Traffic>,
+    /// this frame's sub-frame cameras (camera-to-world), for the traffic
+    pub sub_cams: Vec<DMat4>,
     pub clouds: crate::clouds::Clouds,
     glare: Option<crate::glare::Glare>,
     /// lens textures from the app, for the glare (set before the first frame)
@@ -285,7 +307,7 @@ pub struct Gpu {
     lut_sampler: wgpu::Sampler,
     atmos_buf: wgpu::Buffer,
     /// city-light maps: street light (rgba16f), bridges (rgba8), ground grid (rgba32f)
-    city_views: [wgpu::TextureView; 4],
+    city_views: [wgpu::TextureView; 5],
     star_pipeline: wgpu::RenderPipeline,
     /// sun-shadow depth maps (near, far cascade), SHADOW_SIZE square, reversed-Z ortho
     shadow_views: [wgpu::TextureView; 2],
@@ -530,6 +552,7 @@ impl Gpu {
             Self::city_tex(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0u8; 4]),
             Self::city_tex(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba32Float, &[0u8; 16]),
             Self::city_tex(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0u8; 4]),
+            Self::city_tex(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0u8; 4]),
         ];
         let (cam_a_pipeline, cam_b_pipeline, cam_layout_b, cam_ubuf) = Self::make_camera(&device);
         let cam_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("cam"), size: std::mem::size_of::<CamUbo>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -541,10 +564,10 @@ impl Gpu {
         let accum = tex2d(width, height, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
         let final_tex = device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[wgpu::TextureFormat::Rgba8Unorm] });
         let cam_a = tex2d(width, height, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
-        let view_z = tex2d(width, height, wgpu::TextureFormat::Rg32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let view_z = tex2d(width, height, wgpu::TextureFormat::Rg32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
         let frame_readback = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (padded_row(width * 4) * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         Ok(Gpu {
-            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
+            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
             targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, fixed: std::sync::atomic::AtomicU64::new(0), draws: 0, clock: 0, origin: DVec3::ZERO,
         })
     }
@@ -785,7 +808,7 @@ impl Gpu {
     #[allow(clippy::type_complexity)]
     fn make_light(device: &wgpu::Device, queue: &wgpu::Queue, add: wgpu::BlendState, clouds_layout: &wgpu::BindGroupLayout) -> (wgpu::RenderPipeline, wgpu::RenderPipeline, wgpu::BindGroupLayout, [wgpu::Texture; 4], wgpu::Sampler, wgpu::Buffer) {
         use wgpu::util::DeviceExt;
-        let src = format!("{ATMOS_SHADER}\n{}\n{}", crate::clouds::COMMON, crate::clouds::LIGHT);
+        let src = format!("{ATMOS_SHADER}\n{}\n{}\n{}", crate::clouds::COMMON, crate::clouds::GROUND, crate::clouds::LIGHT);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("atmosphere"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let frag = wgpu::ShaderStages::FRAGMENT;
         let t2 = |b: u32, filterable: bool| wgpu::BindGroupLayoutEntry { binding: b, visibility: frag, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None };
@@ -805,6 +828,7 @@ impl Gpu {
                 t2(10, true),
                 t2(11, false),
                 t2(14, true),
+                t2(15, true),
                 t3(8),
                 wgpu::BindGroupLayoutEntry { binding: 12, visibility: frag, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 13, visibility: frag, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
@@ -971,7 +995,7 @@ impl Gpu {
     }
 
     /// the app's street-light, bridge and ground maps (rows bottom-up, as WebGL reads them)
-    pub fn set_city_maps(&mut self, light: (&[u8], u32, u32), bridge: (&[u8], u32, u32), ground: (&[u8], u32, u32), water: Option<(&[u8], u32, u32)>) {
+    pub fn set_city_maps(&mut self, light: (&[u8], u32, u32), bridge: (&[u8], u32, u32), ground: (&[u8], u32, u32), water: Option<(&[u8], u32, u32)>, road: Option<(&[u8], u32, u32)>) {
         let water = match water {
             Some(w) => Self::city_tex(&self.device, &self.queue, w.1, w.2, wgpu::TextureFormat::Rgba8Unorm, w.0),
             None => Self::city_tex(&self.device, &self.queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0u8; 4]),
@@ -981,6 +1005,10 @@ impl Gpu {
             Self::city_tex(&self.device, &self.queue, bridge.1, bridge.2, wgpu::TextureFormat::Rgba8Unorm, bridge.0),
             Self::city_tex(&self.device, &self.queue, ground.1, ground.2, wgpu::TextureFormat::Rgba32Float, ground.0),
             water,
+            match road {
+                Some(w) => Self::city_tex(&self.device, &self.queue, w.1, w.2, wgpu::TextureFormat::Rgba8Unorm, w.0),
+                None => Self::city_tex(&self.device, &self.queue, 1, 1, wgpu::TextureFormat::Rgba8Unorm, &[0u8; 4]),
+            },
         ];
     }
 
@@ -1004,6 +1032,7 @@ impl Gpu {
                 tv(10, &self.city_views[1]),
                 tv(11, &self.city_views[2]),
                 tv(14, &self.city_views[3]),
+                tv(15, &self.city_views[4]),
                 tv(12, &self.shadow_views[0]),
                 tv(13, &self.shadow_views[1]),
             ],
@@ -1018,6 +1047,11 @@ impl Gpu {
         let rel = *vp * DMat4::from_translation(self.origin);
         let f4 = |v: DVec3, w: f64| [v.x as f32, v.y as f32, v.z as f32, w as f32];
         let c = &a.city;
+        // the snow's noise frame: anchored to a fixed 0.1 degree cell (geocentric lat of the camera, rounded), as the app
+        let len = cam.length().max(1.0);
+        let (lat, lon) = ((cam.z / len).asin().to_degrees(), cam.y.atan2(cam.x).to_degrees());
+        let snow_anchor = crate::engine::geodetic_to_ecef((lon * 10.0).round() / 10.0, (lat * 10.0).round() / 10.0, 0.0);
+        let snow_enu = crate::engine::enu_at(snow_anchor);
         let ubo = AtmosUbo {
             inv_vp: rel.inverse().as_mat4().to_cols_array(),
             origin: f4(self.origin, 0.0),
@@ -1050,6 +1084,14 @@ impl Gpu {
             sh: a.shadow.map(|s| [s.radius[0] as f32, s.radius[1] as f32, 1.0 / SHADOW_SIZE as f32, s.on as f32]).unwrap_or([1.0, 1.0, 1.0 / SHADOW_SIZE as f32, 0.0]),
             sh_far: a.shadow.map(|s| [s.far[0] as f32, s.far[1] as f32, 1.0, 0.0]).unwrap_or([2.0, 2.0, 1.0, 0.0]),
             cloud: [slice as f32, 0.0, 0.0, 0.0],
+            snow: [a.snow as f32, a.px_angle as f32, 0.0, 0.0],
+            snow0: f4(snow_enu[0], 0.0),
+            snow1: f4(snow_enu[1], 0.0),
+            snow2: f4(snow_enu[2], 0.0),
+            snow_rel: f4(snow_anchor - self.origin, 0.0),
+            flash0: { let f = a.flash[slice.min(31)]; [f[0], f[1], f[2], f[3]] },
+            flash1: { let f = a.flash[slice.min(31)]; [f[4], f[5], f[6], 0.0] },
+            up: f4(crate::engine::enu_at(cam)[2], 0.0),
         };
         self.queue.write_buffer(&self.atmos_buf, 0, bytemuck::bytes_of(&ubo));
     }
@@ -1170,6 +1212,11 @@ impl Gpu {
         for (s, vp) in vps.iter().enumerate() {
             self.set_camera(vp, DVec3::Z);
             self.set_atmos(piece, vp, cams[s], atmos, 1.0 / n as f32, s);
+            if let Some(t) = self.traffic.as_ref().filter(|t| t.has_draws(s)) {
+                let c = self.sub_cams.get(s).copied().unwrap_or(DMat4::IDENTITY);
+                let rot = glam::DMat3::from_mat4(c).transpose();
+                t.set_sub(&self.queue, s, &(*vp * DMat4::from_translation(self.origin)), cams[s] - self.origin, &DMat4::from_mat3(rot));
+            }
             let mut enc = self.device.create_command_encoder(&Default::default());
             {
                 let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1185,6 +1232,9 @@ impl Gpu {
                 });
                 rp.set_viewport(0.0, 0.0, pw as f32, ph as f32, 0.0, 1.0);
                 n_draws += self.record(&mut rp, draw, false);
+                if let Some(t) = self.traffic.as_ref().filter(|t| t.has_draws(s)) {
+                    n_draws += t.draw(&mut rp, s);
+                }
             }
             {
                 let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &accum_view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } }), Some(wgpu::RenderPassColorAttachment { view: &vz_view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
@@ -1339,6 +1389,25 @@ impl Gpu {
         self.read_f16(&self.accum)
     }
 
+    /// Distance along the view axis (m, 1e9 for sky) at w x h points, row 0 at the bottom: what
+    /// the app's labels test against (annotations.ts DepthMap, from DofPass.distanceMap, which
+    /// point-samples the depth buffer at each small pixel's centre). From the last sub-frame.
+    pub fn read_label_depth(&self, w: u32, h: u32) -> Vec<f32> {
+        let raw = self.read_f16_like(&self.view_z, 8);
+        let (sw, sh) = (self.width as usize, self.height as usize);
+        let mut out = Vec::with_capacity((w * h) as usize);
+        for y in 0..h as usize {
+            // row 0 at the bottom; the texture's rows go top-down
+            let sy = sh - 1 - (((y as f64 + 0.5) * sh as f64 / h as f64) as usize).min(sh - 1);
+            for x in 0..w as usize {
+                let sx = (((x as f64 + 0.5) * sw as f64 / w as f64) as usize).min(sw - 1);
+                let o = (sy * sw + sx) * 8;
+                out.push(f32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]));
+            }
+        }
+        out
+    }
+
     /// debug: glare alone over an RGBA f16 frame (rows top-down); returns its output the same way
     pub fn debug_glare(&mut self, frame: &[u8], gf: &crate::glare::GlareFrame) -> Vec<u8> {
         self.queue.write_texture(
@@ -1357,7 +1426,12 @@ impl Gpu {
     }
 
     fn read_f16(&self, tex: &wgpu::Texture) -> Vec<u8> {
-        let row = padded_row(self.width * 8);
+        self.read_f16_like(tex, 8)
+    }
+
+    /// a full-size texture's texels, rows packed (bpp bytes per texel)
+    fn read_f16_like(&self, tex: &wgpu::Texture, bpp: u32) -> Vec<u8> {
+        let row = padded_row(self.width * bpp);
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * self.height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut enc = self.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
@@ -1369,12 +1443,12 @@ impl Gpu {
         let slice = buf.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         self.wait();
-        let mut out = Vec::with_capacity((self.width * self.height * 8) as usize);
+        let mut out = Vec::with_capacity((self.width * self.height * bpp) as usize);
         {
             let data = slice.get_mapped_range();
             for y in 0..self.height {
                 let o = (y * row) as usize;
-                out.extend_from_slice(&data[o..o + (self.width * 8) as usize]);
+                out.extend_from_slice(&data[o..o + (self.width * bpp) as usize]);
             }
         }
         buf.unmap();
@@ -1386,14 +1460,63 @@ impl Gpu {
     /// the colour, so on the pre-exposed frame with the sun scaled to match); result back in accum
     pub fn apply_water(&mut self, wu: &crate::water::WaterU) {
         if self.water.is_none() {
-            self.water = Some(crate::water::Water::new(&self.device, self.width, self.height));
+            self.water = Some(crate::water::Water::new(&self.device, self.width, self.height, &self.clouds.layout_light));
         }
         let mut enc = self.device.create_command_encoder(&Default::default());
         let av = self.accum.create_view(&Default::default());
         let zv = self.view_z.create_view(&Default::default());
         let w = self.water.as_ref().unwrap();
-        w.run(&self.device, &self.queue, &mut enc, &av, &zv, &self.city_views[3], &self.shadow_views[0], &self.shadow_views[1], wu);
+        let cb = self.clouds.light_bind(&self.device);
+        w.run(&self.device, &self.queue, &mut enc, &av, &zv, &self.city_views[3], &self.shadow_views[0], &self.shadow_views[1], &cb, wu);
         enc.copy_texture_to_texture(w.out.as_image_copy(), self.accum.as_image_copy(), wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 });
+        self.queue.submit([enc.finish()]);
+    }
+
+    /// lightning channels added into the averaged frame (after the water), `scale` = cdUnits x pre-exposure
+    pub fn apply_bolts(&mut self, verts: &[f32], vfov: f64, time: f64, scale: f64) {
+        if verts.is_empty() { return; }
+        if self.bolts.is_none() { self.bolts = Some(crate::lightning::Bolts::new(&self.device, self.width, self.height)); }
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let av = self.accum.create_view(&Default::default());
+        let zv = self.view_z.create_view(&Default::default());
+        self.bolts.as_ref().unwrap().run(&self.device, &self.queue, &mut enc, &av, &zv, verts, vfov, self.width, self.height, time, scale);
+        self.queue.submit([enc.finish()]);
+    }
+
+    /// rain / falling snow over the averaged frame (after the water), `cam` the last sub-frame camera
+    /// the app's SkyTrafficPass: aircraft / vehicle lights and contrails of every sub-frame
+    pub fn apply_sky_traffic(&mut self, vfov: f64, sun: DVec3, pre_exposure: f32) {
+        let Some(t) = self.traffic.as_mut() else { return };
+        if t.sky.is_none() { t.sky = Some(crate::traffic::SkyTraffic::new(&self.device, self.width, self.height)); }
+        let t = self.traffic.as_ref().unwrap();
+        let (w, h) = (self.width, self.height);
+        let proj = projection(vfov, w as f64 / h as f64, 0.5);
+        let vps: Vec<DMat4> = self.sub_cams.iter().enumerate().map(|(s, c)| {
+            let j = jitter(s);
+            DMat4::from_translation(DVec3::new(2.0 * j.0 / w as f64, -2.0 * j.1 / h as f64, 0.0)) * proj * c.inverse()
+        }).collect();
+        if vps.is_empty() { return; }
+        let av = self.accum.create_view(&Default::default());
+        let zv = self.view_z.create_view(&Default::default());
+        let sky = t.sky.as_ref().unwrap();
+        if sky.run(&self.device, &self.queue, &av, &zv, &t.sky_samples(), &vps, &self.sub_cams, self.origin, sun, vfov, pre_exposure, w, h) {
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_texture(sky.out.as_image_copy(), self.accum.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+            self.queue.submit([enc.finish()]);
+        }
+    }
+
+    pub fn apply_precip(&mut self, p: &crate::precip::PrecipJob, cam: &DMat4, vfov: f64) {
+        if self.precip.is_none() {
+            self.precip = Some(crate::precip::Precip::new(&self.device, self.width, self.height, self.precip_seeds.as_deref()));
+        }
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let av = self.accum.create_view(&Default::default());
+        let zv = self.view_z.create_view(&Default::default());
+        let (w, h) = (self.width, self.height);
+        let pr = self.precip.as_mut().unwrap();
+        pr.run(&self.device, &self.queue, &mut enc, &av, &zv, cam, vfov, w, h, p);
+        enc.copy_texture_to_texture(pr.out.as_image_copy(), self.accum.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
         self.queue.submit([enc.finish()]);
     }
 

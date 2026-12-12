@@ -74,6 +74,12 @@ pub struct Job {
     pub atmosphere: Option<Vec<AtmosJob>>,    /// also save each frame's linear radiance (frame_NNNN.rgba16f, RGBA half floats)
     #[serde(default)]
     pub hdr: bool,
+    /// also save each frame's distance map for the app's labels and outlines (annotations.ts
+    /// draws them over the frame and hides lines behind the scene with it): [w, h] (the app's
+    /// export uses half size), written as frame_NNNN.depth, w x h little-endian f32, row 0 at
+    /// the bottom, metres along the view axis, 1e9 for sky
+    #[serde(default)]
+    pub label_depth: Option<[u32; 2]>,
     /// the camera body per frame, recorded from the app (frames entries; the last is reused).
     /// None = plain linear output, clipped
     #[serde(default)]
@@ -86,6 +92,12 @@ pub struct Job {
     /// takram's stars.bin (the app's public/assets/atmosphere/stars.bin)
     #[serde(default)]
     pub stars_file: Option<String>,
+    /// the app's rain / snow particle seeds (f32 x 4 x 60000; none = the engine's own)
+    #[serde(default)]
+    pub precip_seeds: Option<String>,
+    /// the app's traffic records (traffic.rs)
+    #[serde(default)]
+    pub traffic: Option<crate::traffic::TrafficJob>,
     /// the app's public/assets folder: clouds/local_weather.png, turbulence.png, shape.bin,
     /// shape_detail.bin and core/stbn.bin (clouds are drawn only when this is given)
     #[serde(default)]
@@ -149,6 +161,15 @@ pub struct AtmosJob {
     /// the app's sun-shadow cascades this frame (none = off)
     #[serde(default)]
     pub shadow: Option<ShadowJob>,
+    /// lightning (the app's LightningPass params)
+    #[serde(default)]
+    pub lightning: Option<crate::lightning::LightningJob>,
+    /// rain / falling snow (the app's PrecipPass params)
+    #[serde(default)]
+    pub precip: Option<crate::precip::PrecipJob>,
+    /// fallen snow (the app's values.snowCover, 0 none .. 1 deep)
+    #[serde(default)]
+    pub snow: f64,
 }
 
 #[derive(Deserialize, serde::Serialize, Clone)]
@@ -170,6 +191,9 @@ pub struct CityMapsJob {
     /// mapped water by kind (rgba8: any, river, still, harbour)
     #[serde(default)]
     pub water: Option<AssetFile>,
+    /// mapped roads (rgba8, r), for the snow: plowed roads
+    #[serde(default)]
+    pub road: Option<AssetFile>,
 }
 
 #[derive(Deserialize, serde::Serialize, Clone, Default)]
@@ -1080,12 +1104,22 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         };
         let (l, b, gr) = (read(&c.light, 8)?, read(&c.bridge, 4)?, read(&c.ground, 16)?);
         let wt = match &c.water { Some(w) => Some(read(w, 4)?), None => None };
-        g.set_city_maps((&l, c.light.w, c.light.h), (&b, c.bridge.w, c.bridge.h), (&gr, c.ground.w, c.ground.h), c.water.as_ref().zip(wt.as_ref()).map(|(w, d)| (d.as_slice(), w.w, w.h)));
+        let rd = match &c.road { Some(w) => Some(read(w, 4)?), None => None };
+        g.set_city_maps((&l, c.light.w, c.light.h), (&b, c.bridge.w, c.bridge.h), (&gr, c.ground.w, c.ground.h), c.water.as_ref().zip(wt.as_ref()).map(|(w, d)| (d.as_slice(), w.w, w.h)),
+            c.road.as_ref().zip(rd.as_ref()).map(|(w, d)| (d.as_slice(), w.w, w.h)));
     }
     if let (Some(g), Some(d)) = (gpu.as_mut(), job.cloud_assets.as_ref()) {
         let a = crate::clouds::CloudAssets::load(d)?;
         let (dev, q) = (g.device.clone(), g.queue.clone());
         g.clouds.set_assets(&dev, &q, &a);
+    }
+    if let (Some(g), Some(f)) = (gpu.as_mut(), job.precip_seeds.as_ref()) {
+        let b = std::fs::read(f).map_err(|e| anyhow::anyhow!("precip seeds {f}: {e}"))?;
+        g.precip_seeds = Some(bytemuck::cast_slice::<u8, f32>(&b[..b.len() / 4 * 4]).to_vec());
+    }
+    if let (Some(g), Some(t)) = (gpu.as_mut(), job.traffic.as_ref()) {
+        let (dev, q) = (g.device.clone(), g.queue.clone());
+        g.traffic = Some(crate::traffic::Traffic::new(&dev, &q, t).map_err(|e| anyhow::anyhow!("traffic {}: {e}", t.dir))?);
     }
     if let (Some(g), Some(f)) = (gpu.as_mut(), job.stars_file.as_ref()) {
         let b = std::fs::read(f).map_err(|e| anyhow::anyhow!("stars {f}: {e}"))?;
@@ -1131,6 +1165,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     // split pieces remember their parent, so four small ones can merge back once they fit
     let mut parent_of: HashMap<Rect, Rect> = HashMap::new();
     let mut saves = Saves(Vec::new());
+    let mut storm = crate::lightning::Storm::default();
     for f in 0..job.frames {
         let mut piece_est: HashMap<Rect, u64> = HashMap::new();
         let t_frame = Instant::now();
@@ -1163,6 +1198,11 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             log(&status, format!("frame {f}: GPU memory had drifted, dropped all tiles to start clean (now {} MB real)", g.vram_mb().0));
         }
         g.begin_frame(subs[0].w_axis.truncate());
+        g.sub_cams = subs.clone();
+        if g.traffic.is_some() {
+            let (dev, q, o) = (g.device.clone(), g.queue.clone(), g.origin());
+            g.traffic.as_mut().unwrap().prepare(&dev, &q, f as usize, subs.len(), o)?;
+        }
         // texture level each image needs this frame: the GPU samples level log2(texels per pixel);
         // keep one finer level for trilinear blending and density spread
         let positions: Vec<DVec3> = subs.iter().map(|c| c.w_axis.truncate()).collect();
@@ -1171,7 +1211,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         let cos2 = 1.0 / (1.0 + tv * tv + th * th);
         let px_angle = 2.0 * tv / job.height as f64 * cos2;
         let mip_skip = job.mip_skip;
-        let atmos = match &job.atmosphere {
+        let mut atmos = match &job.atmosphere {
             Some(v) if !v.is_empty() => {
                 let a = &v[(f as usize).min(v.len() - 1)];
                 gpu::AtmosFrame {
@@ -1211,6 +1251,9 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                         mag_m2_lux / (pa * pa * 4.0) * (1.44 / 327680.0)
                     },
                     star_px: 2.0,
+                    snow: a.snow.clamp(0.0, 1.0),
+                    flash: [[0.0; 8]; 32],
+                    px_angle: 2.0 * (vfov / 2.0).tan() / job.height as f64,
                     shadow: a.shadow.as_ref().filter(|s| s.on > 0.0 && s.view0.len() == 16 && s.view1.len() == 16).map(|s| gpu::ShadowFrame {
                         view: [DMat4::from_cols_slice(&s.view0), DMat4::from_cols_slice(&s.view1)], radius: s.radius, far: s.far, on: s.on,
                     }),
@@ -1218,6 +1261,19 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             }
             _ => gpu::AtmosFrame { unlit: true, sun: DVec3::Z, pre_exposure: 1.0, ..Default::default() },
         };
+        // lightning: each sub-frame's flash (the strokes last ~14 ms) and the channels
+        let mut bolts: Option<(Vec<f32>, f64, f64)> = None;
+        if let Some(lj) = job.atmosphere.as_ref().filter(|v| !v.is_empty()).and_then(|v| v[(f as usize).min(v.len() - 1)].lightning.as_ref()) {
+            let fps = if lj.fps > 0.0 { lj.fps } else { 24.0 };
+            let n = job.samples.max(1) as f64;
+            let ts: Vec<f64> = (0..job.samples.max(1)).map(|s| lj.time + (job.shutter * (s as f64 + 0.5) / n - job.shutter * 0.5) / fps).collect();
+            let fl = storm.frame(lj, &ts, &subs);
+            for (i, x) in fl.iter().enumerate().take(32) {
+                atmos.flash[i] = [x.dir.x as f32, x.dir.y as f32, x.dir.z as f32, x.lux as f32, x.sky as f32, x.fill as f32, lj.cd_units as f32, 0.0];
+            }
+            let v = storm.bolts(lj, &ts, subs.last().unwrap());
+            if !v.is_empty() { bolts = Some((v, lj.time, lj.cd_units * atmos.pre_exposure)); }
+        }
         let water_u = match &job.atmosphere {
             Some(v) if !v.is_empty() => v[(f as usize).min(v.len() - 1)].water.as_ref().filter(|w| w.strength > 0.0)
                 .map(|w| water_uniforms(w, subs.last().unwrap(), g.origin(), &atmos, vfov, job.width, job.height)),
@@ -1436,6 +1492,16 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             }
         });
         if let Some(wu) = water_u.as_ref() { g.apply_water(wu); }
+        if let Some((verts, time, scale)) = bolts.take() { g.apply_bolts(&verts, vfov, time, scale); }
+        if g.traffic.is_some() { g.apply_sky_traffic(vfov, atmos.sun, atmos.pre_exposure as f32); }
+        if let Some(p) = job.atmosphere.as_ref().filter(|v| !v.is_empty()).and_then(|v| v[(f as usize).min(v.len() - 1)].precip.as_ref()).filter(|p| p.rain.max(p.snow) > 0.001) {
+            g.apply_precip(p, subs.last().unwrap(), vfov);
+        }
+        if let Some([lw, lh]) = job.label_depth {
+            let z = g.read_label_depth(lw.max(1), lh.max(1));
+            let p = format!("{}/frame_{:04}.depth", job.out_dir, f);
+            saves.0.push(std::thread::spawn(move || { if let Err(e) = std::fs::write(&p, bytemuck::cast_slice::<f32, u8>(&z)) { eprintln!("could not save {p}: {e}"); } }));
+        }
         let rgba = g.read_frame(look.as_ref());
         if job.hdr {
             let raw = g.read_accum();
@@ -1506,7 +1572,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
 }
 
 /// WGS84 geodetic (degrees, metres) -> ECEF
-fn geodetic_to_ecef(lon: f64, lat: f64, h: f64) -> DVec3 {
+pub(crate) fn geodetic_to_ecef(lon: f64, lat: f64, h: f64) -> DVec3 {
     let (a, e2) = (6378137.0f64, 6.69437999014e-3f64);
     let (sl, cl) = lat.to_radians().sin_cos();
     let (so, co) = lon.to_radians().sin_cos();
@@ -1515,7 +1581,7 @@ fn geodetic_to_ecef(lon: f64, lat: f64, h: f64) -> DVec3 {
 }
 
 /// east, north, up at an ECEF point (up = the ellipsoid normal, as 3d-tiles-renderer's)
-fn enu_at(p: DVec3) -> [DVec3; 3] {
+pub(crate) fn enu_at(p: DVec3) -> [DVec3; 3] {
     let r2 = DVec3::new(6378137.0f64.powi(2), 6378137.0f64.powi(2), 6356752.314245179f64.powi(2));
     let up = (p / r2).normalize();
     let east = DVec3::new(-p.y, p.x, 0.0).normalize();

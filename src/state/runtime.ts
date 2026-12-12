@@ -19,6 +19,8 @@ export interface Runtime {
   centerDepth: number
   /** distance (m) to what was rendered at an NDC point last frame, or null when unavailable */
   pickDistance: (ndcX: number, ndcY: number) => number | null
+  /** the last frame's depth as a w x h distance map (see DofPass.distanceMap), or null when unavailable */
+  readDepth: (w: number, h: number) => import('../render/annotations').DepthMap | null
   agl: number // metres above ground at camera
   sunElevation: number
   fovH: number
@@ -88,6 +90,7 @@ export const runtime: Runtime = {
   autoFocus: 1000,
   centerDepth: 1000,
   pickDistance: () => null,
+  readDepth: () => null,
   agl: 0,
   sunElevation: 0,
   fovH: 1,

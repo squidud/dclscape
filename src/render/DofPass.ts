@@ -466,6 +466,20 @@ uniform vec2 pickUv;
 ${fragOut}
 void main() { fragColor = vec4(texture(depthBuffer, pickUv).r); }`, { depthBuffer: new Uniform(null), pickUv: new Uniform(new Vector2()) })
   private pickPx = new Float32Array(4)
+  // reduced-size map of scene depth, for labels hidden behind the scene
+  private mapTarget = new WebGLRenderTarget(1, 1, { type: FloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter })
+  private mapPx = new Float32Array(4)
+  private mapMat = mat(/* glsl */ `
+#include <packing>
+uniform sampler2D depthBuffer;
+uniform float cameraNear;
+uniform float cameraFar;
+in vec2 vUv;
+${fragOut}
+void main() {
+  float d = texture(depthBuffer, vUv).r;
+  fragColor = vec4(d >= 0.99999 ? 1e9 : -perspectiveDepthToViewZ(d, cameraNear, cameraFar));
+}`, { depthBuffer: new Uniform(null), cameraNear: new Uniform(1), cameraFar: new Uniform(1e7) })
   private pickDir = new Vector3()
 
   private areaKey = ''
@@ -641,9 +655,33 @@ void main() { fragColor = vec4(texture(depthBuffer, pickUv).r); }`, { depthBuffe
     return -viewZ * d.length() / Math.max(1e-6, -d.z)
   }
 
+  /**
+   * View-axis distance (m) to what the last frame drew, at w x h (1e9 for
+   * sky): RGBA floats, row 0 at the bottom, distance in red. A synchronous
+   * readback, for labels that hide behind the scene.
+   */
+  distanceMap(renderer: WebGLRenderer, w: number, h: number): { w: number; h: number; z: Float32Array; near: number } | null {
+    const depth = this.cocMat.uniforms.depthBuffer.value as Texture | null
+    if (depth == null || w < 1 || h < 1) return null
+    const u = this.mapMat.uniforms
+    u.depthBuffer.value = depth
+    u.cameraNear.value = this.viewCamera.near
+    u.cameraFar.value = this.viewCamera.far
+    if (this.mapTarget.width !== w || this.mapTarget.height !== h) this.mapTarget.setSize(w, h)
+    if (this.mapPx.length !== w * h * 4) this.mapPx = new Float32Array(w * h * 4)
+    const prevMat = this.fullscreenMaterial, prevRt = renderer.getRenderTarget()
+    this.fullscreenMaterial = this.mapMat
+    renderer.setRenderTarget(this.mapTarget)
+    renderer.render(this.scene, this.camera)
+    renderer.readRenderTargetPixels(this.mapTarget, 0, 0, w, h, this.mapPx)
+    renderer.setRenderTarget(prevRt)
+    this.fullscreenMaterial = prevMat
+    return { w, h, z: this.mapPx, near: this.viewCamera.near }
+  }
+
   override dispose(): void {
     super.dispose()
-    this.pickTarget.dispose(); this.pickMat.dispose()
+    this.pickTarget.dispose(); this.pickMat.dispose(); this.mapTarget.dispose(); this.mapMat.dispose()
     for (const t of [this.cocTarget, this.tileTarget, this.dilateTarget, this.halfTarget, this.excessTarget, this.farTarget, this.nearTarget]) t.dispose()
     for (const m of [this.cocMat, this.tileMat, this.dilateMat, this.prefilterMat, this.excessMat, this.gatherMat, this.compositeMat, this.spriteMat]) m.dispose()
     this.spriteGeo.dispose()

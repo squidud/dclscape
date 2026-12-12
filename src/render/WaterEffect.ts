@@ -191,6 +191,53 @@ float sunVisible(vec3 p, float nl) {
   return v < 0.0 ? 1.0 : v;
 }
 
+#ifdef CLOUD_SHADOW
+// The clouds' shadow on the water: the sun glint is direct sunlight, so it
+// fades under a cloud like the lit ground does. The same lookup as the aerial
+// perspective's ground shadow (takram aerialPerspectiveEffect.frag), on the
+// clouds' shadow maps (r front depth, g mean extinction, b max optical depth).
+uniform highp sampler2DArray cloudShadow;
+uniform vec2 cloudIntervals[CLOUD_CASCADES];
+uniform mat4 cloudMatrices[CLOUD_CASCADES];
+uniform float cloudFar;
+uniform float cloudTop;     // bottom radius + top of the shadows (m)
+uniform mat4 cloudWorldToECEF;
+uniform vec3 cloudAltCorr;  // m
+uniform vec3 cloudSun;      // ECEF
+uniform mat4 cloudViewToWorld;
+
+float cloudSunTransmittance(vec3 viewPos) {
+  vec3 world = (cloudViewToWorld * vec4(viewPos, 1.0)).xyz;
+  vec3 p = (cloudWorldToECEF * vec4(world, 1.0)).xyz + cloudAltCorr;
+  float b = dot(p, cloudSun);
+  float disc = b * b - (dot(p, p) - cloudTop * cloudTop);
+  if (disc < 0.0) return 1.0;
+  float toTop = -b + sqrt(disc);
+  if (toTop <= 0.0) return 1.0;
+  // faded cascade index (three-geospatial getFadedCascadeIndex), jittered per pixel
+  float depth = (viewPos.z + cameraNear) / (cameraNear - cloudFar);
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  int next = -1, prev = -1;
+  float alpha = 0.0;
+  for (int i = 0; i < CLOUD_CASCADES; ++i) {
+    vec2 iv = cloudIntervals[i];
+    float edge = depth < (iv.x + iv.y) * 0.5 ? iv.x : iv.y;
+    float margin = edge * edge * 0.5;
+    iv += margin * vec2(-0.5, 0.5);
+    if (i < CLOUD_CASCADES - 1) {
+      if (depth >= iv.x && depth < iv.y) { prev = next; next = i; alpha = clamp(min(depth - iv.x, iv.y - depth) / margin, 0.0, 1.0); }
+    } else if (depth >= iv.x) { prev = next; next = i; alpha = clamp((depth - iv.x) / margin, 0.0, 1.0); }
+  }
+  int k = jitter <= alpha ? next : prev;
+  if (k < 0) return 1.0;
+  vec4 c = cloudMatrices[k] * vec4(world, 1.0);
+  vec2 st = c.xy / c.w * 0.5 + 0.5;
+  if (st.x < 0.0 || st.y < 0.0 || st.x > 1.0 || st.y > 1.0) return 1.0;
+  vec4 s = texture(cloudShadow, vec3(st, float(k)));
+  return exp(-min(s.b, s.g * max(0.0, toTop - s.r)));
+}
+#endif
+
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
@@ -421,6 +468,9 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     float nl = max(dot(n, L), 0.0);
     glint = sunE * Fh * D * nl / (4.0 * cosV * max(nl, 0.05)) * sunVisible(viewPos, dot(upV, L));
     glint = min(glint, vec3(6e4) * max(sunE.r, 1e-3));
+    #ifdef CLOUD_SHADOW
+    glint *= cloudSunTransmittance(viewPos);
+    #endif
   }
 
   // The map's water was photographed from nearly straight above, where water
@@ -440,7 +490,34 @@ const _rot = new Matrix3()
 const _camRot = new Matrix3()
 const _o = new Vector3()
 
+export interface CloudShadowSource {
+  shadow: { map: Texture; cascadeCount: number; intervals: Vector2[]; matrices: Matrix4[]; far: number; topHeight: number }
+  bottomRadius: number
+  worldToECEF: Matrix4
+  altitudeCorrection: Vector3
+  sunDirection: Vector3
+}
+
 export class WaterEffect extends Effect {
+  private syncClouds(c: CloudShadowSource | null, cam: Camera): void {
+    const want = c != null ? String(c.shadow.cascadeCount) : null
+    const has = this.defines.get('CLOUD_CASCADES') ?? null
+    if (want !== has) {
+      if (want == null) { this.defines.delete('CLOUD_SHADOW'); this.defines.delete('CLOUD_CASCADES') } else { this.defines.set('CLOUD_SHADOW', '1'); this.defines.set('CLOUD_CASCADES', want) }
+      this.setChanged()
+    }
+    if (c == null) return
+    this.set('cloudShadow', c.shadow.map)
+    this.set('cloudIntervals', c.shadow.intervals)
+    this.set('cloudMatrices', c.shadow.matrices)
+    this.set('cloudFar', c.shadow.far)
+    this.set('cloudTop', c.bottomRadius + c.shadow.topHeight)
+    this.u<Matrix4>('cloudWorldToECEF').copy(c.worldToECEF)
+    this.u<Vector3>('cloudAltCorr').copy(c.altitudeCorrection)
+    this.u<Vector3>('cloudSun').copy(c.sunDirection)
+    this.u<Matrix4>('cloudViewToWorld').copy(cam.matrixWorld)
+  }
+
   constructor() {
     super('WaterEffect', waterFrag, {
       blendFunction: BlendFunction.SET,
@@ -471,6 +548,15 @@ export class WaterEffect extends Effect {
         ['camEnuM', new Uniform(new Vector3())],
         ['mapRectM', new Uniform(new Vector4())],
         ['ocean', new Uniform(0)],
+        ['cloudShadow', new Uniform(null)],
+        ['cloudIntervals', new Uniform([])],
+        ['cloudMatrices', new Uniform([])],
+        ['cloudFar', new Uniform(0)],
+        ['cloudTop', new Uniform(0)],
+        ['cloudWorldToECEF', new Uniform(new Matrix4())],
+        ['cloudAltCorr', new Uniform(new Vector3())],
+        ['cloudSun', new Uniform(new Vector3(0, 0, 1))],
+        ['cloudViewToWorld', new Uniform(new Matrix4())],
       ]),
     })
   }
@@ -486,8 +572,11 @@ export class WaterEffect extends Effect {
     shadow: { [k: string]: Uniform } | null
     /** mapped water by kind, in the street map frame (uniform values shared with the city lights) */
     map?: { waterMap: Texture; viewToEnu: Matrix3; camEnu: Vector3; mapRect: Vector4; ocean: boolean }
+    /** the clouds' shadow maps and frame as the aerial perspective has them (null: no clouds) */
+    clouds?: CloudShadowSource | null
   }): void {
     const cam = o.camera
+    this.syncClouds(o.clouds ?? null, cam)
     if (o.map != null) {
       this.set('waterMap', o.map.waterMap)
       this.u<Matrix3>('viewToEnuM').copy(o.map.viewToEnu)

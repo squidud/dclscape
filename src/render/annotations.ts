@@ -12,7 +12,7 @@
 // or as a separate transparent PNG pass next to an image sequence (always so
 // for EXR and log, whose pixels are scene data).
 
-import { Raycaster, Vector3, type Camera } from 'three'
+import { Raycaster, Vector3, type BufferGeometry, type Camera, type Mesh, type Object3D } from 'three'
 import { ecefToGeo, geoToECEF } from '../lib/geo'
 import { overpass, type OsmWay } from '../sim/ground'
 
@@ -30,7 +30,19 @@ export interface Annotation {
   lat: number
   alt: number
   /** a building's box: footprint rectangle corners (lon, lat) and ground / roof heights (m) */
-  box?: { corners: [number, number][]; base: number; top: number }
+  box?: {
+    corners: [number, number][]; base: number; top: number
+    /** the OpenStreetMap footprint (lon, lat), for the wireframe capture */
+    footprint?: [number, number][]
+    /** the building's own 3D-tile mesh edges (see captureWire) */
+    wire?: Wire
+  }
+  /** a building: draw its box, or the edges of its 3D model */
+  outline?: 'box' | 'wire'
+  /** wireframe: only edges whose faces meet at more than this angle (degrees) */
+  wireAngle?: number
+  /** hidden where something in the scene is in front of it, as if drawn into the space */
+  occlude?: boolean
   /** shown from / until this time on the shot's timeline (s); null = from the start / to the end */
   t0: number | null
   t1: number | null
@@ -38,6 +50,23 @@ export interface Annotation {
 }
 
 export interface LensWarp { distortion: number; mumps: number }
+
+/**
+ * Edges of a building's 3D-tile mesh, in metres east / north / up of `origin`
+ * (lon, lat, alt): 7 numbers per edge, x0 y0 z0 x1 y1 z1 and the angle
+ * (degrees) between the two faces that meet there.
+ */
+export interface Wire { origin: [number, number, number]; seg: number[] }
+
+/**
+ * Distance (m, along the view axis) to what the scene drew at each pixel of
+ * the last frame, at reduced resolution: RGBA floats, row 0 at the bottom;
+ * the red channel holds it (1e9 for sky). From runtime.readDepth.
+ */
+export interface DepthMap { w: number; h: number; z: Float32Array; near: number }
+
+/** what one projected point needs for drawing and the depth test */
+interface Proj { x: number; y: number; u: number; v: number; z: number }
 
 const _p = new Vector3(), _v = new Vector3()
 
@@ -65,6 +94,85 @@ export function projectGeo(lon: number, lat: number, alt: number, cam: Camera, w
   _p.project(cam)
   const [ox, oy] = undistort(_p.x * 0.5 + 0.5, _p.y * 0.5 + 0.5, w / h, warp)
   return [ox * w, (1 - oy) * h]
+}
+
+const _q = new Vector3()
+/** project an ECEF point: pixel position after the lens, and the undistorted uv + view depth for the depth test */
+function projectEcef(P: Vector3, cam: Camera, w: number, h: number, warp: LensWarp, out: Proj): boolean {
+  _v.copy(P).applyMatrix4(cam.matrixWorldInverse)
+  if (_v.z > -0.5) return false
+  out.z = -_v.z
+  _q.copy(P).project(cam)
+  out.u = _q.x * 0.5 + 0.5; out.v = _q.y * 0.5 + 0.5
+  const [ox, oy] = undistort(out.u, out.v, w / h, warp)
+  out.x = ox * w; out.y = (1 - oy) * h
+  return true
+}
+
+/** false where the scene drew something nearer than depth z at uv (lenient: the farthest of the 4 nearest samples) */
+function seen(d: DepthMap, u: number, v: number, z: number): boolean {
+  if (u < 0 || u > 1 || v < 0 || v > 1) return true
+  const fx = u * d.w - 0.5, fy = v * d.h - 0.5
+  const x0 = Math.max(0, Math.min(d.w - 1, Math.floor(fx))), y0 = Math.max(0, Math.min(d.h - 1, Math.floor(fy)))
+  const x1 = Math.min(d.w - 1, x0 + 1), y1 = Math.min(d.h - 1, y0 + 1)
+  const m = Math.max(d.z[(y0 * d.w + x0) * 4], d.z[(y0 * d.w + x1) * 4], d.z[(y1 * d.w + x0) * 4], d.z[(y1 * d.w + x1) * 4])
+  // depth-buffer precision falls with distance squared; the rest covers lines lying on a surface
+  const tol = 1 + z * 0.003 + 1.2e-7 * z * z / Math.max(0.01, d.near)
+  return m >= z - tol
+}
+
+const _a = new Vector3(), _b = new Vector3(), _m = new Vector3()
+const _pa: Proj = { x: 0, y: 0, u: 0, v: 0, z: 0 }, _pb: Proj = { x: 0, y: 0, u: 0, v: 0, z: 0 }, _pm: Proj = { x: 0, y: 0, u: 0, v: 0, z: 0 }
+
+/**
+ * Add the ECEF segment a-b to the current path: in pieces, so it bends with
+ * the lens, stops at the camera, and (given a depth map) has gaps where the
+ * scene is in front of it.
+ */
+function ecefLine(ctx: Ctx, a: Vector3, b: Vector3, cam: Camera, w: number, h: number, warp: LensWarp, depth: DepthMap | null, minN: number): void {
+  let n = minN
+  const okA = projectEcef(a, cam, w, h, warp, _pa), okB = projectEcef(b, cam, w, h, warp, _pb)
+  if (okA && okB) {
+    const px = Math.hypot(_pb.x - _pa.x, _pb.y - _pa.y)
+    n = Math.max(minN, Math.min(400, Math.ceil(depth != null ? px / 3 : px / 60)))
+  } else n = Math.max(minN, 10)
+  let pen = false
+  for (let i = 0; i <= n; i++) {
+    const t = i / n
+    _m.copy(a).lerp(b, t)
+    const ok = projectEcef(_m, cam, w, h, warp, _pm) && (depth == null || seen(depth, _pm.u, _pm.v, _pm.z))
+    if (!ok) { pen = false; continue }
+    if (pen) ctx.lineTo(_pm.x, _pm.y)
+    else { ctx.moveTo(_pm.x, _pm.y); pen = true }
+  }
+}
+
+/** a dark line under a light one: legible over sky and over bright walls */
+function strokeTwice(ctx: Ctx, h: number, selected: boolean, thin: boolean): void {
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round'
+  ctx.strokeStyle = thin ? 'rgba(0, 0, 0, 0.35)' : 'rgba(0, 0, 0, 0.45)'
+  ctx.lineWidth = thin ? Math.max(2, h * 0.003) : Math.max(3, h * 0.005)
+  ctx.stroke()
+  ctx.strokeStyle = selected ? '#ffd43b' : thin ? 'rgba(255, 255, 255, 0.85)' : 'rgba(255, 255, 255, 0.95)'
+  ctx.lineWidth = thin ? Math.max(1, h * 0.0012) : Math.max(1.5, h * 0.0022)
+  ctx.stroke()
+}
+
+const _o = new Vector3(), _e = new Vector3(), _n = new Vector3(), _u = new Vector3()
+/** ECEF origin and east / north / up unit vectors at lon, lat, alt */
+function enu(lon: number, lat: number, alt: number): void {
+  geoToECEF(lon, lat, alt, _o)
+  const lo = lon * Math.PI / 180, la = lat * Math.PI / 180
+  _e.set(-Math.sin(lo), Math.cos(lo), 0)
+  _n.set(-Math.sin(la) * Math.cos(lo), -Math.sin(la) * Math.sin(lo), Math.cos(la))
+  _u.set(Math.cos(la) * Math.cos(lo), Math.cos(la) * Math.sin(lo), Math.sin(la))
+}
+const local = (x: number, y: number, z: number, out: Vector3): Vector3 =>
+  out.copy(_o).addScaledVector(_e, x).addScaledVector(_n, y).addScaledVector(_u, z)
+
+/** does any visible annotation at time t need the scene's depth? */
+export function needsDepth(list: Annotation[], t: number): boolean {
+  return list.some(a => a.occlude === true && a.box != null && annotationFade(a, t) > 0)
 }
 
 /** 0..1: how visible an annotation is at time t (quarter-second fades at its ends) */
@@ -117,24 +225,11 @@ function textBox(ctx: Ctx, x: number, y: number, a: Annotation, s: number, align
   return { w: bw, h: bh }
 }
 
-/** a world-straight segment, drawn in pieces so it bends with the lens and clips at the camera */
-function geoLine(ctx: Ctx, a: [number, number, number], b: [number, number, number], cam: Camera, w: number, h: number, warp: LensWarp): void {
-  const N = 10
-  let pen = false
-  for (let i = 0; i <= N; i++) {
-    const t = i / N
-    const s = projectGeo(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, cam, w, h, warp)
-    if (s == null) { pen = false; continue }
-    if (pen) ctx.lineTo(s[0], s[1])
-    else { ctx.moveTo(s[0], s[1]); pen = true }
-  }
-}
-
 /**
  * Draw the annotations visible at time `t` into a w×h frame seen through `cam`.
  * Sizes are fractions of the frame height, so the viewport and a 4K render match.
  */
-export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, warp: LensWarp, t: number, list: Annotation[], selected?: string | null): void {
+export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, warp: LensWarp, t: number, list: Annotation[], selected?: string | null, depth?: DepthMap | null): void {
   cam.updateMatrixWorld()
   const s = h * 0.024
   for (const a of list) {
@@ -143,22 +238,26 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
     ctx.save()
     ctx.globalAlpha = k
     if (a.box != null) {
-      const { corners, base, top } = a.box
-      ctx.lineJoin = 'round'
+      const { corners, base, top, wire } = a.box
+      const dm = a.occlude === true ? depth ?? null : null
       ctx.beginPath()
-      for (let i = 0; i < 4; i++) {
-        const c0 = corners[i], c1 = corners[(i + 1) % 4]
-        geoLine(ctx, [c0[0], c0[1], base], [c1[0], c1[1], base], cam, w, h, warp)
-        geoLine(ctx, [c0[0], c0[1], top], [c1[0], c1[1], top], cam, w, h, warp)
-        geoLine(ctx, [c0[0], c0[1], base], [c0[0], c0[1], top], cam, w, h, warp)
+      if (a.outline === 'wire' && wire != null) {
+        enu(wire.origin[0], wire.origin[1], wire.origin[2])
+        const min = a.wireAngle ?? 25, sg = wire.seg
+        for (let i = 0; i + 6 < sg.length; i += 7) {
+          if (sg[i + 6] < min) continue
+          ecefLine(ctx, local(sg[i], sg[i + 1], sg[i + 2], _a), local(sg[i + 3], sg[i + 4], sg[i + 5], _b), cam, w, h, warp, dm, 1)
+        }
+        strokeTwice(ctx, h, a.id === selected, true)
+      } else {
+        for (let i = 0; i < 4; i++) {
+          const c0 = corners[i], c1 = corners[(i + 1) % 4]
+          ecefLine(ctx, geoToECEF(c0[0], c0[1], base, _a), geoToECEF(c1[0], c1[1], base, _b), cam, w, h, warp, dm, 10)
+          ecefLine(ctx, geoToECEF(c0[0], c0[1], top, _a), geoToECEF(c1[0], c1[1], top, _b), cam, w, h, warp, dm, 10)
+          ecefLine(ctx, geoToECEF(c0[0], c0[1], base, _a), geoToECEF(c0[0], c0[1], top, _b), cam, w, h, warp, dm, 10)
+        }
+        strokeTwice(ctx, h, a.id === selected, false)
       }
-      // a dark line under a light one: legible over sky and over bright walls
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)'
-      ctx.lineWidth = Math.max(3, h * 0.005)
-      ctx.stroke()
-      ctx.strokeStyle = a.id === selected ? '#ffd43b' : 'rgba(255, 255, 255, 0.95)'
-      ctx.lineWidth = Math.max(1.5, h * 0.0022)
-      ctx.stroke()
     }
     const p = projectGeo(a.lon, a.lat, a.alt, cam, w, h, warp)
     if (p != null && a.text !== '') {
@@ -213,14 +312,14 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
 
 const rc = new Raycaster()
 rc.firstHitOnly = true
-const _o = new Vector3(), _d = new Vector3()
+const _ro = new Vector3(), _d = new Vector3()
 
 /** height (m) of the first tile surface straight down at lon, lat, or null */
 function surfaceAt(tiles: { group: import('three').Object3D }, lon: number, lat: number): number | null {
-  geoToECEF(lon, lat, 9000, _o)
+  geoToECEF(lon, lat, 9000, _ro)
   geoToECEF(lon, lat, 0, _d)
-  _d.sub(_o).normalize()
-  rc.set(_o, _d)
+  _d.sub(_ro).normalize()
+  rc.set(_ro, _d)
   rc.far = 12000
   const hit = rc.intersectObject(tiles.group, true)[0]
   return hit != null ? ecefToGeo(hit.point).alt : null
@@ -343,6 +442,107 @@ export async function buildingBoxAt(lon: number, lat: number, tiles: { group: im
     text: name,
     sub: `${Math.round(top - base)} m`,
     lon: c[0], lat: c[1], alt: top,
-    box: { corners: rect.map(toGeo), base, top },
+    box: { corners: rect.map(toGeo), base, top, footprint: pick.poly.map(toGeo) },
   }
+}
+
+/** most edges kept per building (the sharpest), so project files stay small */
+const MAX_EDGES = 20000
+
+/**
+ * The edges of a building's 3D-tile mesh as loaded right now: every triangle
+ * of the visible tiles whose middle lies within the footprint (plus 1.5 m, to
+ * keep the crease where the walls meet the street) and between the ground and
+ * the roof. Vertices closer than 5 cm are merged, so the tiles' own seams and
+ * the cut at the footprint (edges with one face) drop out; every edge keeps
+ * the angle between its two faces, so the drawing can show only the sharp
+ * ones. Detail follows what the tiles have loaded: closer views give finer edges.
+ */
+export function captureWire(tiles: { group: Object3D }, box: NonNullable<Annotation['box']>): Wire {
+  const ring = box.footprint ?? box.corners
+  const lon = ring.reduce((s, p) => s + p[0], 0) / ring.length, lat = ring.reduce((s, p) => s + p[1], 0) / ring.length
+  enu(lon, lat, box.base)
+  const O = _o.clone(), E = _e.clone(), N = _n.clone(), U = _u.clone()
+  const mPerLon = 111320 * Math.cos(lat * Math.PI / 180), mPerLat = 110540
+  const poly: XY[] = ring.map(g => [(g[0] - lon) * mPerLon, (g[1] - lat) * mPerLat])
+  const near = (x: number, y: number): boolean => {
+    if (inPoly(x, y, poly)) return true
+    for (let i = 0; i < poly.length; i++) {
+      const [ax, ay] = poly[i], [bx, by] = poly[(i + 1) % poly.length]
+      const ex = bx - ax, ey = by - ay, L = ex * ex + ey * ey
+      const t = L > 0 ? Math.max(0, Math.min(1, ((x - ax) * ex + (y - ay) * ey) / L)) : 0
+      if (Math.hypot(ax + ex * t - x, ay + ey * t - y) < 1.5) return true
+    }
+    return false
+  }
+  const H = box.top - box.base
+  let R = 0
+  for (const [x, y] of poly) R = Math.max(R, Math.hypot(x, y))
+  const centre = O.clone().addScaledVector(U, H / 2), reach = Math.hypot(R + 2, H / 2 + 3)
+
+  const keys = new Map<string, number>()
+  const vx: number[] = []
+  const vid = (x: number, y: number, z: number): number => {
+    const k = `${Math.round(x * 20)},${Math.round(y * 20)},${Math.round(z * 20)}`
+    let i = keys.get(k)
+    if (i == null) { i = vx.length / 3; keys.set(k, i); vx.push(x, y, z) }
+    return i
+  }
+  // edge "i,j" -> first face normal, and the angle once a second face arrives
+  const edges = new Map<string, { n: [number, number, number]; ang: number }>()
+  const P = new Vector3(), d = new Vector3(), sph = new Vector3()
+  const tri: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+  tiles.group.traverseVisible((obj: Object3D) => {
+    const mesh = obj as Mesh
+    if (mesh.isMesh !== true) return
+    const g = mesh.geometry as BufferGeometry
+    const pos = g.getAttribute('position')
+    if (pos == null) return
+    if (g.boundingSphere == null) g.computeBoundingSphere()
+    const bs = g.boundingSphere!
+    sph.copy(bs.center).applyMatrix4(mesh.matrixWorld)
+    if (sph.distanceTo(centre) > reach + bs.radius * mesh.matrixWorld.getMaxScaleOnAxis()) return
+    const idx = g.index
+    const n = idx != null ? idx.count : pos.count
+    for (let f = 0; f + 2 < n; f += 3) {
+      for (let k = 0; k < 3; k++) {
+        const vi = idx != null ? idx.getX(f + k) : f + k
+        P.fromBufferAttribute(pos, vi).applyMatrix4(mesh.matrixWorld)
+        d.subVectors(P, O)
+        tri[k * 3] = d.dot(E); tri[k * 3 + 1] = d.dot(N); tri[k * 3 + 2] = d.dot(U)
+      }
+      const cx = (tri[0] + tri[3] + tri[6]) / 3, cy = (tri[1] + tri[4] + tri[7]) / 3, cz = (tri[2] + tri[5] + tri[8]) / 3
+      if (cz < -3 || cz > H + 3 || !near(cx, cy)) continue
+      const ux = tri[3] - tri[0], uy = tri[4] - tri[1], uz = tri[5] - tri[2]
+      const wx = tri[6] - tri[0], wy = tri[7] - tri[1], wz = tri[8] - tri[2]
+      let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx
+      const L = Math.hypot(nx, ny, nz)
+      if (L < 1e-6) continue
+      nx /= L; ny /= L; nz /= L
+      const ids = [vid(tri[0], tri[1], tri[2]), vid(tri[3], tri[4], tri[5]), vid(tri[6], tri[7], tri[8])]
+      for (let k = 0; k < 3; k++) {
+        const a = ids[k], b = ids[(k + 1) % 3]
+        if (a === b) continue
+        const key = a < b ? `${a},${b}` : `${b},${a}`
+        const e = edges.get(key)
+        if (e == null) edges.set(key, { n: [nx, ny, nz], ang: -1 })
+        else if (e.ang < 0) {
+          const c = Math.max(-1, Math.min(1, e.n[0] * nx + e.n[1] * ny + e.n[2] * nz))
+          e.ang = Math.acos(Math.abs(c)) * 180 / Math.PI
+        }
+      }
+    }
+  })
+  let kept: [number, number, number][] = []
+  for (const [key, e] of edges) {
+    if (e.ang < 0) continue // one face only: a seam or the footprint cut
+    const c = key.indexOf(',')
+    kept.push([Number(key.slice(0, c)), Number(key.slice(c + 1)), e.ang])
+  }
+  if (kept.length === 0) throw new Error('No 3D model loaded for this building yet. Move the view closer to it and try again.')
+  if (kept.length > MAX_EDGES) kept = kept.sort((p, q) => q[2] - p[2]).slice(0, MAX_EDGES)
+  const r = (x: number): number => Math.round(x * 100) / 100
+  const seg: number[] = []
+  for (const [a, b, ang] of kept) seg.push(r(vx[a * 3]), r(vx[a * 3 + 1]), r(vx[a * 3 + 2]), r(vx[b * 3]), r(vx[b * 3 + 1]), r(vx[b * 3 + 2]), Math.round(ang))
+  return { origin: [lon, lat, box.base], seg }
 }

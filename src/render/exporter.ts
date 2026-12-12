@@ -17,7 +17,7 @@ import { getState } from '../state/store'
 import { runtime } from '../state/runtime'
 import { passRefs } from './Effects'
 import { CameraPass } from './CameraPass'
-import { drawAnnotations, type Annotation } from './annotations'
+import { drawAnnotations, needsDepth, type Annotation, type DepthMap } from './annotations'
 import { encodePNG16, toImageData } from './encoders'
 import { PIECE_MARGIN, PieceRenderer, slotBytes, type Piece } from './pieceRender'
 import { getBody, RESOLUTIONS } from '../lib/bodies'
@@ -109,6 +109,9 @@ interface Sink {
 // piece): labels are drawn with this, so they sit at the centre of the motion blur
 const labelCam = new PerspectiveCamera()
 let labelTime = 0
+/** the frame's scene depth at half size, for labels hidden behind the scene (read just before encoding) */
+let labelDepth: DepthMap | null = null
+let labelDepthWanted: Annotation[] = []
 labelCam.matrixAutoUpdate = false
 labelCam.matrixWorldAutoUpdate = false
 function snapLabelCam(): void {
@@ -132,9 +135,10 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
   const scenePixels = opts.format === 'exr' || opts.format === 'png16-log'
   const burnLabels = labels.length > 0 && (st.project.labelsBurn ?? true) && !scenePixels
   const labelPass = labels.length > 0 && ((st.project.labelsPass ?? false) || ((st.project.labelsBurn ?? true) && scenePixels))
+  labelDepthWanted = burnLabels || labelPass ? labels : []
   const drawLabels = (ctx: OffscreenCanvasRenderingContext2D): void => {
     const cp = passRefs.current?.camera.params
-    drawAnnotations(ctx, w, h, labelCam, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0 }, labelTime, labels)
+    drawAnnotations(ctx, w, h, labelCam, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0 }, labelTime, labels, null, labelDepth)
   }
 
   if (opts.still === true) return makeStillSink(opts, w, h, fps, name, credit, burn, fmt, burnLabels ? drawLabels : null)
@@ -708,6 +712,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
       cam.encode(gl, accum, out, !isLog)
       cam.params.mode = savedMode
       gl.readRenderTargetPixels(out, 0, 0, w, h, px)
+      labelDepth = needsDepth(labelDepthWanted, labelTime) ? runtime.readDepth(Math.ceil(w / 2), Math.ceil(h / 2)) : null
       await sink.write(f, px, w, h)
 
       const elapsed = (performance.now() - t0) / 1000

@@ -12,9 +12,9 @@ import { DofPass } from './DofPass'
 import { GlarePass } from './GlarePass'
 import { PrecipPass } from './PrecipPass'
 import { PreExposureEffect, preExposureFor } from './PreExposure'
-import { CityLightsEffect, cityNet } from './CityLights'
+import { CityLightsEffect, UnlitCopyPass, cityNet } from './CityLights'
 import { SunShadows } from './SunShadows'
-import { WaterEffect, WaterMaskPass } from './WaterEffect'
+import { WaterEffect, WaterMaskPass, type CloudShadowSource } from './WaterEffect'
 import { SnowEffect } from './SnowEffect'
 import { LightningPass } from './LightningPass'
 import { LightingMaskPass } from '@takram/three-atmosphere'
@@ -30,6 +30,16 @@ import { getLens, hexToRgb } from '../lib/lenses'
 import { CURVE_INDEX, LOG_FORMATS, rec709To, whiteBalanceGains } from '../lib/color'
 import { ecefToGeo, enu } from '../lib/geo'
 import { stableGround } from '../lib/stableGround'
+
+
+// the clouds' shadow maps as the aerial perspective has them, for the water's sun glint
+function cloudShadowSource(composer: unknown): CloudShadowSource | null {
+  const passes = (composer as { passes?: { effects?: { name: string }[] }[] } | null)?.passes ?? []
+  const ae = passes.flatMap(ps => ps.effects ?? []).find(e => e.name === 'AerialPerspectiveEffect') as unknown as { shadow: CloudShadowSource['shadow'] | null; uniforms: Map<string, Uniform> } | undefined
+  if (ae?.shadow == null) return null
+  const u = <T,>(k: string) => ae.uniforms.get(k)!.value as T
+  return { shadow: ae.shadow, bottomRadius: u<number>('bottomRadius'), worldToECEF: u<Matrix4>('worldToECEFMatrix'), altitudeCorrection: u<Vector3>('altitudeCorrection'), sunDirection: u<Vector3>('sunDirection') }
+}
 
 export interface PassRefs {
   dof: DofPass
@@ -81,6 +91,9 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   // shader past the 16 texture units GPUs guarantee (with cast sun shadows)
   const cityLightsPass = useMemo(() => new EffectPass(camera, cityLights), [camera, cityLights])
   useEffect(() => () => cityLightsPass.dispose(), [cityLightsPass])
+  // the tiles' colours before lighting, for the city lights
+  const unlitCopy = useMemo(() => new UnlitCopyPass(), [])
+  useEffect(() => () => unlitCopy.dispose(), [unlitCopy])
   // live water: classify on the unlit colours, shade after lighting
   const waterMask = useMemo(() => new WaterMaskPass(), [])
   const water = useMemo(() => new WaterEffect(), [])
@@ -116,7 +129,8 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const gl = useThree(s => s.gl)
   useEffect(() => {
     runtime.pickDistance = (x, y) => dof.distanceAt(gl, x, y)
-    return () => { runtime.pickDistance = () => null }
+    runtime.readDepth = (w, h) => dof.distanceMap(gl, w, h)
+    return () => { runtime.pickDistance = () => null; runtime.readDepth = () => null }
   }, [dof, gl])
 
   // half-float normals for the atmosphere's post-process lighting
@@ -185,7 +199,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       cameraEnu.makeBasis(east, north, up).setPosition(camera.position)
       const visM = 80000 * Math.pow(1 - Math.min(0.97, v.haze ?? 0), 2) * (1 - 0.95 * (v.fog ?? 0)) * (1 - 0.7 * (v.rain ?? 0)) * (1 - 0.8 * (v.snow ?? 0)) + 800
       if (runtime.gl != null) cityLights.sync({
-        renderer: runtime.gl, camera, cameraEnu, normalBuffer: np?.renderTarget.texture ?? null, agl: runtime.agl,
+        renderer: runtime.gl, camera, cameraEnu, normalBuffer: np?.renderTarget.texture ?? null, albedoBuffer: debugView ? null : unlitCopy.target.texture, agl: runtime.agl,
         urban: cityNet.urban, strength: project.cityLights ?? 1, sunElevationDeg: runtime.sunElevation,
         hourLocal: v.timeOfDay ?? 12, visibilityM: visM, cdUnits: 1.44 / K_CAL, seed: project.trafficSeed,
       })
@@ -225,6 +239,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         strength: (project.liveWater ?? true) && np != null ? 1 : 0,
         sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
         shadow: (project.sunShadows ?? true) ? sunShadows.uniforms : null,
+        clouds: cloudShadowSource(composerRef.current),
         map: {
           waterMap: cityLights.map.waterMap.texture,
           viewToEnu: cityLights.uniforms.get('viewToEnu')!.value as Matrix3, camEnu: cityLights.uniforms.get('camEnu')!.value as Vector3,
@@ -590,6 +605,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         {!debugView && <primitive object={waterMask} />}
         <LightingMask selectionLayer={LIGHTING_MASK_LAYER} />
         {!debugView && <primitive object={snowPass} />}
+        {!debugView && <primitive object={unlitCopy} />}
         {showClouds && <Clouds
           ref={setClouds}
           qualityPreset={cloudsQuality}

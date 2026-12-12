@@ -102,6 +102,15 @@ fn sun_visible(p: vec3<f32>, nl: f32) -> f32 {
   return select(v, 1.0, v < 0.0);
 }
 
+// the clouds' shadow on the water (the AP's ground cloud shadow, clouds_ground.wgsl): the
+// sun glint is direct sunlight, so it fades under a cloud like the lit ground
+fn cloud_t(p: vec3<f32>, frag: vec2<f32>) -> f32 {
+  if (cu.misc0.w < 0.5 || cu.misc0.w > 1.5) { return 1.0; }
+  let pw = u.cr0.xyz * p.x + u.cr1.xyz * p.y + u.cr2.xyz * p.z + u.cam_rel.xyz;
+  let pos_km = (pw + cu.origin.xyz + cu.alt_corr.xyz) * 0.001;
+  return clouds_ground_transmittance(pos_km, pw, c_ign(frag), frag, 0.0);
+}
+
 fn vnoise(p: vec2<f32>) -> f32 {
   let i = floor(p); let f = fract(p);
   let w = f * f * (3.0 - 2.0 * f);
@@ -282,7 +291,7 @@ fn trace_hit(p0: vec3<f32>, R: vec3<f32>, dist: f32) -> Hit {
     let Fh = 0.02 + 0.98 * pow(1.0 - max(dot(H, L), 0.0), 5.0);
     let nl = max(dot(n, L), 0.0);
     glint = sunE * Fh * D * nl / (4.0 * cosV * max(nl, 0.05)) * sun_visible(viewPos, dot(upV, L));
-    glint = min(glint, vec3<f32>(6e4) * max(sunE.r, 1e-3));
+    glint = min(glint, vec3<f32>(6e4) * max(sunE.r, 1e-3)) * cloud_t(viewPos, fp.xy);
   }
   let reflectK = u.sun_e.w;
   let body = max(inputColor - 0.02 * refl, vec3<f32>(0.0)) / 0.98;

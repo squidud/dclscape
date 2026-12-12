@@ -20,7 +20,7 @@ import { LensThumb } from './LensModel'
 import { SPECIES, flockSizeRange, type PlacedLife } from '../sim/traffic'
 import { AIRCRAFT_TYPES, cancelPlacing, startPlacing } from './lifePlacement'
 import { groundStatus } from '../render/GroundTraffic'
-import { removeAnnotation, updateAnnotation } from './annotationActions'
+import { captureWireframe, removeAnnotation, updateAnnotation } from './annotationActions'
 import type { AnnotationStyle } from '../render/annotations'
 
 export function useRuntime(): typeof runtime {
@@ -475,6 +475,7 @@ const GroundTrafficSection: FC = () => {
 const STYLES: { value: AnnotationStyle; label: string }[] = [
   { value: 'callout', label: 'Callout' }, { value: 'pin', label: 'Pin' }, { value: 'title', label: 'Title' },
 ]
+const OUTLINES: { value: 'box' | 'wire'; label: string }[] = [{ value: 'box', label: 'Box' }, { value: 'wire', label: 'Wireframe' }]
 const LabelsSection: FC = () => {
   const list = useStore(s => s.project.annotations) ?? []
   const burn = useStore(s => s.project.labelsBurn ?? true)
@@ -503,7 +504,13 @@ const LabelsSection: FC = () => {
           <Row label="Until">
             <div className="btnrow tight"><span className="mono">{a.t1 == null ? 'end' : formatTime(a.t1)}</span><button onClick={() => updateAnnotation(a.id, { t1: getState().ui.time })}>Playhead</button>{a.t1 != null && <button onClick={() => updateAnnotation(a.id, { t1: null })}>Clear</button>}</div>
           </Row>
-          {a.box != null && <Row label="Box height"><Slider value={a.box.top - a.box.base} min={3} max={600} log onChange={v => updateAnnotation(a.id, { box: { ...a.box!, top: a.box!.base + v }, alt: a.box!.base + v }, false)} format={v => `${Math.round(v)} m`} /></Row>}
+          {a.box != null && <Row label="Outline" hint="Box: a box around the building's footprint. Wireframe: the edges of the building's own 3D model."><Segmented value={a.outline ?? 'box'} onChange={v => { if (v === 'wire' && a.box?.wire == null) captureWireframe(a.id); else updateAnnotation(a.id, { outline: v as 'box' | 'wire' }) }} options={OUTLINES} /></Row>}
+          {a.box != null && a.outline === 'wire' && <>
+            <Row label="Edges" hint="Only edges where the model's faces meet at more than this angle. Lower shows more of the mesh."><Slider value={a.wireAngle ?? 25} min={0} max={80} step={1} onChange={v => updateAnnotation(a.id, { wireAngle: v }, false)} format={v => `> ${Math.round(v)}°`} /></Row>
+            <Row label="Model" hint="The wireframe is taken from the map detail loaded when it was captured. Move the view closer to the building and recapture for finer edges."><div className="btnrow tight"><span className="mono">{Math.round((a.box.wire?.seg.length ?? 0) / 7).toLocaleString()} edges</span><button onClick={() => captureWireframe(a.id)}>Recapture</button></div></Row>
+          </>}
+          {a.box != null && <Row label="Behind objects" hint="Hide the lines wherever something in the scene is in front of them (including the building itself), so the outline looks drawn into the space."><Toggle value={a.occlude ?? false} onChange={b => updateAnnotation(a.id, { occlude: b })} /></Row>}
+          {a.box != null && (a.outline ?? 'box') === 'box' && <Row label="Box height"><Slider value={a.box.top - a.box.base} min={3} max={600} log onChange={v => updateAnnotation(a.id, { box: { ...a.box!, top: a.box!.base + v }, alt: a.box!.base + v }, false)} format={v => `${Math.round(v)} m`} /></Row>}
         </div>
       ))}
       <Row label="Burn into video" hint="Draw the labels into MP4, 8-bit PNG and JPEG renders. EXR and log renders get a separate transparent PNG pass instead, since their pixels are scene data."><Toggle value={burn} onChange={b => set(() => ({ labelsBurn: b }))} /></Row>
