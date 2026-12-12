@@ -53,6 +53,8 @@ const _sunV = new Vector3()
 const _sunP = new Vector4()
 
 export const passRefs: { current: PassRefs | null } = { current: null }
+/** the sun shadow maps (read by the native engine export) */
+export const shadowRef: { current: SunShadows | null } = { current: null }
 
 const CLOUD_TYPES: Record<string, { altitude: number; height: number; density: number }[]> = {
   cumulus: [{ altitude: 750, height: 650, density: 0.2 }, { altitude: 1000, height: 1200, density: 0.2 }, { altitude: 7500, height: 500, density: 0.003 }],
@@ -106,7 +108,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   useEffect(() => () => lightning.dispose(), [lightning])
   useEffect(() => () => snowPass.dispose(), [snowPass])
   const sunShadows = useMemo(() => new SunShadows(), [])
-  useEffect(() => { if (import.meta.env.DEV) (window as unknown as { __dclShadows?: SunShadows }).__dclShadows = sunShadows }, [sunShadows])
+  useEffect(() => { shadowRef.current = sunShadows; if (import.meta.env.DEV) (window as unknown as { __dclShadows?: SunShadows }).__dclShadows = sunShadows }, [sunShadows])
   useEffect(() => () => sunShadows.dispose(), [sunShadows])
   const cameraEnu = useMemo(() => new Matrix4(), [])
   useEffect(() => () => cityLights.dispose(), [cityLights])

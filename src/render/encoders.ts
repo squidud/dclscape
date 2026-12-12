@@ -66,7 +66,7 @@ export async function encodePNG16(px: Float32Array, w: number, h: number, text: 
 }
 
 /** Float RGBA (bottom-up) -> 8-bit RGBA ImageData (top-down). */
-export function toImageData(px: Float32Array, w: number, h: number): ImageData {
+export function toImageData(px: Float32Array, w: number, h: number, dither = true): ImageData {
   const out = new ImageData(w, h)
   const d = out.data
   for (let y = 0; y < h; y++) {
@@ -74,7 +74,7 @@ export function toImageData(px: Float32Array, w: number, h: number): ImageData {
     const dst = y * w * 4
     for (let x = 0; x < w * 4; x += 4) {
       // triangular dither before quantising to 8 bits to avoid banding in skies
-      const n = (Math.random() + Math.random() - 1) / 255
+      const n = dither ? (Math.random() + Math.random() - 1) / 255 : 0
       d[dst + x] = Math.min(255, Math.max(0, (px[src + x] + n) * 255 + 0.5))
       d[dst + x + 1] = Math.min(255, Math.max(0, (px[src + x + 1] + n) * 255 + 0.5))
       d[dst + x + 2] = Math.min(255, Math.max(0, (px[src + x + 2] + n) * 255 + 0.5))

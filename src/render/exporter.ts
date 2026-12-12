@@ -24,6 +24,7 @@ import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { nativePickDirectory, nativeSave } from '../lib/native'
 import { tileMemory } from './tileMemory'
+import * as NE from './nativeExport'
 
 export type ExportFormat = 'mp4' | 'mp4-log' | 'png8' | 'png16-log' | 'exr' | 'jpg'
 
@@ -44,6 +45,8 @@ export interface ExportOptions {
   outputName?: string
   /** draw every frame in n x n pieces from the start (otherwise only once the view doesn't fit in the tile cache) */
   pieces?: number
+  /** 'engine': render through the native engine (nativeExport.ts); default the browser renderer */
+  renderer?: 'browser' | 'engine'
   /** testing: draw only these regions of the frame (pixels, top-left origin), the rest stays empty */
   onlyRegions?: { x: number; y: number; w: number; h: number }[]
 }
@@ -111,6 +114,8 @@ const labelCam = new PerspectiveCamera()
 let labelTime = 0
 /** the frame's scene depth at half size, for labels hidden behind the scene (read just before encoding) */
 let labelDepth: DepthMap | null = null
+// frames from the native engine are already 8-bit (and dithered there): no second dither
+let exactPixels = false
 let labelDepthWanted: Annotation[] = []
 labelCam.matrixAutoUpdate = false
 labelCam.matrixWorldAutoUpdate = false
@@ -152,7 +157,7 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
     await output.start()
     return {
       write: async (frame, px) => {
-        ctx.putImageData(toImageData(px, w, h), 0, 0)
+        ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
         if (burnLabels) drawLabels(ctx)
         if (burn) drawCredit(ctx, credit, w, h)
         await source.add(frame / fps, 1 / fps)
@@ -224,7 +229,7 @@ Labels: ${name}.labels.#####.png, transparent, the same frames (straight alpha).
   return {
     write: async (frame, px) => {
       await writeLabels(frame)
-      ctx.putImageData(toImageData(px, w, h), 0, 0)
+      ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
       if (burnLabels) drawLabels(ctx)
       if (burn) drawCredit(ctx, credit, w, h)
       await writeFile(`${name}.${pad(frame)}.png`, await canvas.convertToBlob({ type: 'image/png' }))
@@ -277,7 +282,7 @@ function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, n
       } else {
         const canvas = new OffscreenCanvas(w, h)
         const ctx = canvas.getContext('2d')!
-        ctx.putImageData(toImageData(px, w, h), 0, 0)
+        ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
         drawLabels?.(ctx)
         if (burn) drawCredit(ctx, credit, w, h)
         const jpg = opts.format === 'jpg'
@@ -324,6 +329,7 @@ const exportTargets: { accum: WebGLRenderTarget | null; out: WebGLRenderTarget |
 export interface ExportProgress { frame: number; total: number; stage: string; eta: number; preview?: string }
 
 export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
+  if (opts.renderer === 'engine') return runEngineExport(opts, onProgress, signal)
   const st = getState()
   const { project } = st
   const medium = getBody(project.bodyId).medium
@@ -821,4 +827,165 @@ function previewURL(px: Float32Array, w: number, h: number): string {
   c.getContext('2d')!.drawImage(previewCanvas, 0, 0)
   if (previewObjectUrl != null) previewObjectUrl = null
   return c.toDataURL('image/jpeg', 0.7)
+}
+
+/**
+ * Export through the native render engine: the app steps through the shot small and at low map
+ * detail, recording what every frame and sub-frame would draw (nativeExport.ts); the engine
+ * renders the frames at full size and detail; the app burns in labels and encodes them.
+ */
+async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
+  const st = getState()
+  const { project } = st
+  const handles = r3f.current, passes = passRefs.current
+  if (runtime.gl == null || handles == null || passes == null || runtime.advance == null || runtime.camera == null || runtime.tiles == null) throw new Error('Renderer not ready')
+  const why = NE.engineSupport(opts.format)
+  if (why != null) throw new Error(`The native render engine works ${why}.`)
+  const port = await NE.enginePort()
+  if (port == null) throw new Error('The native render engine is not available.')
+  const base = `http://127.0.0.1:${port}`
+  // the engine may have just been started: wait for it to listen
+  for (let i = 0; ; i++) {
+    try { if ((await fetch(`${base}/ping`)).ok) break } catch { /* not up yet */ }
+    if (i > 100) throw new Error('The native render engine did not start.')
+    await sleep(100)
+  }
+  const res = RESOLUTIONS.find(r => r.id === project.resolutionId) ?? RESOLUTIONS[0]
+  const { w, h } = res
+  const fps = project.fps
+  const total = opts.still === true ? 1 : Math.max(1, Math.round((opts.end - opts.start) * fps))
+  const name = opts.outputName ?? (project.name.replace(/[^\w-]+/g, '_') || 'dclscape')
+  const credits = [runtime.attribution, runtime.osmCredit].filter(s => s !== '').join(' · ')
+  const credit = credits !== '' ? `Map data: ${credits}` : ''
+  const sink = await makeSink(opts, w, h, fps, name, credit)
+  const S = Math.max(1, opts.motionSamples)
+
+  // record at a small size with the same shape (the view, lens and exposure match the export)
+  const rw = Math.max(320, Math.round(w / 4)), rh = Math.max(180, Math.round(rw * h / w))
+  const prevSize = handles.getSize(), prevDpr = handles.getDpr()
+  handles.setFrameloop('never')
+  handles.setDpr(1)
+  handles.setSize(rw, rh)
+  runtime.exportClouds = opts.cloudQuality ?? 'high'
+  st.setUI({ exporting: true, playing: false })
+  runtime.exportMode = true
+  const frames = messageFrames()
+  Scheduler.setXRSession(frames as unknown as XRSession)
+  const cam = passes.camera
+  let clock = performance.now()
+  const step = (dtMs: number): void => { clock += dtMs; runtime.advance!(clock) }
+  const t0 = performance.now()
+  let running = false
+  const up = new NE.EngineUploads(base)
+  try {
+    await fetch(`${base}/clear`, { method: 'POST' })
+    const cameras: number[][][] = []
+    const atmosphere: unknown[] = [], looks: unknown[] = []
+    const labelCams: { m: number[]; p: number[]; t: number }[] = []
+    let vfov = 0, trafficDir: string | null = null, shutterFrac = 0
+    for (let f = 0; f < total; f++) {
+      if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
+      const t = opts.start + f / fps
+      const shutter = Math.min(runtime.exposure?.t ?? (project.shutterAngle / 360) / fps, 1 / fps)
+      shutterFrac = shutter * fps
+      const subs = Array.from({ length: S }, (_, s) => t + (S > 1 ? (s / (S - 1) - 0.5) * shutter : 0))
+      runtime.exportTime = t
+      cam.params.fieldParity = -1
+      runtime.exportWarm = true
+      // the map and the traffic on it settle before the first frame is recorded; later frames
+      // wait only while tiles are still arriving (preview detail: a few seconds at most)
+      const deadline = performance.now() + (f === 0 ? 60000 : 3000)
+      do { step(1000 / fps); await sleep(f === 0 ? 100 : 20) } while (runtime.tilesBusy() && performance.now() < deadline)
+      for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
+      runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
+      step(1000 / fps)
+      step(1000 / fps) // let the meter's async read land
+      runtime.exportWarm = false
+      const c = runtime.camera as PerspectiveCamera
+      c.updateMatrixWorld()
+      labelCams.push({ m: Array.from(c.matrixWorld.elements), p: Array.from(c.projectionMatrix.elements), t })
+      if (f === 0) vfov = c.getEffectiveFOV()
+      atmosphere.push(NE.atmosphereOf(t, fps))
+      looks.push(await NE.lookOf(t, up))
+      const subCams: number[][] = []
+      for (let s = 0; s < S; s++) {
+        runtime.exportTime = subs[s]
+        step(1000 / fps / S)
+        subCams.push(NE.cameraInTiles(runtime.camera as PerspectiveCamera))
+        trafficDir = (await up.traffic(f, s)) ?? trafficDir
+      }
+      cameras.push(subCams)
+      const el = (performance.now() - t0) / 1000
+      onProgress({ frame: f + 1, total, stage: 'Preparing frames', eta: (el / (f + 1)) * (total - f - 1) })
+    }
+    const cityMaps = await up.cityMaps()
+    const precipSeeds = await up.precipSeeds()
+    await up.vehicleEnv()
+    const path = cameras.map(c => c[Math.floor(c.length / 2)])
+    path.push(path[path.length - 1])
+    const job = {
+      camera: path[0], cameras: path, sub_cameras: cameras, vfov_deg: vfov, width: w, height: h, error_target: opts.tileQuality,
+      frames: total, step: [0, 0, 0], samples: S, shutter: shutterFrac, gpu_budget_mb: 6000, concurrency: 128, out_dir: '',
+      atmosphere, camera_look: looks, glare_assets: up.glareAssets(), city_maps: cityMaps, stars_file: 'embedded', cloud_assets: 'embedded',
+      precip_seeds: precipSeeds, traffic: trafficDir == null ? null : { dir: trafficDir },
+      label_depth: labelDepthWanted.length > 0 ? [Math.ceil(w / 2), Math.ceil(h / 2)] : null,
+    }
+    const src = project.source
+    const auth = src.type === 'ion' ? { ion_token: src.ionToken, ion_asset: src.ionAsset || '2275207' } : { key: src.googleKey }
+    const r = await fetch(`${base}/run`, { method: 'POST', body: JSON.stringify({ ...auth, job }) })
+    if (!r.ok) throw new Error(`The render engine refused the job: ${await r.text()}`)
+    running = true
+
+    // the frames come back in order: labels, credit and encoding as in a browser render
+    const canvas = new OffscreenCanvas(w, h)
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+    const px = new Float32Array(w * h * 4)
+    const tr = performance.now()
+    exactPixels = true
+    for (let f = 0; f < total; f++) {
+      const blob = await NE.waitForFrame(base, f, signal, s => {
+        const stage = /settle/.test(s) ? 'Streaming tiles' : 'Rendering'
+        onProgress({ frame: f, total, stage: `${stage} (native engine)`, eta: f > 0 ? ((performance.now() - tr) / 1000 / f) * (total - f) : 0 })
+      })
+      const bmp = await createImageBitmap(blob)
+      ctx.drawImage(bmp, 0, 0)
+      bmp.close()
+      const d = ctx.getImageData(0, 0, w, h).data
+      // the sinks take rows bottom-up as floats (as read back from a render target)
+      for (let y = 0; y < h; y++) {
+        const so = y * w * 4, dO = (h - 1 - y) * w * 4
+        for (let x = 0; x < w * 4; x++) px[dO + x] = d[so + x] / 255
+      }
+      const lc = labelCams[f]
+      labelCam.matrixWorld.fromArray(lc.m)
+      labelCam.matrixWorldInverse.copy(labelCam.matrixWorld).invert()
+      labelCam.projectionMatrix.fromArray(lc.p)
+      labelCam.projectionMatrixInverse.copy(labelCam.projectionMatrix).invert()
+      labelTime = lc.t
+      labelDepth = needsDepth(labelDepthWanted, labelTime) ? await NE.readDepth(base, f, Math.ceil(w / 2), Math.ceil(h / 2)) : null
+      await sink.write(f, px, w, h)
+      const nm = `frame_${String(f).padStart(4, '0')}`
+      void fetch(`${base}/out/${nm}.png`, { method: 'DELETE' })
+      void fetch(`${base}/out/${nm}.depth`, { method: 'DELETE' })
+      const el = (performance.now() - tr) / 1000
+      onProgress({ frame: f + 1, total, stage: 'Rendering (native engine)', eta: (el / (f + 1)) * (total - f - 1), preview: f % 6 === 0 ? previewURL(px, w, h) : undefined })
+    }
+    running = false
+    onProgress({ frame: total, total, stage: 'Finalising', eta: 0 })
+    await sink.close()
+  } finally {
+    exactPixels = false
+    if (running) void fetch(`${base}/cancel`, { method: 'POST' }).catch(() => {})
+    Scheduler.setXRSession(null as unknown as XRSession)
+    frames.close()
+    cam.params.fieldParity = -1
+    runtime.exportMode = false
+    runtime.exportWarm = false
+    labelDepth = null
+    handles.setSize(prevSize.width, prevSize.height)
+    handles.setDpr(prevDpr)
+    handles.setFrameloop('always')
+    getState().setUI({ exporting: false })
+    runtime.forceApply = true
+  }
 }

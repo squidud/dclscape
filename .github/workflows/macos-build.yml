@@ -27,6 +27,7 @@ jobs:
           app="$bundle/macos/DCLScape.app"
           executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
           lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64
+          lipo "$app/Contents/MacOS/dcl-engine" -verify_arch arm64 x86_64
           codesign --verify --deep --strict "$app"
           images=("$bundle"/dmg/*.dmg)
           hdiutil verify "${images[0]}"

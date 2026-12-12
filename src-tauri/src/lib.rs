@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use tauri::Manager;
 mod capture;
 mod tool_install;
+mod engine;
 
 /// The webview's localStorage is not a reliable place for app state: WebView2
 /// batches and rate-limits its writes, so state written shortly before the app
@@ -229,7 +230,8 @@ pub fn run() {
     .plugin(tauri_plugin_process::init())
     .manage(capture::CaptureJobs::default())
     .manage(tool_install::ToolInstall::default())
-    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::cancel_tool_install, tool_install::has_homebrew, tool_install::install_homebrew])
+    .manage(engine::Engine::default())
+    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::cancel_tool_install, tool_install::has_homebrew, tool_install::install_homebrew, engine::engine_start])
     .setup(|app| {
       capture::init_tools_dir(app.handle());
       #[cfg(windows)]
@@ -252,6 +254,9 @@ pub fn run() {
     .build(tauri::generate_context!())
     .expect("error while building tauri application");
   app.run(|_app, _event| {
+    if let tauri::RunEvent::Exit = _event {
+      engine::stop(&_app.state::<engine::Engine>());
+    }
     // macOS hands files over as an event, not as arguments
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Opened { urls } = _event {

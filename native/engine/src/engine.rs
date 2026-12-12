@@ -42,6 +42,11 @@ pub struct Job {
     /// position is interpolated linearly and rotation spherically
     #[serde(default)]
     pub cameras: Option<Vec<Vec<f64>>>,
+    /// the camera of every sub-frame, recorded from the app (frames x samples column-major
+    /// matrices): motion blur follows the app's own path (shake included) instead of
+    /// interpolating between frames. Overrides `cameras` for the frames it covers.
+    #[serde(default)]
+    pub sub_cameras: Option<Vec<Vec<Vec<f64>>>>,
     pub samples: u32,
     /// fraction of a frame the shutter is open
     pub shutter: f64,
@@ -515,6 +520,12 @@ struct Store {
 }
 
 pub type Status = Arc<Mutex<String>>;
+
+/// write a whole file under a temporary name, then rename it (the app reads frames while the job runs)
+fn save_whole(p: &str, b: &[u8]) {
+    let tmp = format!("{p}.part");
+    if let Err(e) = std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, p)) { eprintln!("could not save {p}: {e}"); }
+}
 
 /// the job's log file (out_dir/engine.log): kept on disk so a run can be read
 /// after anything, a reboot included
@@ -1122,7 +1133,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         g.traffic = Some(crate::traffic::Traffic::new(&dev, &q, t).map_err(|e| anyhow::anyhow!("traffic {}: {e}", t.dir))?);
     }
     if let (Some(g), Some(f)) = (gpu.as_mut(), job.stars_file.as_ref()) {
-        let b = std::fs::read(f).map_err(|e| anyhow::anyhow!("stars {f}: {e}"))?;
+        let b = if f == "embedded" { include_bytes!("../../../public/assets/atmosphere/stars.bin").to_vec() } else { std::fs::read(f).map_err(|e| anyhow::anyhow!("stars {f}: {e}"))? };
         g.set_stars(&b);
     }
     if let Some(g) = gpu.as_mut() {
@@ -1170,7 +1181,14 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         let mut piece_est: HashMap<Rect, u64> = HashMap::new();
         let t_frame = Instant::now();
         let (net0, req0) = (net.bytes.load(Ordering::Relaxed), net.requests.load(Ordering::Relaxed));
-        let ends = [cam_at(f as f64), cam_at(f as f64 + job.shutter)];
+        let subs: Vec<DMat4> = match job.sub_cameras.as_ref().and_then(|v| v.get(f as usize)).filter(|v| !v.is_empty()) {
+            Some(v) => v.iter().map(|m| DMat4::from_cols_slice(m)).collect(),
+            None => (0..job.samples).map(|s| cam_at(f as f64 + job.shutter * (s as f64 + 0.5) / job.samples as f64)).collect(),
+        };
+        let ends = match job.sub_cameras.as_ref().and_then(|v| v.get(f as usize)).filter(|v| !v.is_empty()) {
+            Some(_) => [subs[0], subs[subs.len() - 1]],
+            None => [cam_at(f as f64), cam_at(f as f64 + job.shutter)],
+        };
         let frame = f as u64 + 1;
         for k in st.disk.expire() {
             st.tree.nodes[k as usize].state = State::Unloaded;
@@ -1193,7 +1211,6 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         }
         let g = gpu.as_mut().unwrap();
         let mut tm = Times::default();
-        let subs: Vec<DMat4> = (0..job.samples).map(|s| cam_at(f as f64 + job.shutter * (s as f64 + 0.5) / job.samples as f64)).collect();
         if g.compact_if_drifted() {
             log(&status, format!("frame {f}: GPU memory had drifted, dropped all tiles to start clean (now {} MB real)", g.vram_mb().0));
         }
@@ -1500,21 +1517,24 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         if let Some([lw, lh]) = job.label_depth {
             let z = g.read_label_depth(lw.max(1), lh.max(1));
             let p = format!("{}/frame_{:04}.depth", job.out_dir, f);
-            saves.0.push(std::thread::spawn(move || { if let Err(e) = std::fs::write(&p, bytemuck::cast_slice::<f32, u8>(&z)) { eprintln!("could not save {p}: {e}"); } }));
+            saves.0.push(std::thread::spawn(move || save_whole(&p, bytemuck::cast_slice::<f32, u8>(&z))));
         }
         let rgba = g.read_frame(look.as_ref());
         if job.hdr {
             let raw = g.read_accum();
             let p = format!("{}/frame_{:04}.rgba16f", job.out_dir, f);
-            saves.0.push(std::thread::spawn(move || { if let Err(e) = std::fs::write(&p, raw) { eprintln!("could not save {p}: {e}"); } }));
+            saves.0.push(std::thread::spawn(move || save_whole(&p, &raw)));
         }
         let (w, h, path) = (job.width, job.height, format!("{}/frame_{:04}.png", job.out_dir, f));
         // written in the background; joined before the job ends (the job runs in its own process
         // now, which exits right after DONE - Mac run 9 lost frame_0011.png half written)
         saves.0.retain(|h| !h.is_finished());
         saves.0.push(std::thread::spawn(move || {
-            if let Err(e) = image::save_buffer(&path, &rgba, w, h, image::ColorType::Rgba8) {
-                eprintln!("could not save {path}: {e}");
+            // written under a temporary name and renamed: the app reads frames while the job runs
+            let tmp = format!("{path}.part.png");
+            match image::save_buffer(&tmp, &rgba, w, h, image::ColorType::Rgba8) {
+                Ok(()) => { if let Err(e) = std::fs::rename(&tmp, &path) { eprintln!("could not save {path}: {e}"); } }
+                Err(e) => eprintln!("could not save {path}: {e}"),
             }
         }));
         let s = format!(

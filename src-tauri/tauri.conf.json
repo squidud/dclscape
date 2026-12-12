@@ -6,8 +6,8 @@
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5178",
-    "beforeDevCommand": "npm run dev -- --port 5178 --strictPort",
-    "beforeBuildCommand": "npm run build:web"
+    "beforeDevCommand": "node scripts/engine-bin.mjs --if-missing && npm run dev -- --port 5178 --strictPort",
+    "beforeBuildCommand": "npm run build:engine && npm run build:web"
   },
   "app": {
     "windows": [
@@ -42,6 +42,9 @@
     ],
     "shortDescription": "Simulated drone and aerial camera footage over photorealistic 3D worlds",
     "createUpdaterArtifacts": true,
+    "externalBin": [
+      "binaries/dcl-engine"
+    ],
     "fileAssociations": [
       {
         "ext": [

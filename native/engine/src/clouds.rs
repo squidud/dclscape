@@ -233,7 +233,20 @@ pub struct CloudAssets {
 
 impl CloudAssets {
     pub fn load(dir: &str) -> anyhow::Result<CloudAssets> {
-        let rd = |p: &str| std::fs::read(format!("{dir}/{p}")).map_err(|e| anyhow::anyhow!("cloud asset {dir}/{p}: {e}"));
+        // "embedded": the copies built into the engine (the installed app has no asset folder)
+        let rd = |p: &str| -> anyhow::Result<Vec<u8>> {
+            if dir == "embedded" {
+                return Ok(match p {
+                    "clouds/local_weather.png" => include_bytes!("../../../public/assets/clouds/local_weather.png").to_vec(),
+                    "clouds/turbulence.png" => include_bytes!("../../../public/assets/clouds/turbulence.png").to_vec(),
+                    "clouds/shape.bin" => include_bytes!("../../../public/assets/clouds/shape.bin").to_vec(),
+                    "clouds/shape_detail.bin" => include_bytes!("../../../public/assets/clouds/shape_detail.bin").to_vec(),
+                    "core/stbn.bin" => include_bytes!("../../../public/assets/core/stbn.bin").to_vec(),
+                    _ => anyhow::bail!("no embedded cloud asset {p}"),
+                });
+            }
+            std::fs::read(format!("{dir}/{p}")).map_err(|e| anyhow::anyhow!("cloud asset {dir}/{p}: {e}"))
+        };
         let png = |p: &str| -> anyhow::Result<image::RgbaImage> {
             let mut img = image::load_from_memory(&rd(p)?)?.to_rgba8();
             // Three's TextureLoader uploads these PNGs with UNPACK_FLIP_Y_WEBGL.

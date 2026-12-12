@@ -68,7 +68,7 @@ fn job_child() -> i32 {
 }
 
 /// start a job process, feed it the request and follow its log lines into `status`
-fn run_child(body: String, status: engine::Status) {
+fn run_child(body: String, status: engine::Status, slot: Arc<Mutex<Option<std::process::Child>>>) {
     use std::io::{BufRead, Write};
     use std::process::{Command, Stdio};
     let exe = match std::env::current_exe() {
@@ -91,9 +91,12 @@ fn run_child(body: String, status: engine::Status) {
         // dropping stdin closes it: the child reads to the end
     }
     drop(body);
+    let stdout = child.stdout.take();
+    // kept where /cancel can reach it
+    *slot.lock() = Some(child);
     // the DONE line is followed by the per-frame summary: keep all of it in the status
     let mut done: Option<String> = None;
-    if let Some(out) = child.stdout.take() {
+    if let Some(out) = stdout {
         for line in std::io::BufReader::new(out).lines() {
             let Ok(line) = line else { break };
             println!("{line}");
@@ -109,7 +112,11 @@ fn run_child(body: String, status: engine::Status) {
             }
         }
     }
-    let code = child.wait();
+    let code = match slot.lock().take() { Some(mut c) => c.wait(), None => Err(std::io::Error::other("cancelled")) };
+    if code.is_err() && !status.lock().starts_with("DONE in") {
+        *status.lock() = "ERROR: cancelled".into();
+        return;
+    }
     let last = status.lock().clone();
     let ended_cleanly = last.starts_with("DONE in") || last.starts_with("ERROR:");
     if !ended_cleanly {
@@ -175,15 +182,67 @@ fn main() {
     }
     let status: engine::Status = Arc::new(Mutex::new("idle".into()));
     let busy = Arc::new(Mutex::new(false));
-    let cors = |r: tiny_http::Response<std::io::Cursor<Vec<u8>>>| {
-        r.with_header("Access-Control-Allow-Origin: http://localhost:5178".parse::<tiny_http::Header>().unwrap())
-            .with_header("Access-Control-Allow-Headers: *".parse::<tiny_http::Header>().unwrap())
-            .with_header("Access-Control-Allow-Methods: GET, POST, OPTIONS".parse::<tiny_http::Header>().unwrap())
+    let child: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
+    // where the running (or last) job writes its frames, and where the app's uploads go
+    let out_dir: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
+    let up_dir = std::env::temp_dir().join(format!("dcl-engine-up-{port}"));
+    let _ = std::fs::remove_dir_all(&up_dir);
+    // only the app's own pages (dev server, the desktop app) may talk to the engine
+    const ORIGINS: [&str; 4] = ["http://localhost:5178", "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
+    // a plain file name inside one of our folders, never a path
+    let safe = |n: &str| -> Option<String> {
+        let n = urlencoding_decode(n);
+        (!n.is_empty() && n.len() < 200 && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !n.starts_with('.')).then_some(n)
     };
     for mut req in server.incoming_requests() {
-        let resp = match (req.method(), req.url()) {
+        let origin = req.headers().iter().find(|h| h.field.equiv("Origin")).map(|h| h.value.as_str().to_string());
+        let allowed = origin.as_deref().map(|o| ORIGINS.contains(&o)).unwrap_or(true);
+        let url = req.url().split('?').next().unwrap_or("").to_string();
+        let method = req.method().clone();
+        let resp: tiny_http::Response<std::io::Cursor<Vec<u8>>> = if !allowed {
+            tiny_http::Response::from_string("forbidden").with_status_code(403)
+        } else { match (&method, url.as_str()) {
             (tiny_http::Method::Options, _) => tiny_http::Response::from_string(""),
             (tiny_http::Method::Get, "/status") => tiny_http::Response::from_string(status.lock().clone()),
+            (tiny_http::Method::Get, "/ping") => tiny_http::Response::from_string(format!("dcl-engine {}", env!("CARGO_PKG_VERSION"))),
+            (tiny_http::Method::Post, "/clear") => {
+                // a new export: drop the last one's uploads
+                let _ = std::fs::remove_dir_all(&up_dir);
+                tiny_http::Response::from_string("ok")
+            }
+            (tiny_http::Method::Post, "/cancel") => {
+                if let Some(c) = child.lock().as_mut() { let _ = c.kill(); }
+                tiny_http::Response::from_string("ok")
+            }
+            (tiny_http::Method::Post, u) if u.starts_with("/upload/") => match safe(&u[8..]) {
+                None => tiny_http::Response::from_string("bad name").with_status_code(400),
+                Some(n) => {
+                    let mut b = Vec::new();
+                    let _ = req.as_reader().read_to_end(&mut b);
+                    let p = up_dir.join(&n);
+                    match std::fs::create_dir_all(&up_dir).and_then(|_| std::fs::write(&p, &b)) {
+                        Ok(()) => tiny_http::Response::from_string(p.to_string_lossy().replace('\\', "/")),
+                        Err(e) => tiny_http::Response::from_string(format!("could not save: {e}")).with_status_code(500),
+                    }
+                }
+            },
+            (m, u) if u.starts_with("/out/") && (*m == tiny_http::Method::Get || *m == tiny_http::Method::Delete) => {
+                match (safe(&u[5..]), out_dir.lock().clone()) {
+                    (Some(n), Some(d)) => {
+                        let p = d.join(&n);
+                        if *m == tiny_http::Method::Delete {
+                            let _ = std::fs::remove_file(&p);
+                            tiny_http::Response::from_string("ok")
+                        } else {
+                            match std::fs::read(&p) {
+                                Ok(b) => tiny_http::Response::from_data(b),
+                                Err(_) => tiny_http::Response::from_string("not yet").with_status_code(404),
+                            }
+                        }
+                    }
+                    _ => tiny_http::Response::from_string("not found").with_status_code(404),
+                }
+            }
             (tiny_http::Method::Post, "/run") => {
                 let mut body = String::new();
                 let _ = req.as_reader().read_to_string(&mut body);
@@ -192,10 +251,21 @@ fn main() {
                     Err(e) => tiny_http::Response::from_string(format!("bad request: {e}")).with_status_code(400),
                     Ok(_) if *busy.lock() => tiny_http::Response::from_string("busy").with_status_code(409),
                     Ok(_) => {
+                        // no out_dir: a fresh folder of our own in the temp folder
+                        let mut v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                        let given = v["job"]["out_dir"].as_str().unwrap_or("").to_string();
+                        let dir = if given.is_empty() {
+                            let d = std::env::temp_dir().join(format!("dcl-engine-out-{port}"));
+                            let _ = std::fs::remove_dir_all(&d);
+                            v["job"]["out_dir"] = serde_json::Value::String(d.to_string_lossy().replace('\\', "/"));
+                            body = v.to_string();
+                            d
+                        } else { std::path::PathBuf::from(given) };
+                        *out_dir.lock() = Some(dir);
                         *busy.lock() = true;
-                        let (st, b) = (status.clone(), busy.clone());
+                        let (st, b, c) = (status.clone(), busy.clone(), child.clone());
                         std::thread::spawn(move || {
-                            run_child(body, st);
+                            run_child(body, st, c);
                             *b.lock() = false;
                         });
                         tiny_http::Response::from_string("started")
@@ -203,9 +273,30 @@ fn main() {
                 }
             }
             _ => tiny_http::Response::from_string("not found").with_status_code(404),
-        };
-        let _ = req.respond(cors(resp));
+        } };
+        let mut resp = resp
+            .with_header("Access-Control-Allow-Headers: *".parse::<tiny_http::Header>().unwrap())
+            .with_header("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS".parse::<tiny_http::Header>().unwrap());
+        if let (Some(o), true) = (origin.as_deref(), allowed) {
+            resp = resp.with_header(format!("Access-Control-Allow-Origin: {o}").parse::<tiny_http::Header>().unwrap());
+        }
+        let _ = req.respond(resp);
     }
 }
 
 use std::io::Read;
+
+/// %XX in a URL path segment
+fn urlencoding_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() + 0 && i + 2 <= b.len() - 1 {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v); i += 3; continue; }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}

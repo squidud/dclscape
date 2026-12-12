@@ -5,6 +5,7 @@ import { RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { formatTimecode } from '../lib/timeline'
 import { canEncodeH264, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
+import { engineSupport } from '../render/nativeExport'
 import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 
 export const FORMATS: { value: ExportFormat; label: string; desc: string }[] = [
@@ -45,6 +46,9 @@ export const ExportDialog: FC = () => {
   const [samples, setSamples] = useState(saved?.motionSamples ?? QUALITY.high.motionSamples)
   const [waitTiles, setWaitTiles] = useState(saved?.waitForTiles ?? true)
   const [cloudQ, setCloudQ] = useState<'high' | 'ultra'>(saved?.cloudQuality ?? 'high')
+  const [renderer, setRenderer] = useState<'engine' | 'browser'>(saved?.renderer ?? 'engine')
+  const engineWhy = engineSupport(format)
+  const useEngine = renderer === 'engine' && engineWhy == null
   const [progress, setProgress] = useState<ExportProgress | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -58,7 +62,7 @@ export const ExportDialog: FC = () => {
   useEffect(() => { void canEncodeH264(res.w, res.h).then(setH264) }, [res.w, res.h])
   const settings: ProjectExportSettings = {
     format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, customRange: !still && trim != null, motionSamples: samples, waitForTiles: waitTiles, cloudQuality: cloudQ,
-    tileQuality: QUALITY[quality].tileQuality, warmup: QUALITY[quality].warmup,
+    tileQuality: QUALITY[quality].tileQuality, warmup: QUALITY[quality].warmup, renderer: useEngine ? 'engine' : 'browser',
   }
 
   const start = async (): Promise<void> => {
@@ -121,6 +125,14 @@ export const ExportDialog: FC = () => {
               <p className="hint">{frames} frames · {p.fps} fps · {(frames / p.fps).toFixed(1)} s</p>
             </Section>
             )}
+            <Section title="Renderer">
+              <Segmented value={useEngine ? 'engine' : 'browser'} onChange={v => setRenderer(v as 'engine' | 'browser')} options={[{ value: 'engine', label: 'Native engine' }, { value: 'browser', label: 'Browser' }]} />
+              <p className="hint">{engineWhy != null
+                ? `The native engine works ${engineWhy}; this render uses the browser renderer.`
+                : useEngine
+                  ? 'Renders on your GPU outside the browser: full map detail at any size, much faster after the first frame. The app first steps through the shot to record each frame.'
+                  : 'The renderer in the viewport. Slower at high detail; use it if the native engine has a problem.'}</p>
+            </Section>
             <Section title="Quality">
               <Segmented value={quality} onChange={q => { const next = q as keyof typeof QUALITY; setQuality(next); setSamples(QUALITY[next].motionSamples) }} options={Object.entries(QUALITY).map(([k, v]) => ({ value: k, label: v.label }))} />
               <Row label="Motion blur samples" hint={`Sub-frames across the ${p.shutterAngle}° shutter; also anti-aliases`}><Slider value={samples} min={1} max={32} step={1} onChange={setSamples} /></Row>
