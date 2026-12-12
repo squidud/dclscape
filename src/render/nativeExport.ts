@@ -163,10 +163,11 @@ export class EngineUploads {
   dirt: { file: string; w: number; h: number } | null = null
   drops: { file: string; w: number; h: number } | null = null
   private n = 0
-  constructor(private base: string) {}
+  private base: string
+  constructor(base: string) { this.base = base }
 
-  async put(name: string, body: BlobPart): Promise<string> {
-    const r = await fetch(`${this.base}/upload/${name}`, { method: 'POST', body: new Blob([body]) })
+  async put(name: string, body: ArrayBufferLike | ArrayBufferView): Promise<string> {
+    const r = await fetch(`${this.base}/upload/${name}`, { method: 'POST', body: new Blob([body as BlobPart]) })
     if (!r.ok) throw new Error(`The render engine could not take ${name}: ${await r.text()}`)
     this.n++
     return await r.text()
