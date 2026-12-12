@@ -3,7 +3,11 @@
 //! held in memory only and never logged.
 
 mod decode;
+mod dof;
 mod engine;
+mod glare;
+mod water;
+mod clouds;
 mod fsx;
 mod gpu;
 mod guard;
@@ -121,6 +125,38 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("--vram-test") {
         if let Err(e) = gpu::vram_test() { println!("vram test failed: {e}"); }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--glare-test") {
+        // --glare-test frame.f16 W H job.json out.f16 : the job's first frame's glare over a given frame
+        let a: Vec<String> = std::env::args().collect();
+        let frame = std::fs::read(&a[2]).expect("frame");
+        let (w, h): (u32, u32) = (a[3].parse().unwrap(), a[4].parse().unwrap());
+        let job: engine::Job = serde_json::from_slice(&std::fs::read(&a[5]).expect("job")).expect("job json");
+        let mut g = gpu::Gpu::new(w, h, 256 << 20).expect("gpu");
+        let ga = job.glare_assets.clone().unwrap_or_default();
+        let psfs = ga.psfs.iter().map(|f| (bytemuck::cast_slice::<u8, u16>(&std::fs::read(&f.file).unwrap()).to_vec(), f.w)).collect();
+        let rd = |f: &Option<engine::AssetFile>| f.as_ref().map(|f| (std::fs::read(&f.file).unwrap(), f.w, f.h));
+        g.glare_assets = Some(glare::GlareAssets { psfs, dirt: rd(&ga.dirt), drops: rd(&ga.drops) });
+        let gj = job.camera_look.as_ref().unwrap()[0].glare.clone().unwrap();
+        let gf = engine::glare_frame(&gj);
+        std::fs::write(&a[6], g.debug_glare(&frame, &gf)).unwrap();
+        println!("glare test written");
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--post-test") {
+        // runs the camera, lens blur and glare shaders once on an empty frame
+        let mut g = gpu::Gpu::new(320, 180, 256 << 20).expect("gpu");
+        let psf = vec![0x3c00u16; 64 * 64 * 4];
+        g.glare_assets = Some(glare::GlareAssets { psfs: vec![(psf, 64)], dirt: Some((vec![128u8; 64 * 36 * 4], 64, 36)), drops: None });
+        let c = gpu::CameraFrame {
+            exposure: 1.0, wb: [1.0; 3], transform: 0, gamut: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], dynamic_range: 13.0, curve: 1,
+            dof: Some(dof::DofFrame { focal_mm: 35.0, f_number: 2.0, focus_m: 10.0, sensor_w_mm: 36.0, tilt_shift: [0.7, 0.4, 0.0, 0.0], blades: 9.0, blade_curve: 0.5, squeeze: 1.0, highlight_threshold: 1.0, samples: 64, ..Default::default() }),
+            glare: Some(glare::GlareFrame { enabled: true, exposure: 1.0, psf: Some(0), psf_density: 1.0, glare: 0.01, sprite_full: 0.8, squeeze: 1.0, ghost_count: 6.0, ghost_gain: 10.0, ghost_tints: vec![[1.0; 3]; 12], blades: 9.0, streak: 0.01, streak_length: 1.0, halo: 0.05, dirt: true, dirt_amount: 0.5, rain_drops: true, drop_density: 0.5, dirt_blur: 0.005, sun_uv: [0.5, 0.5], sun_vis: 1.0, sun_ghost: [1.0; 3], ..Default::default() }),
+            ..Default::default()
+        };
+        let px = g.read_frame(Some(&c));
+        println!("post test ok: {} bytes", px.len());
         return;
     }
     if std::env::args().nth(1).as_deref() == Some(JOB_CHILD_ARG) {

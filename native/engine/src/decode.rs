@@ -7,7 +7,7 @@ use glam::{DMat4, DQuat, DVec3};
 use serde_json::Value;
 
 pub struct Prim {
-    /// interleaved: pos f32x3, normal snorm8x4, uv f32x2 (24 bytes)
+    /// interleaved: pos f32x3, normal oct-encoded snorm16x2, uv f32x2 (24 bytes)
     pub vertices: Vec<u8>,
     pub indices: Vec<u32>,
     pub image: Option<usize>,
@@ -196,12 +196,14 @@ fn draco_attr(mesh: &Mesh, unique_id: u64, comps: usize) -> Option<Vec<f32>> {
 
 const GL_WRAP: [(u64, u32); 3] = [(33071, 0), (33648, 2), (10497, 1)]; // clamp, mirror, repeat
 
+/// one primitive: positions in the tileset frame (f64), its own (glb) positions, uvs, indices
+struct Raw { pos: Vec<DVec3>, loc: Vec<f32>, uv: Vec<f32>, idx: Vec<u32>, image: Option<usize>, wrap: [u32; 2] }
+
 /// `xf`: the tile's transform (tileset frame)
 pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
     let g = parse_glb(bytes)?;
     let j = &g.json;
     // positions per primitive in the tileset frame (f64), gathered first to find the centre
-    struct Raw { pos: Vec<DVec3>, uv: Vec<f32>, idx: Vec<u32>, image: Option<usize>, wrap: [u32; 2] }
     let mut m_per_uv: Vec<(Option<usize>, f64)> = Vec::new();
     let mut raws: Vec<Raw> = Vec::new();
     let base = *xf * y_up_to_z_up();
@@ -251,7 +253,7 @@ pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
                     }
                 }
             }
-            raws.push(Raw { pos: pts, uv, idx, image, wrap });
+            raws.push(Raw { pos: pts, loc: pos, uv, idx, image, wrap });
         }
     }
     // centre: middle of the bounds
@@ -267,18 +269,6 @@ pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
     let mut ram = 0usize;
     for r in raws {
         let nv = r.pos.len();
-        // area-weighted vertex normals
-        let mut nrm = vec![DVec3::ZERO; nv];
-        for t in r.idx.chunks_exact(3) {
-            let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
-            if a >= nv || b >= nv || c >= nv {
-                continue;
-            }
-            let n = (r.pos[b] - r.pos[a]).cross(r.pos[c] - r.pos[a]);
-            nrm[a] += n;
-            nrm[b] += n;
-            nrm[c] += n;
-        }
         // world metres per uv unit, densest end (2nd percentile over triangles)
         if r.image.is_some() && r.uv.len() >= nv * 2 {
             let mut d: Vec<f64> = Vec::with_capacity(r.idx.len() / 3);
@@ -296,16 +286,27 @@ pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
                 m_per_uv.push((r.image, *v));
             }
         }
+        let up = geodetic_up(center);
+        let (corners, cn) = creased_normals(&r, up);
+        // weld corners back into shared vertices: same source vertex and same (quantized) normal
+        let mut map: std::collections::HashMap<(u32, [i16; 2]), u32> = std::collections::HashMap::with_capacity(nv + nv / 4);
         let mut v = Vec::with_capacity(nv * VERTEX_SIZE);
-        for i in 0..nv {
-            let p = (r.pos[i] - center).as_vec3();
-            v.extend_from_slice(bytemuck::cast_slice(&[p.x, p.y, p.z]));
-            let n = nrm[i].normalize_or_zero();
-            let q = |x: f64| (x * 127.0).round().clamp(-127.0, 127.0) as i8 as u8;
-            v.extend_from_slice(&[q(n.x), q(n.y), q(n.z), 0]);
-            let (u, w) = if r.uv.len() >= i * 2 + 2 { (r.uv[i * 2], r.uv[i * 2 + 1]) } else { (0.0, 0.0) };
-            v.extend_from_slice(bytemuck::cast_slice(&[u, w]));
+        let mut idx = Vec::with_capacity(corners.len());
+        for (k, &i) in corners.iter().enumerate() {
+            let q = oct_snorm16(cn[k]);
+            let next = map.len() as u32;
+            let id = *map.entry((i, q)).or_insert_with(|| {
+                let i = i as usize;
+                let p = (r.pos[i] - center).as_vec3();
+                v.extend_from_slice(bytemuck::cast_slice(&[p.x, p.y, p.z]));
+                v.extend_from_slice(bytemuck::cast_slice(&q));
+                let (u, w) = if r.uv.len() >= i * 2 + 2 { (r.uv[i * 2], r.uv[i * 2 + 1]) } else { (0.0, 0.0) };
+                v.extend_from_slice(bytemuck::cast_slice(&[u, w]));
+                next
+            });
+            idx.push(id);
         }
+        let r = Raw { idx, ..r };
         ram += v.len() + r.idx.len() * 4;
         prims.push(Prim { vertices: v, indices: r.idx, image: r.image, wrap: r.wrap });
     }
@@ -321,6 +322,149 @@ pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
         images.push(Image { bytes, w, h, texel_m });
     }
     Ok(Decoded { center, prims, images, ram_bytes: ram, gpu_bytes: gpu })
+}
+
+/// geodetic (WGS84) up at an ECEF point
+fn geodetic_up(c: DVec3) -> DVec3 {
+    let (a2, b2) = (6378137.0f64 * 6378137.0, 6356752.314245f64 * 6356752.314245);
+    DVec3::new(c.x / a2, c.y / a2, c.z / b2).normalize()
+}
+
+/// unit normal to two snorm16 (octahedral)
+fn oct_snorm16(n: DVec3) -> [i16; 2] {
+    let n = if n.length_squared() > 0.0 { n } else { DVec3::Z };
+    let s = n.x.abs() + n.y.abs() + n.z.abs();
+    let (mut x, mut y) = (n.x / s, n.y / s);
+    if n.z < 0.0 {
+        let (ox, oy) = (x, y);
+        x = (1.0 - oy.abs()) * if ox >= 0.0 { 1.0 } else { -1.0 };
+        y = (1.0 - ox.abs()) * if oy >= 0.0 { 1.0 } else { -1.0 };
+    }
+    let q = |v: f64| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+    [q(x), q(y)]
+}
+
+/// Normals as the app makes them (World.tsx): three's toCreasedNormals at 30 degrees
+/// (BufferGeometryUtils, three 0.187: corners at the same position quantised to 1 cm in the
+/// mesh's own frame average the unit face normals within the crease angle), then
+/// fixSkirtNormals (Google's edge skirts take the normal of the surface they hang from).
+/// Returns the corners (source vertex per triangle corner) and their normals.
+fn creased_normals(r: &Raw, up: DVec3) -> (Vec<u32>, Vec<DVec3>) {
+    let nv = r.pos.len() as u32;
+    let corners: Vec<u32> = r.idx.chunks_exact(3).filter(|t| t.iter().all(|&i| i < nv)).flatten().copied().collect();
+    let nf = corners.len() / 3;
+    let p = |k: usize| r.pos[corners[k] as usize];
+    let mut fnorm = Vec::with_capacity(nf);
+    for f in 0..nf {
+        let (a, b, c) = (p(3 * f), p(3 * f + 1), p(3 * f + 2));
+        let n = (c - b).cross(a - b);
+        let l = n.length();
+        fnorm.push(if l > 0.0 { n / l } else { n });
+    }
+    // corners sharing a quantised position
+    let mult = (1.0 + 1e-10) * 1e2;
+    let mut ids: std::collections::HashMap<[i64; 3], u32> = std::collections::HashMap::with_capacity(nv as usize);
+    let have_loc = r.loc.len() >= nv as usize * 3;
+    let vid: Vec<u32> = corners.iter().map(|&i| {
+        let i = i as usize;
+        let key = if have_loc {
+            [(r.loc[i * 3] as f64 * mult).trunc() as i64, (r.loc[i * 3 + 1] as f64 * mult).trunc() as i64, (r.loc[i * 3 + 2] as f64 * mult).trunc() as i64]
+        } else {
+            let q = r.pos[i] * mult;
+            [q.x.trunc() as i64, q.y.trunc() as i64, q.z.trunc() as i64]
+        };
+        let n = ids.len() as u32;
+        *ids.entry(key).or_insert(n)
+    }).collect();
+    let nu = ids.len();
+    let mut off = vec![0u32; nu + 1];
+    for &v in &vid { off[v as usize + 1] += 1; }
+    for i in 0..nu { off[i + 1] += off[i]; }
+    let mut cur = off[..nu].to_vec();
+    let mut bucket = vec![0u32; vid.len()];
+    for (k, &v) in vid.iter().enumerate() {
+        bucket[cur[v as usize] as usize] = (k / 3) as u32;
+        cur[v as usize] += 1;
+    }
+    let crease = (std::f64::consts::PI / 6.0).cos();
+    let mut cn = vec![DVec3::ZERO; corners.len()];
+    for k in 0..corners.len() {
+        let n = fnorm[k / 3];
+        let v = vid[k] as usize;
+        let mut sum = DVec3::ZERO;
+        for &o in &bucket[off[v] as usize..off[v + 1] as usize] {
+            let on = fnorm[o as usize];
+            if n.dot(on) > crease { sum += on; }
+        }
+        let l = sum.length();
+        cn[k] = if l > 0.0 { sum / l } else { sum };
+    }
+    if r.uv.len() >= nv as usize * 2 {
+        fix_skirts(r, &corners, &mut cn, up);
+    }
+    (corners, cn)
+}
+
+/// World.tsx fixSkirtNormals, on the corner list
+fn fix_skirts(r: &Raw, corners: &[u32], cn: &mut [DVec3], up: DVec3) {
+    let nf = corners.len() / 3;
+    let p = |k: usize| r.pos[corners[k] as usize];
+    let uv = |k: usize| { let i = corners[k] as usize; (r.uv[i * 2] as f64, r.uv[i * 2 + 1] as f64) };
+    let o = p(0);
+    let mut weld: std::collections::HashMap<[i64; 3], u32> = std::collections::HashMap::new();
+    let mut wid = vec![0u32; corners.len()];
+    let mut hgt = vec![0f64; corners.len()];
+    for k in 0..corners.len() {
+        let q = (p(k) - o) * 1000.0;
+        let key = [q.x.round() as i64, q.y.round() as i64, q.z.round() as i64];
+        let n = weld.len() as u32;
+        wid[k] = *weld.entry(key).or_insert(n);
+        hgt[k] = (p(k) - o).dot(up);
+    }
+    let mut plumb = vec![false; nf];
+    let mut degen = vec![false; nf];
+    let mut anchored = vec![false; weld.len()];
+    for t in 0..nf {
+        let (a, b, c) = (3 * t, 3 * t + 1, 3 * t + 2);
+        let n = (p(b) - p(a)).cross(p(c) - p(a));
+        let nl = n.length();
+        plumb[t] = nl > 0.0 && (n.dot(up) / nl).abs() < 0.005;
+        let ((ua, va), (ub, vb), (uc, vc)) = (uv(a), uv(b), uv(c));
+        degen[t] = nl > 0.0 && ((ub - ua) * (vc - va) - (uc - ua) * (vb - va)).abs() < 1e-10;
+        if !plumb[t] && !degen[t] {
+            anchored[wid[a] as usize] = true;
+            anchored[wid[b] as usize] = true;
+            anchored[wid[c] as usize] = true;
+        }
+    }
+    let key = |k: usize| { let (u, v) = uv(k); [(u * 1e6).round() as i64, (v * 1e6).round() as i64] };
+    let mut skirt = vec![false; nf];
+    let mut by_uv: std::collections::HashMap<[i64; 2], DVec3> = std::collections::HashMap::new();
+    let mut any = false;
+    for t in 0..nf {
+        let (a, b, c) = (3 * t, 3 * t + 1, 3 * t + 2);
+        let mut is = degen[t];
+        if !is && plumb[t] {
+            let top = hgt[a].max(hgt[b]).max(hgt[c]);
+            let bot = hgt[a].min(hgt[b]).min(hgt[c]);
+            if top - bot < 1.5 {
+                is = true;
+            } else if top - bot < 3.0 {
+                for i in [a, b, c] {
+                    if !anchored[wid[i] as usize] && hgt[i] < top - 0.05 { is = true; }
+                }
+            }
+        }
+        if is { skirt[t] = true; any = true; continue; }
+        for i in [a, b, c] { by_uv.insert(key(i), cn[i]); }
+    }
+    if !any { return; }
+    for t in 0..nf {
+        if !skirt[t] { continue; }
+        for i in 3 * t..3 * t + 3 {
+            cn[i] = by_uv.get(&key(i)).copied().unwrap_or(up);
+        }
+    }
 }
 
 /// an encoded image to RGBA8

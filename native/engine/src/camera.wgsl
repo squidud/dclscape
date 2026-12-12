@@ -1,0 +1,244 @@
+// Port of the app's camera body (src/render/CameraPass.ts): stage A (lens and
+// exposure, linear light) and stage B (sensor and encoding). Written in the
+// app's GL conventions (uv and frag coords from the bottom left) and converted
+// where textures are read.
+//
+// Differences from the app, for now:
+// - stage A runs once on the frame's averaged sub-frames instead of on every
+//   sub-frame. Everything in it is linear except halation, so only halation
+//   differs (on moving highlights).
+// - not yet ported: in-camera codec, tape and ENG media (medium 2 and 3),
+//   interlaced fields, viewport overlays.
+
+struct CamU {
+  // x exposure, y aspect, z distortion, w mumps
+  a0: vec4<f32>,
+  // x ca, y vignette, z lensContrast, w halation
+  a1: vec4<f32>,
+  // xyz white balance gains, w diffraction blur (px)
+  wb: vec4<f32>,
+  // xy rolling-shutter skew, zw texel size
+  a2: vec4<f32>,
+  // gamut matrix columns (mat3)
+  g0: vec4<f32>,
+  g1: vec4<f32>,
+  g2: vec4<f32>,
+  // x grain, y grainSize, z sharpen, w time
+  b0: vec4<f32>,
+  // x dynamicRange, y mode (0 display, 1 log), z curve, w transform (0 agx, 1 aces, 2 soft)
+  b1: vec4<f32>,
+  // x medium, y srgb out, z width, w height
+  b2: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> cu: CamU;
+@group(0) @binding(1) var src_tex: texture_2d<f32>;
+@group(0) @binding(2) var src_smp: sampler;
+
+@vertex fn vs_cam(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  let x = f32((i << 1u) & 2u) * 2.0 - 1.0;
+  let y = f32(i & 2u) * 2.0 - 1.0;
+  return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+fn gl_uv(p: vec4<f32>) -> vec2<f32> {
+  return vec2<f32>(p.x / cu.b2.z, 1.0 - p.y / cu.b2.w);
+}
+fn tex_at(uv: vec2<f32>) -> vec4<f32> {
+  return textureSampleLevel(src_tex, src_smp, vec2<f32>(uv.x, 1.0 - uv.y), 0.0);
+}
+
+// ---------------------------------------------------------------- stage A
+fn lum(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+fn distort(uv: vec2<f32>, k: f32) -> vec2<f32> {
+  let aspect = cu.a0.y;
+  let p = (uv - 0.5) * vec2<f32>(aspect, 1.0);
+  let r2 = dot(p, p);
+  var q = p * (1.0 + k * 0.12 * r2 - k * 0.03 * r2 * r2);
+  q.y *= 1.0 + cu.a0.w * 0.08 * (p.x * p.x);
+  return q / vec2<f32>(aspect, 1.0) + 0.5;
+}
+fn sanitize(c: vec3<f32>) -> vec3<f32> {
+  if (any(c != c)) { return vec3<f32>(0.0); }
+  return min(max(c, vec3<f32>(0.0)), vec3<f32>(60000.0));
+}
+// the accumulation holds colour x weight and the weight sum in alpha
+fn sampleScene(uv: vec2<f32>) -> vec3<f32> {
+  let a = tex_at(clamp(uv, vec2<f32>(0.0005), vec2<f32>(0.9995)));
+  return sanitize(a.rgb / max(a.a, 1e-6));
+}
+fn sampleSoft(uv: vec2<f32>) -> vec3<f32> {
+  let diffBlur = cu.wb.w;
+  if (diffBlur < 0.35) { return sampleScene(uv); }
+  let o = cu.a2.zw * diffBlur * 0.6;
+  var c = sampleScene(uv) * 0.36;
+  c += (sampleScene(uv + vec2<f32>(o.x, 0.0)) + sampleScene(uv - vec2<f32>(o.x, 0.0)) + sampleScene(uv + vec2<f32>(0.0, o.y)) + sampleScene(uv - vec2<f32>(0.0, o.y))) * 0.11;
+  c += (sampleScene(uv + o) + sampleScene(uv - o) + sampleScene(uv + vec2<f32>(o.x, -o.y)) + sampleScene(uv - vec2<f32>(o.x, -o.y))) * 0.05;
+  return c;
+}
+
+@fragment fn fs_stage_a(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let vUv = gl_uv(pos);
+  let exposure = cu.a0.x;
+  let aspect = cu.a0.y;
+  let rsUv = vUv + cu.a2.xy * (0.5 - vUv.y);
+  let uv = distort(rsUv, cu.a0.z);
+  let c = uv - 0.5;
+  let caAmt = cu.a1.x * 0.004;
+  var col: vec3<f32>;
+  col.r = sampleSoft(0.5 + c * (1.0 + caAmt)).r;
+  col.g = sampleSoft(uv).g;
+  col.b = sampleSoft(0.5 + c * (1.0 - caAmt)).b;
+  let halation = cu.a1.w;
+  if (halation > 0.0) {
+    var h = vec3<f32>(0.0);
+    for (var i = 0; i < 8; i++) {
+      let a = f32(i) * 0.785398;
+      h += sampleScene(uv + vec2<f32>(cos(a), sin(a)) * vec2<f32>(1.0 / aspect, 1.0) * 0.006);
+    }
+    h /= 8.0;
+    let hl = max(lum(h) * exposure - 0.8, 0.0);
+    col += vec3<f32>(1.0, 0.35, 0.12) * hl * halation * 0.25 / max(exposure, 1e-6);
+  }
+  let avg = lum(sampleScene(vec2<f32>(0.5)));
+  let lowCon = max(-cu.a1.z, 0.0) * 0.08;
+  col = col * (1.0 - lowCon) + avg * lowCon;
+  let vp = (vUv - 0.5) * vec2<f32>(aspect, 1.0) / (0.5 * sqrt(aspect * aspect + 1.0));
+  let vig = mix(1.0, pow(max(1.0 - dot(vp, vp) * 0.5, 0.0), 2.2), cu.a1.y);
+  col *= vig;
+  col *= exposure * cu.wb.xyz;
+  return vec4<f32>(max(col, vec3<f32>(0.0)), 1.0);
+}
+
+// ---------------------------------------------------------------- stage B
+fn hash3(p_in: vec3<f32>) -> f32 {
+  var p = fract(p_in * 0.1031);
+  p += dot(p, p.zyx + 31.32);
+  return fract((p.x + p.y) * p.z);
+}
+fn readAcc(uv: vec2<f32>) -> vec3<f32> {
+  let a = tex_at(uv);
+  return a.rgb / max(a.a, 1e-6);
+}
+fn softFilmic(x: vec3<f32>) -> vec3<f32> { return x * (1.0 + x / 16.0) / (1.0 + x); }
+fn srgbEnc(c: f32) -> f32 { return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, 12.92 * c, c <= 0.0031308); }
+
+fn RRTAndODTFit(v: vec3<f32>) -> vec3<f32> {
+  let a = v * (v + 0.0245786) - 0.000090537;
+  let b = v * (0.983729 * v + 0.4329510) + 0.238081;
+  return a / b;
+}
+fn ACESFilmicToneMapping(color_in: vec3<f32>) -> vec3<f32> {
+  let ACESInputMat = mat3x3<f32>(vec3<f32>(0.59719, 0.07600, 0.02840), vec3<f32>(0.35458, 0.90834, 0.13383), vec3<f32>(0.04823, 0.01566, 0.83777));
+  let ACESOutputMat = mat3x3<f32>(vec3<f32>(1.60475, -0.10208, -0.00327), vec3<f32>(-0.53108, 1.10813, -0.07276), vec3<f32>(-0.07367, -0.00605, 1.07602));
+  var color = color_in / 0.6;
+  color = ACESInputMat * color;
+  color = RRTAndODTFit(color);
+  color = ACESOutputMat * color;
+  return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn agxDefaultContrastApprox(x: vec3<f32>) -> vec3<f32> {
+  let x2 = x * x;
+  let x4 = x2 * x2;
+  return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+}
+fn AgXToneMapping(color_in: vec3<f32>) -> vec3<f32> {
+  let LINEAR_REC2020_TO_LINEAR_SRGB = mat3x3<f32>(vec3<f32>(1.6605, -0.1246, -0.0182), vec3<f32>(-0.5876, 1.1329, -0.1006), vec3<f32>(-0.0728, -0.0083, 1.1187));
+  let LINEAR_SRGB_TO_LINEAR_REC2020 = mat3x3<f32>(vec3<f32>(0.6274, 0.0691, 0.0164), vec3<f32>(0.3293, 0.9195, 0.0880), vec3<f32>(0.0433, 0.0113, 0.8956));
+  let AgXInsetMatrix = mat3x3<f32>(vec3<f32>(0.856627153315983, 0.137318972929847, 0.11189821299995), vec3<f32>(0.0951212405381588, 0.761241990602591, 0.0767994186031903), vec3<f32>(0.0482516061458583, 0.101439036467562, 0.811302368396859));
+  let AgXOutsetMatrix = mat3x3<f32>(vec3<f32>(1.1271005818144368, -0.1413297634984383, -0.14132976349843826), vec3<f32>(-0.11060664309660323, 1.157823702216272, -0.11060664309660294), vec3<f32>(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405));
+  let AgxMinEv = -12.47393;
+  let AgxMaxEv = 4.026069;
+  var color = LINEAR_SRGB_TO_LINEAR_REC2020 * color_in;
+  color = AgXInsetMatrix * color;
+  color = max(color, vec3<f32>(1e-10));
+  color = log2(color);
+  color = (color - AgxMinEv) / (AgxMaxEv - AgxMinEv);
+  color = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+  color = agxDefaultContrastApprox(color);
+  color = AgXOutsetMatrix * color;
+  color = pow(max(vec3<f32>(0.0), color), vec3<f32>(2.2));
+  color = LINEAR_REC2020_TO_LINEAR_SRGB * color;
+  return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+fn toDisplay(c: vec3<f32>) -> vec3<f32> {
+  let t = i32(cu.b1.w);
+  if (t == 0) { return AgXToneMapping(c); }
+  if (t == 1) { return ACESFilmicToneMapping(c); }
+  return clamp(softFilmic(c * 1.2), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn log10f(x: f32) -> f32 { return log(x) / log(10.0); }
+fn encSLog3(x: f32) -> f32 {
+  return select((x * (171.2102946929 - 95.0) / 0.01125 + 95.0) / 1023.0, (420.0 + log10f((x + 0.01) / 0.19) * 261.5) / 1023.0, x >= 0.01125);
+}
+fn encLogC3(x: f32) -> f32 {
+  return select(5.367655 * x + 0.092809, 0.247190 * log10f(5.555556 * x + 0.052272) + 0.385537, x > 0.010591);
+}
+fn encVLog(x: f32) -> f32 {
+  return select(0.241514 * log10f(x + 0.00873) + 0.598206, 5.6 * x + 0.125, x < 0.01);
+}
+fn encAppleLog(x: f32) -> f32 {
+  let R0 = -0.05641088; let Rt = 0.01; let c = 47.28711236;
+  let b = 0.00964052; let g = 0.08550479; let d = 0.69336945;
+  if (x >= Rt) { return g * log2(x + b) + d; }
+  if (x >= R0) { return c * (x - R0) * (x - R0); }
+  return 0.0;
+}
+fn encACEScct(x: f32) -> f32 {
+  return select((log2(x) + 9.72) / 17.52, 10.5402377416545 * x + 0.0729055341958355, x <= 0.0078125);
+}
+fn encodeLog(c: vec3<f32>, curve: i32) -> vec3<f32> {
+  if (curve == 1) { return vec3<f32>(encSLog3(c.r), encSLog3(c.g), encSLog3(c.b)); }
+  if (curve == 2) { return vec3<f32>(encLogC3(c.r), encLogC3(c.g), encLogC3(c.b)); }
+  if (curve == 3) { return vec3<f32>(encVLog(c.r), encVLog(c.g), encVLog(c.b)); }
+  if (curve == 4) { return vec3<f32>(encAppleLog(c.r), encAppleLog(c.g), encAppleLog(c.b)); }
+  if (curve == 5) { return vec3<f32>(encACEScct(c.r), encACEScct(c.g), encACEScct(c.b)); }
+  return c;
+}
+
+@fragment fn fs_stage_b(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  let vUv = gl_uv(pos);
+  let texel = cu.a2.zw;
+  // gl_FragCoord (bottom-left origin)
+  let frag = vec2<f32>(pos.x, cu.b2.w - pos.y);
+  var c = readAcc(vUv);
+  let sharpen = cu.b0.z;
+  if (sharpen > 0.0) {
+    let b = (readAcc(vUv + vec2<f32>(texel.x, 0.0)) + readAcc(vUv - vec2<f32>(texel.x, 0.0)) +
+             readAcc(vUv + vec2<f32>(0.0, texel.y)) + readAcc(vUv - vec2<f32>(0.0, texel.y))) * 0.25;
+    let r = log((c + 1e-4) / (b + 1e-4));
+    c = c * exp(clamp(r * sharpen * 0.8, vec3<f32>(-0.35), vec3<f32>(0.35)));
+  }
+  let clipLevel = 0.18 * pow(2.0, cu.b1.x * 0.45);
+  c = clipLevel * (1.0 - exp(-c / clipLevel));
+  let medium = i32(cu.b2.x);
+  let mode = i32(cu.b1.y);
+  let grain = cu.b0.x;
+  if (grain > 0.0 && (medium < 2 || mode == 1)) {
+    let g = floor(frag / cu.b0.y);
+    let tt = floor(cu.b0.w * 240.0);
+    var n = vec3<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+      let o = vec2<f32>(f32(k & 1), f32(k >> 1u));
+      let h = vec3<f32>(hash3(vec3<f32>(g + o, tt)), hash3(vec3<f32>(g + o + 37.0, tt)), hash3(vec3<f32>(g + o + 71.0, tt))) - 0.5;
+      n += h * select(0.15, 0.55, k == 0);
+    }
+    n *= 3.4;
+    let sigma = grain * sqrt(0.00004 + 0.0025 * max(c, vec3<f32>(0.0))) * vec3<f32>(1.15, 1.0, 1.35);
+    c = max(c + n * sigma, vec3<f32>(0.0));
+  }
+  if (medium == 1) {
+    let mono = dot(c, vec3<f32>(0.24, 0.67, 0.09));
+    c = vec3<f32>(max(0.0, mono - 0.009) * 1.12);
+  }
+  var o: vec3<f32>;
+  if (mode == 1) {
+    let gamut = mat3x3<f32>(cu.g0.xyz, cu.g1.xyz, cu.g2.xyz);
+    o = encodeLog(max(gamut * c, vec3<f32>(-0.05)), i32(cu.b1.z));
+  } else {
+    o = toDisplay(c);
+    if (cu.b2.y > 0.5) { o = vec3<f32>(srgbEnc(o.r), srgbEnc(o.g), srgbEnc(o.b)); }
+  }
+  return vec4<f32>(o, 1.0);
+}

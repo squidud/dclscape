@@ -187,6 +187,8 @@ pub struct CamInfo {
     /// geometric error over distance times this = error in pixels: (2 tan(vfov/2)) / height_full
     pub sse_den: f64,
     pub planes: [DVec4; 6],
+    /// orthographic camera: metres per pixel (error = geometric error / this); 0 = perspective
+    pub ortho_px: f64,
 }
 
 pub struct Tree {
@@ -370,7 +372,7 @@ impl Tree {
                 if obb.in_frustum(&c.planes) {
                     in_view = true;
                     let d = obb.distance_to(c.position);
-                    let e = if d == 0.0 { f64::INFINITY } else { n.geometric_error as f64 / (d * c.sse_den) };
+                    let e = if c.ortho_px > 0.0 { n.geometric_error as f64 / c.ortho_px } else if d == 0.0 { f64::INFINITY } else { n.geometric_error as f64 / (d * c.sse_den) };
                     err = err.max(e);
                 }
             }
