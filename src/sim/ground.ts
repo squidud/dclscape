@@ -62,7 +62,23 @@ export interface Rail extends Path {
   electric: boolean
   /** line speed from OSM maxspeed (m/s, length-weighted), if tagged */
   vmax?: number
+  /** OSM railway:traffic_mode=mixed: freight runs in the gaps between passenger trains */
+  mixed: boolean
+  /** junctions out of this chain, by position along the travel direction */
+  links: RailLink[]
+  /** nothing runs into this chain: its trains start here (others only carry trains passing through) */
+  source: boolean
 }
+
+/**
+ * Where a train can go on from one rail chain to another: at the chain's far
+ * end, or a diverging branch partway along it. Positions are arc lengths in
+ * the travel direction (0 = where trains enter the chain).
+ */
+export interface RailLink { uFrom: number; to: Rail; uTo: number; end: boolean; /** straightness, cos of the turn */ w: number }
+
+/** One train's way through the network: consecutive stretches of rail chains. */
+export interface RailRoute { segs: { r: Rail; u0: number; u1: number; off: number }[]; len: number; stops: number[] }
 
 export interface Network {
   lon0: number; lat0: number
@@ -190,7 +206,7 @@ const FREIGHT_COLS: Record<string, [number, number, number][]> = {
   euTank: [[0.3, 0.3, 0.3], [0.04, 0.04, 0.04]],
 }
 
-function consist(rail: Rail, k: number, americas: boolean, seed: number): Consist {
+function consist(rail: Rail, k: number, americas: boolean, seed: number, asFreight = false): Consist {
   const cars: number[] = [], cols: number[] = [], flip: number[] = []
   const r = (i: number): number => hash(seed, rail.id, k, i)
   let n = 0
@@ -210,7 +226,7 @@ function consist(rail: Rail, k: number, americas: boolean, seed: number): Consis
   } else if (rail.kind === 'tram') {
     add(RC.tram, pick([[0.6, 0.6, 0.58], [0.55, 0.4, 0.03], [0.45, 0.05, 0.04], [0.05, 0.25, 0.1]], r(2)))
     speed = 11
-  } else if (rail.passenger) {
+  } else if (rail.passenger && !asFreight) {
     if (americas && rail.electric) {
       // electric bilevel multiple units (Metra Electric Highliners, South Shore): no locomotive
       const m = 2 * (2 + Math.floor(r(1) * 3))
@@ -776,12 +792,13 @@ function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: number): N
       if (path.len < 150) continue
       railKm += path.len / 1000
       // length-weighted votes over the chain's OSM ways
-      let mode = 0, pref = 0, elec = 0, total = 0, vSum = 0, vLen = 0
+      let mode = 0, pref = 0, elec = 0, total = 0, vSum = 0, vLen = 0, mixed = 0
       for (const { w, rev } of c.members) {
         let L = 0
         for (let i = 1; i < w.pts.length; i++) L += Math.hypot(w.pts[i][0] - w.pts[i - 1][0], w.pts[i][1] - w.pts[i - 1][1])
         total += L
         mode += w.mode * L
+        if (w.tags['railway:traffic_mode'] === 'mixed') mixed += L
         pref += w.pref * (rev ? -1 : 1) * L
         const el = w.tags.electrified
         if (el != null && el !== 'no') elec += L
@@ -790,7 +807,7 @@ function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: number): N
       }
       const rail: Rail = {
         ...path, kind, stations: [], passenger: kind !== 'main', dir: 1, electric: elec > 0.5 * total,
-        vmax: vLen > 0.3 * total ? vSum / vLen : undefined,
+        vmax: vLen > 0.3 * total ? vSum / vLen : undefined, mixed: mixed > 0.5 * total, links: [], source: true,
       }
       votes.set(rail, { mode: mode / (total || 1), pref: pref / (total || 1) })
       rails.push(rail)
@@ -833,6 +850,8 @@ function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: number): N
     const k = `${Math.floor(r.x[i] / G)},${Math.floor(r.y[i] / G)}`
     const l = grid.get(k); if (l) l.push({ r, i }); else grid.set(k, [{ r, i }])
   }
+  /** chains whose running direction is clear (tagged, or a plain double track); the rest may be flipped to agree with their neighbours */
+  const firm = new Set<Rail>()
   for (const r of rails) {
     let left = 0, right = 0
     for (let i = 1; i < r.x.length - 1; i += 4) {
@@ -855,12 +874,195 @@ function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: number): N
     // right-hand running: if the other track is on our left we run in vertex order
     const rh = !leftHand
     const pv = votes.get(r)?.pref ?? 0
-    if (Math.abs(pv) > 0.3) r.dir = pv > 0 ? 1 : -1 // OSM railway:preferred_direction
-    else if (left + right > 2) r.dir = (left > right) === rh ? 1 : -1
-    else r.dir = hash(seed, r.id, 77) < 0.5 ? 1 : -1
+    if (Math.abs(pv) > 0.3) { r.dir = pv > 0 ? 1 : -1; firm.add(r) } // OSM railway:preferred_direction
+    else if (left + right > 2) {
+      r.dir = (left > right) === rh ? 1 : -1
+      // tracks on both sides (a terminal throat, quadruple track) say little
+      if (left + right >= 4 && Math.min(left, right) === 0) firm.add(r)
+    } else r.dir = hash(seed, r.id, 77) < 0.5 ? 1 : -1
   }
+  harmoniseDirections(rails, firm)
+  linkRails(rails)
 
   return { lon0, lat0, roads, rails, leftHand, americas, stats: { roadKm, railKm, stations: nStations }, water: { river: new Float32Array(water.river), still: new Float32Array(water.still), harbour: new Float32Array(water.harbour) }, coast }
+}
+
+// --- rail junctions --------------------------------------------------------------------
+/** travel-direction arc of vertex i */
+const travelArc = (r: Rail, i: number): number => (r.dir > 0 ? r.cum[i] : r.len - r.cum[i])
+/** unit tangent at vertex i, in the travel direction */
+function travelTangent(r: Rail, i: number): [number, number] {
+  const n = r.x.length
+  const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1)
+  const dx = (r.x[b] - r.x[a]) * r.dir, dy = (r.y[b] - r.y[a]) * r.dir
+  const L = Math.hypot(dx, dy) || 1
+  return [dx / L, dy / L]
+}
+
+/**
+ * Join rail chains at their junctions so trains run through them. OSM splits
+ * track at every switch, and the way chaining (straightest continuation)
+ * leaves the branches of a junction as separate chains, many only a few
+ * hundred metres long in a terminal throat. A chain whose entry meets another
+ * chain (its far end, or partway along it at a switch node) is fed by it;
+ * chains nothing feeds are where trains start.
+ */
+function linkRails(rails: Rail[]): void {
+  const C = 2
+  const grid = new Map<string, { r: Rail; i: number }[]>()
+  const key = (x: number, y: number): string => `${Math.floor(x / C)},${Math.floor(y / C)}`
+  for (const r of rails) for (let i = 0; i < r.x.length; i++) {
+    const k = key(r.x[i], r.y[i])
+    const l = grid.get(k); if (l) l.push({ r, i }); else grid.set(k, [{ r, i }])
+  }
+  const near = (x: number, y: number, self: Rail): { r: Rail; i: number }[] => {
+    const out: { r: Rail; i: number }[] = []
+    const gx = Math.floor(x / C), gy = Math.floor(y / C)
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const h of grid.get(`${gx + a},${gy + b}`) ?? []) {
+      if (h.r === self || h.r.kind !== self.kind || h.r.passenger !== self.passenger) continue
+      if (Math.hypot(h.r.x[h.i] - x, h.r.y[h.i] - y) < 1.0) out.push(h)
+    }
+    return out
+  }
+  const minTurn = Math.cos(35 * DEG)
+  const seen = new Set<string>()
+  const add = (from: Rail, iFrom: number, to: Rail, iTo: number, end: boolean): void => {
+    const uFrom = end ? from.len : travelArc(from, iFrom)
+    const uTo = travelArc(to, iTo)
+    // a branch must leave ahead of the train and lead somewhere
+    if (uTo > to.len - 60 || (!end && (uFrom < 30 || uFrom > from.len - 30))) return
+    const [ax, ay] = travelTangent(from, iFrom), [bx, by] = travelTangent(to, iTo)
+    const w = ax * bx + ay * by
+    if (w < minTurn) return
+    const k = `${from.id}:${to.id}:${Math.round(uFrom)}`
+    if (seen.has(k)) return
+    seen.add(k)
+    from.links.push({ uFrom, to, uTo, end, w })
+    to.source = false
+  }
+  for (const r of rails) {
+    // only main lines run through: metro and light rail chains are long, and their
+    // branches all funnel onto one trunk (Chicago's Loop), where merged trains would collide
+    if (r.kind !== 'main') continue
+    const n = r.x.length
+    const iExit = r.dir > 0 ? n - 1 : 0
+    // our far end runs on into another chain (its start, or partway along it)
+    for (const h of near(r.x[iExit], r.y[iExit], r)) {
+      const hn = h.r.x.length
+      const hExit = h.r.dir > 0 ? hn - 1 : 0
+      if (h.i !== hExit) add(r, iExit, h.r, h.i, true)
+    }
+    // a chain that starts partway along us is a branch trains can take
+    const iEntry = r.dir > 0 ? 0 : n - 1
+    for (const h of near(r.x[iEntry], r.y[iEntry], r)) {
+      const hn = h.r.x.length
+      if (h.i !== 0 && h.i !== hn - 1) add(h.r, h.i, r, iEntry, false)
+    }
+  }
+  for (const r of rails) r.links.sort((a, b) => a.uFrom - b.uFrom)
+  // track nothing reaches from a source (a loop with no way in) starts trains itself
+  const reached = new Set<Rail>()
+  const queue = rails.filter(r => r.source)
+  for (const r of queue) reached.add(r)
+  while (queue.length > 0) for (const l of queue.pop()!.links) if (!reached.has(l.to)) { reached.add(l.to); queue.push(l.to) }
+  for (const r of rails) if (!reached.has(r)) { r.source = true; reached.add(r); const q = [r]; while (q.length > 0) for (const l of q.pop()!.links) if (!reached.has(l.to)) { reached.add(l.to); q.push(l.to) } }
+}
+
+/**
+ * Make running directions agree across junctions: where a chain meets another
+ * and the line carries straight on, trains must travel the same way on both
+ * (two chains both running into the junction would be a head-on). Chains
+ * without a firm direction are flipped to agree with most of their neighbours.
+ */
+function harmoniseDirections(rails: Rail[], firm: Set<Rail>): void {
+  const C = 2
+  const grid = new Map<string, { r: Rail; i: number }[]>()
+  for (const r of rails) for (let i = 0; i < r.x.length; i++) {
+    const k = `${Math.floor(r.x[i] / C)},${Math.floor(r.y[i] / C)}`
+    const l = grid.get(k); if (l) l.push({ r, i }); else grid.set(k, [{ r, i }])
+  }
+  // straight-through connections at each chain's two ends: [other rail, its vertex, our end vertex]
+  const conns = new Map<Rail, [Rail, number, number][]>()
+  const minTurn = Math.cos(35 * DEG)
+  for (const r of rails) {
+    const list: [Rail, number, number][] = []
+    for (const e of [0, r.x.length - 1]) {
+      const gx = Math.floor(r.x[e] / C), gy = Math.floor(r.y[e] / C)
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const h of grid.get(`${gx + a},${gy + b}`) ?? []) {
+        if (h.r === r || h.r.kind !== r.kind || h.r.passenger !== r.passenger) continue
+        if (Math.hypot(h.r.x[h.i] - r.x[e], h.r.y[h.i] - r.y[e]) >= 1.0) continue
+        const [ax, ay] = travelTangent(r, e), [bx, by] = travelTangent(h.r, h.i)
+        if (Math.abs(ax * bx + ay * by) > minTurn) list.push([h.r, h.i, e])
+      }
+    }
+    conns.set(r, list)
+  }
+  for (let pass = 0; pass < 6; pass++) {
+    let flips = 0
+    for (const r of rails) {
+      if (firm.has(r)) continue
+      let agree = 0, clash = 0
+      for (const [o, i, e] of conns.get(r)!) {
+        const [ax, ay] = travelTangent(r, e), [bx, by] = travelTangent(o, i)
+        const w = firm.has(o) ? 2 : 1
+        if (ax * bx + ay * by > 0) agree += w; else clash += w
+      }
+      if (clash > agree) { r.dir = r.dir > 0 ? -1 : 1; flips++ }
+    }
+    if (flips === 0) break
+  }
+}
+
+const ROUTE_MAX = 16000
+const DIVERGE = 0.3
+/** Train k's way from a source chain: at each switch it may take the branch; at a chain's end it carries on, preferring the straightest line. */
+function buildRoute(src: Rail, seed: number, k: number): RailRoute {
+  const segs: RailRoute['segs'] = []
+  let r = src, u = 0, off = 0
+  const visits = new Map<Rail, number>()
+  for (let step = 0; step < 40; step++) {
+    let taken: RailLink | null = null
+    const ends: RailLink[] = []
+    for (const l of r.links) {
+      if (l.uFrom < u + 30) continue
+      if (l.end) ends.push(l)
+      else if (taken == null && hash(seed, src.id, k, step, l.to.id) < DIVERGE) taken = l
+    }
+    if (taken == null && ends.length > 0) {
+      let sum = 0
+      for (const l of ends) sum += l.w ** 8
+      let x = hash(seed, src.id, k, step, 13) * sum
+      taken = ends[ends.length - 1]
+      for (const l of ends) { x -= l.w ** 8; if (x <= 0) { taken = l; break } }
+    }
+    const u1 = taken != null ? taken.uFrom : r.len
+    segs.push({ r, u0: u, u1, off })
+    off += u1 - u
+    if (taken == null || off > ROUTE_MAX) break
+    const v = (visits.get(taken.to) ?? 0) + 1
+    if (v > 2) break // round a loop at most twice
+    visits.set(taken.to, v)
+    r = taken.to; u = taken.uTo
+  }
+  // station stops along the way (travel-direction arcs on each chain)
+  const stops: number[] = []
+  for (const g of segs) {
+    const along = g.r.stations.map(a => (g.r.dir > 0 ? a : g.r.len - a)).sort((a, b) => a - b)
+    for (const a of along) if (a > g.u0 + 1 && a < g.u1 - 1) {
+      const sAt = g.off + a - g.u0
+      if (stops.length === 0 || sAt - stops[stops.length - 1] > 250) stops.push(sAt)
+    }
+  }
+  return { segs, len: off, stops }
+}
+
+/** Point at arc s along a route (see pathPoint); false if the track height there isn't measured yet. */
+export function routePoint(route: RailRoute, s: number, lateral: number, out: { x: number; y: number; z: number; sun?: number }): boolean {
+  const segs = route.segs
+  let g = segs[segs.length - 1]
+  for (const h of segs) if (s <= h.off + (h.u1 - h.u0)) { g = h; break }
+  const u = g.u0 + (s - g.off)
+  return pathPoint(g.r, g.r.dir > 0 ? u : g.r.len - u, g.r.dir, lateral, out)
 }
 
 // --- per-frame evaluation ------------------------------------------------------------
@@ -871,44 +1073,73 @@ export function laneTau(l: Lane, t: number, amp: number): { tau: number; rate: n
   return { tau: t + (amp / w) * Math.sin(w * t + l.phase), rate: 1 + amp * Math.cos(w * t + l.phase) }
 }
 
-export interface TrainState { rail: Rail; k: number; head: number; speed: number; accel: number; consist: Consist }
+export interface TrainState { rail: Rail; route: RailRoute; k: number; head: number; speed: number; accel: number; consist: Consist }
 
-type TrainRun = { consist: Consist; profile: Profile; tExit: number }
+type TrainRun = { consist: Consist; route: RailRoute; profile: Profile; tExit: number; skip: boolean }
 const trainRuns = new WeakMap<Rail, Map<string, TrainRun>>()
 
-/** Trains present on a rail chain at time t (head position in travel-direction arc). */
+/**
+ * Trains that started on source chain r and are somewhere along their route
+ * at time t (head = arc along the route). Trains from every source run on
+ * through the junctions, so chains fed by others carry the trains passing
+ * through them and have no schedule of their own.
+ */
 export function railTrains(net: Network, r: Rail, t: number, transit: number, freight: number, seed: number, out: TrainState[]): void {
+  if (!r.source) return
   const passenger = r.passenger
   const d = passenger ? transit : freight
-  if (d <= 0.001) return
-  // short fragments (yard leads, connectors) would make trains pop in and out
-  if (r.len < (passenger ? (r.kind === 'tram' ? 400 : 800) : 1500)) return
-  // headway from the density slider (not a timetable)
-  let H: number
-  // a representative consist to size the headway
+  // freight also runs in the gaps between passenger trains on mixed lines
+  const dMixed = passenger && r.mixed && r.kind === 'main' ? freight : 0
+  if (d <= 0.001 && dMixed <= 0.001) return
+  // a route this short (yard leads, connectors) would make trains pop in and out
+  const minLen = passenger ? (r.kind === 'tram' ? 400 : 800) : 1500
   let cache = trainRuns.get(r)
   if (cache == null) { cache = new Map(); trainRuns.set(r, cache) }
-  const stopsFor = (rr: Rail): number[] => (rr.dir > 0 ? rr.stations : rr.stations.map(s => rr.len - s).reverse())
+  const dwell = r.kind === 'main' ? 45 : r.kind === 'tram' ? 18 : 25
+  const routeCap = (route: RailRoute): number => {
+    let v = Infinity
+    for (const g of route.segs) if (g.u1 - g.u0 > 300 && g.r.vmax != null) v = Math.min(v, Math.max(6, g.r.vmax * 0.95))
+    return v
+  }
   const mk = (k: number): TrainRun => {
     const key = `${seed}:${k}`
     let e = cache.get(key)
     if (e == null) {
+      const route = buildRoute(r, seed, k)
       const c = consist(r, k, net.americas, seed)
-      // freight on one chain runs at one speed so trains never catch up
-      if (!passenger) c.speed = Math.min(12 + hash(seed, r.id, 5) * 10, Math.max(6, (r.vmax ?? 99) * 0.95))
-      const dwell = r.kind === 'main' ? 45 : r.kind === 'tram' ? 18 : 25
-      const profile = buildProfile(passenger ? stopsFor(r) : [], c.speed, dwell)
-      const tExit = profileTimeAt(profile, r.len + c.len)
-      e = { consist: c, profile, tExit }
-      if (cache.size >= 128) cache.clear()
+      // freight from one source runs at one speed so its trains never catch up
+      if (!passenger) c.speed = 12 + hash(seed, r.id, 5) * 10
+      c.speed = Math.min(c.speed, routeCap(route))
+      const profile = buildProfile(passenger ? route.stops : [], c.speed, dwell)
+      const tExit = profileTimeAt(profile, route.len + c.len)
+      e = { consist: c, route, profile, tExit, skip: route.len < minLen }
+      if (cache.size >= 160) cache.clear()
+      cache.set(key, e)
+    }
+    return e
+  }
+  /** freight following passenger train k on the same route at the passengers' average speed, so neither catches the other */
+  const mkFreight = (k: number): TrainRun => {
+    const key = `${seed}:f${k}`
+    let e = cache.get(key)
+    if (e == null) {
+      const p = mk(k)
+      const c = consist(r, k + 7919, net.americas, seed, true)
+      // one common speed for all of them, so freights merging from two lines don't catch each other up
+      c.speed = Math.min(13, (p.route.len + p.consist.len) / Math.max(1, p.tExit))
+      const profile = buildProfile([], c.speed, 0)
+      e = { consist: c, route: p.route, profile, tExit: profileTimeAt(profile, p.route.len + c.len), skip: p.skip }
+      if (cache.size >= 160) cache.clear()
       cache.set(key, e)
     }
     return e
   }
   const c0 = mk(0)
+  // headway from the density slider (not a timetable)
+  let H: number
   if (passenger) {
     const base = r.kind === 'main' ? [3600, 480] : r.kind === 'tram' ? [1200, 240] : [1200, 150]
-    H = base[0] * Math.pow(base[1] / base[0], d)
+    H = base[0] * Math.pow(base[1] / base[0], Math.max(d, 0))
     // never closer than a safe following distance at the stops
     H = Math.max(H, c0.consist.len / c0.consist.speed + (r.kind === 'main' ? 120 : 75))
   } else {
@@ -916,14 +1147,27 @@ export function railTrains(net: Network, r: Rail, t: number, transit: number, fr
     H = c0.tExit * (1 + 30 * Math.pow(1 - d, 2)) + 30
   }
   const phase = hash(seed, r.id, 3) * H
-  const kMin = Math.ceil((t - phase - c0.tExit * 1.6) / H)
+  // routes differ in length from train to train: look back far enough for the longest
+  const window = Math.max(c0.tExit * 1.6, ROUTE_MAX / Math.max(4, c0.consist.speed * 0.5))
+  const kMin = Math.ceil((t - phase - window) / H)
   const kMax = Math.floor((t - phase) / H)
   for (let k = kMin; k <= kMax; k++) {
-    const e = mk(k)
-    const tau = t - phase - k * H
-    if (tau < 0 || tau > e.tExit) continue
-    const p = evalProfile(e.profile, tau)
-    out.push({ rail: r, k, head: p.s, speed: p.v, accel: p.a, consist: e.consist })
+    if (d > 0.001) {
+      const e = mk(k)
+      const tau = t - phase - k * H
+      if (!e.skip && tau >= 0 && tau <= e.tExit) {
+        const p = evalProfile(e.profile, tau)
+        out.push({ rail: r, route: e.route, k, head: p.s, speed: p.v, accel: p.a, consist: e.consist })
+      }
+    }
+    if (dMixed > 0.001 && hash(seed, r.id, k, 91) < dMixed) {
+      const e = mkFreight(k)
+      const tau = t - phase - (k + 0.5) * H
+      if (!e.skip && tau >= 0 && tau <= e.tExit) {
+        const p = evalProfile(e.profile, tau)
+        out.push({ rail: r, route: e.route, k, head: p.s, speed: p.v, accel: p.a, consist: e.consist })
+      }
+    }
   }
 }
 

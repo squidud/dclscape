@@ -54,7 +54,10 @@ The one shared to-do list for every agent on this repo. Read it before you start
 - [ ] Context menus and Settings: not checked in the desktop app (UI scale via webview zoom, autosave, Check now). Imperial units only cover HUD/markers; sliders still show metres.
 - [ ] Flight path editor: at 1600 px the timeline toolbar overflows; check at the user's window size. No per-key bezier handles (curves editor has none either): add to both if the user wants.
 - [ ] Placed birds/aircraft: test a placed item that should be clearly visible in the user's real project; Move and the wheel at the user's window size.
-- [ ] Passenger rail: short approach chains (<800 m) get no trains (join across crossovers); mixed lines carry no freight. Check a European city's tagging.
+- [ ] Main-line trains now run through junctions (ground.ts `linkRails`/`buildRoute`): they start on chains nothing feeds and carry on at each chain end (straightest), taking a branch at a switch 30% of the time. A direction pass flips untagged chains that would meet head-on. Freight runs mid-gap behind passenger trains on `traffic_mode=mixed` lines, at one common speed. Chicago sandbox: short throat chains carrying trains went from 0/53 to 34/53, with no main-line overlaps in 2 h × 3 areas; 0.14 ms/frame. A Metra push-pull runs cleanly through the throat south of Union Station. Built, not verified in the user's project.
+  - Still idle: chains that only connect through `service=crossover` ways, which are filtered out, so they end about 4 m from the next track. Including crossovers as links would fill them.
+  - Metro/light rail stay one schedule per chain. Their branches funnel onto one trunk (the Loop), and merged trains overlapped constantly. Through-running there needs a headway check at merges.
+  - Check a European city's tagging (S-Bahn/RER traffic_mode, electrified).
 - [ ] Aircraft models: not yet seen in a real shot.
 - [ ] ENG HD 1080i body and tape camcorder look: judge on real footage. Historical looks (grain, B&W, dropouts, chroma bleed) in exports; exported 29.97 interlaced SD clip.
 - [ ] Night/dusk on the user's shots (built, not verified): window sizes, window jumps (Miami dusk 14–16 s), DofPass seam fix, haze-ring patch, city lights in small towns, night metering, headlight veil in an export, anamorphic streak smear over water in 4K, stars in a dark-sky export.

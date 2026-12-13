@@ -26,7 +26,7 @@ import { stableGround } from '../lib/stableGround'
 import { distanceMeters, ecefToGeo, enu, geoToECEF } from '../lib/geo'
 import { K_CAL } from '../lib/exposure'
 import {
-  PAINTS, R_EARTH, RADIUS, RAILCARS, VEHICLES, fetchNetwork, filterHeights, laneTau, networkKey, pathPoint, railTrains,
+  PAINTS, R_EARTH, RADIUS, RAILCARS, VEHICLES, fetchNetwork, filterHeights, laneTau, networkKey, pathPoint, railTrains, routePoint,
   type Network, type OsmError, type OsmErrorKind, type Path, type TrainState,
 } from '../sim/ground'
 import { MAX_LIGHTS, skyTraffic } from './SkyTrafficPass'
@@ -933,18 +933,17 @@ export const GroundTraffic: FC = () => {
     const list = trains.current
     list.length = 0
     if (dTransit > 0.001 || dFreight > 0.001) {
-      for (const r of n.rails) {
-        if (r.maxX < camX - VIEW_RAIL || r.minX > camX + VIEW_RAIL || r.maxY < camY - VIEW_RAIL || r.minY > camY + VIEW_RAIL) continue
-        railTrains(n, r, t, dTransit, dFreight, seed, list)
-      }
+      // trains start on source chains and run on through the junctions (their
+      // routes reach well beyond the source's own extent, so no box test here)
+      for (const r of n.rails) if (r.source) railTrains(n, r, t, dTransit, dFreight, seed, list)
     }
     const spots: GroundStatus['trainSpots'] = []
     for (const tr of list) {
-      const r = tr.rail, c = tr.consist
+      const r = tr.rail, c = tr.consist, route = tr.route
       if (spots.length < 60) {
-        const u = Math.min(r.len, Math.max(0, tr.head - Math.min(c.len, r.len) / 2))
-        pathPoint(r, r.dir > 0 ? u : r.len - u, 1, 0, pA)
-        spots.push({ lon: n.lon0 + pA.x / (R_EARTH * Math.cos(n.lat0 * DEG)) / DEG, lat: n.lat0 + pA.y / R_EARTH / DEG, kind: r.passenger ? r.kind : 'freight', cars: c.cars.length })
+        const u = Math.min(route.len, Math.max(0, tr.head - Math.min(c.len, route.len) / 2))
+        routePoint(route, u, 0, pA)
+        spots.push({ lon: n.lon0 + pA.x / (R_EARTH * Math.cos(n.lat0 * DEG)) / DEG, lat: n.lat0 + pA.y / R_EARTH / DEG, kind: c.lights === 'freight' ? 'freight' : r.kind, cars: c.cars.length })
       }
       let u = tr.head
       const last = c.cars.length - 1
@@ -955,10 +954,9 @@ export const GroundTraffic: FC = () => {
         u -= len + 0.9
         const half = len / 2 - 2.4
         const uF = uc + half, uR = uc - half
-        if (uR < 0 || uF > r.len) continue
-        const aF = r.dir > 0 ? uF : r.len - uF, aR = r.dir > 0 ? uR : r.len - uR
-        const frontSampled = pathPoint(r, aF, r.dir, 0, pA)
-        const rearSampled = pathPoint(r, aR, r.dir, 0, pB)
+        if (uR < 0 || uF > route.len) continue
+        const frontSampled = routePoint(route, uF, 0, pA)
+        const rearSampled = routePoint(route, uR, 0, pB)
         const dx = pA.x - camX, dy = pA.y - camY
         const d2 = dx * dx + dy * dy
         if (d2 > VIEW_RAIL * VIEW_RAIL) continue
