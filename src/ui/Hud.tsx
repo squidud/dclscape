@@ -175,7 +175,10 @@ const GroundLoad: FC = () => {
   else if (g.state === 'loading') { label = 'Loading roads & city lights'; detail = 'OpenStreetMap · up to a minute' }
   else if (g.pending) { label = 'New area · roads & city lights'; detail = 'fetching shortly' }
   else if (g.state === 'ready' && hFrac < 0.97 && g.hDone === 0) { label = 'Roads loaded'; detail = 'waiting for 3D tiles to place traffic' }
-  else if (g.state === 'ready' && g.hDone < g.hTotal) { label = 'Placing traffic on the roads'; frac = hFrac }
+  // the last few road points can stay unmeasured for a long time (a gap under a
+  // bridge, a tile that never refines): from 99.5% on there is nothing left to watch,
+  // and the chip sat at "100%" for good
+  else if (g.state === 'ready' && g.hDone < g.hTotal && hFrac < 0.995) { label = 'Placing traffic on the roads'; frac = hFrac }
   else if (g.state === 'ready' && g.refining === true) { label = 'Settling traffic'; detail = 'finer 3D tiles arrived · road heights updating' }
   else return null
   return (

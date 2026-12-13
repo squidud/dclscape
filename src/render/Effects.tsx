@@ -533,6 +533,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       const nSub = runtime.exportMode ? Math.max(1, runtime.exportSubframes) : 1
       pp.shutter = (ex?.t ?? 1 / 48) * (nSub > 1 ? 1.2 / (nSub - 1) : 1)
       pp.time = runtime.exportMode ? t : ps.clock
+      pp.shotTime = t
       pp.focusDist = runtime.autoFocus
       pp.agl = fogState.current.ground != null ? fogState.current.camAlt - fogState.current.ground : runtime.agl
       const fM = runtime.focalEff / 1000

@@ -151,6 +151,8 @@ pub struct CityFrame {
     pub occupancy: f64,
     pub beta: f64,
     pub sky_glow: f64,
+    /// this render's height in pixels (the facade windows are measured as if it were 720)
+    pub frame_h: f64,
     pub px_angle: f64,
     pub pat_off: [f64; 2],
     pub minor_radius: f64,
@@ -1104,7 +1106,7 @@ impl Gpu {
             c0: [c.k as f32, c.urban as f32, c.urban_far as f32, c.street_on as f32],
             c1: [c.occupancy as f32, c.beta as f32, c.sky_glow as f32, c.px_angle as f32],
             c2: [c.pat_off[0] as f32, c.pat_off[1] as f32, c.minor_radius as f32, c.map_half as f32],
-            c3: [c.ground_z as f32, if c.ground_on { 1.0 } else { 0.0 }, 0.0, 0.0],
+            c3: [c.ground_z as f32, if c.ground_on { 1.0 } else { 0.0 }, c.frame_h as f32, 0.0],
             glow: [c.glow[0] as f32, c.glow[1] as f32, c.glow[2] as f32, 0.0],
             fill: [c.fill[0] as f32, c.fill[1] as f32, c.fill[2] as f32, 0.0],
             vp: rel.as_mat4().to_cols_array(),

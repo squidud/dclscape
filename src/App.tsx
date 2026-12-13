@@ -15,6 +15,7 @@ import { ViewportToolbar } from './ui/ViewportToolbar'
 import { LensEditor } from './ui/LensEditor'
 import { ExportDialog } from './ui/ExportDialog'
 import { getState, useStore } from './state/store'
+import { runtime } from './state/runtime'
 import { jumpToKey, keyCameraPose } from './ui/RightPanel'
 import { Onboarding, onboardingKey } from './ui/Onboarding'
 import { Tutorial } from './ui/Tutorial'
@@ -123,7 +124,7 @@ const App: FC = () => {
       const dt = (now - last) / 1000
       last = now
       const st = getState()
-      if (st.ui.playing && !st.ui.exporting) {
+      if (st.ui.playing && !st.ui.exporting && !runtime.externalClock) {
         let t = st.ui.time + dt
         if (t >= st.project.duration) {
           if (st.ui.loop && !st.ui.recording) t = 0

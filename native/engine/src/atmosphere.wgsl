@@ -261,35 +261,53 @@ fn enu_to_px(e: vec3<f32>) -> vec2<f32> {
 fn fg_lumf(p: vec2<f32>) -> f32 { return fg_lum(vec2<i32>(floor(p))); }
 // as facadeGlass.ts facadeWindowRect: x inside a window pane, y confidence the photo's windows
 // were measured here, zw that window's centre from this pixel (metres along the wall tangent, up)
-fn facade_window_rect(pE: vec3<f32>, nE: vec3<f32>, lum: f32) -> vec4<f32> {
+// as facadeGlass.ts fgLumV: the photo over one reference pixel, v pixels across
+fn fg_lumv(p: vec2<f32>, v: f32) -> f32 {
+  if (v < 1.5) { return fg_lumf(p); }
+  if (v < 2.5) {
+    let o = v * 0.25;
+    return 0.25 * (fg_lumf(p + vec2<f32>(o, o)) + fg_lumf(p + vec2<f32>(o, -o)) + fg_lumf(p + vec2<f32>(-o, o)) + fg_lumf(p + vec2<f32>(-o, -o)));
+  }
+  // 3 x 3 over the reference pixel
+  let o = v / 3.0;
+  var a = 0.0;
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { a += fg_lumf(p + vec2<f32>(f32(x), f32(y)) * o); } }
+  return a / 9.0;
+}
+// as facadeGlass.ts: measured as if the frame were 720 px tall (rs = height / 720, at
+// least 1), so a 4K render measures the facades the viewport does, as the viewport sees them
+fn facade_window_rect(pE: vec3<f32>, nE: vec3<f32>, lumPx: f32) -> vec4<f32> {
+  let rs = max(1.0, at.c3.z / 720.0);
   let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
   let t = vec3<f32>(-nh.y, nh.x, 0.0);
   let p0 = enu_to_px(pE);
   let uH = enu_to_px(pE + t * 0.5) - p0;
   let uV = enu_to_px(pE + vec3<f32>(0.0, 0.0, 0.5)) - p0;
   let lH = length(uH); let lV = length(uV);
-  var conf = smoothstep(2.0, 3.5, min(lH, lV));
+  var conf = smoothstep(2.0, 3.5, min(lH, lV) / rs);
   if (conf <= 0.0) { return vec4<f32>(0.0); }
+  let v = rs;
   let base = vec2<f32>(g_px) + 0.5;
+  let kH = max(rs, lH * 0.25); let kV = max(rs, lV * 0.25);
+  let sH = uH / lH * kH; let sV = uV / lV * kV;
+  let mH = 0.5 * kH / lH; let mV = 0.5 * kV / lV;
+  let lum = fg_lumv(base, v);
   let eH = uH * 3.2; let eV = uV * 3.2;
   var s = lum; var s2 = lum * lum;
   for (var i = 0; i < 8; i++) {
     let an = f32(i) * 0.78539816;
-    let v = fg_lumf(base + eH * cos(an) + eV * sin(an));
-    s += v; s2 += v * v;
+    let lr = fg_lumv(base + eH * cos(an) + eV * sin(an), v);
+    s += lr; s2 += lr * lr;
   }
   let mean = s / 9.0;
   let sd = sqrt(max(s2 / 9.0 - mean * mean, 0.0));
   conf = conf * smoothstep(0.05, 0.14, sd / max(mean, 0.02));
   if (conf <= 0.0) { return vec4<f32>(0.0); }
-  let kH = max(1.0, lH * 0.25); let kV = max(1.0, lV * 0.25);
-  let sH = uH / lH * kH; let sV = uV / lV * kV;
-  let mH = 0.5 * kH / lH; let mV = 0.5 * kV / lV;
   let thr = mean * 0.86;
   var inPane = 1.0 - smoothstep(thr * 0.9, thr, lum);
   if (inPane < 1.0) {
-    let l = fg_lumf(base - sH) < thr; let r = fg_lumf(base + sH) < thr;
-    let dn = fg_lumf(base - sV) < thr; let up = fg_lumf(base + sV) < thr;
+    let l = fg_lumv(base - sH, v) < thr; let r = fg_lumv(base + sH, v) < thr;
+    let dn = fg_lumv(base - sV, v) < thr; let up = fg_lumv(base + sV, v) < thr;
     if ((l && r) || (dn && up)) { inPane = 1.0; }
     else if ((l || r || dn || up) && lum < mean * 0.98) { inPane = max(inPane, smoothstep(mean * 0.98, mean * 0.9, lum)); }
   }
@@ -298,14 +316,14 @@ fn facade_window_rect(pE: vec3<f32>, nE: vec3<f32>, lum: f32) -> vec4<f32> {
   var oa = true; var ob = true; var oc = true; var od = true;
   for (var i = 1; i <= 24; i++) {
     let f = f32(i);
-    if (oa) { if (fg_lumf(base - sH * f) < thr) { a = f; } else { oa = false; } }
-    if (ob) { if (fg_lumf(base + sH * f) < thr) { b = f; } else { ob = false; } }
-    if (oc) { if (fg_lumf(base - sV * f) < thr) { c = f; } else { oc = false; } }
-    if (od) { if (fg_lumf(base + sV * f) < thr) { d = f; } else { od = false; } }
+    if (oa) { if (fg_lumv(base - sH * f, v) < thr) { a = f; } else { oa = false; } }
+    if (ob) { if (fg_lumv(base + sH * f, v) < thr) { b = f; } else { ob = false; } }
+    if (oc) { if (fg_lumv(base - sV * f, v) < thr) { c = f; } else { oc = false; } }
+    if (od) { if (fg_lumv(base + sV * f, v) < thr) { d = f; } else { od = false; } }
   }
   let w = (a + b + 1.0) * mH; let h = (c + d + 1.0) * mV;
-  let tallOk = h >= 0.6 && h <= 3.4 && !(oc || od) && (c + d + 1.0) * kV >= 3.0;
-  let wideOk = w >= 0.35 && (a + b + 1.0) * kH >= 3.0;
+  let tallOk = h >= 0.6 && h <= 3.4 && !(oc || od) && (c + d + 1.0) * kV >= 3.0 * rs;
+  let wideOk = w >= 0.35 && (a + b + 1.0) * kH >= 3.0 * rs;
   let ribbon = oa || ob || w > 6.0;
   if (!tallOk || !wideOk) { return vec4<f32>(0.0); }
   return vec4<f32>(inPane, conf, select((b - a) * 0.5 * mH, 0.0, ribbon), (d - c) * 0.5 * mV);

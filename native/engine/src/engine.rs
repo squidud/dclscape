@@ -1263,6 +1263,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                             urban: c.urban, urban_far: c.urban_far, street_on: c.street_on, occupancy: c.occupancy, beta: c.beta, sky_glow: c.sky_glow,
                             // radians per pixel of this render (the app's is per preview pixel)
                             px_angle: 2.0 * (vfov / 2.0).tan() / job.height as f64,
+                            frame_h: job.height as f64,
                             pat_off: c.pat_off, minor_radius: c.minor_radius, map_half: c.map_half, ground_z: c.ground_z, ground_on: c.ground_on,
                             glow: c.glow_color, fill: c.fill_color,
                         }

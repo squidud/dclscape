@@ -492,6 +492,7 @@ uniform float strength;
 uniform vec3 glowColor;
 uniform vec3 fillColor;
 uniform float pxAngle;      // radians per pixel
+uniform float frameHeight;  // this frame's height in pixels
 uniform mat4 projMat;
 float fgLum(vec2 p) { return dot(texture(albedoBuffer, p).rgb, vec3(0.2126, 0.7152, 0.0722)); }
 vec2 enuToUv(vec3 p) { vec4 c = projMat * vec4(transpose(viewToEnu) * (p - camEnu), 1.0); return c.xy / c.w * 0.5 + 0.5; }
@@ -600,7 +601,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     float win = inW.x * inW.y;
     // where the facade photo shows its windows, each pane is lit or dark as a whole:
     // its lit state and colour come from the grid cell its centre falls in
-    vec4 fr = facadeWindowRect(uv, texelSize, pE, nE, lumA);
+    vec4 fr = facadeWindowRect(uv, texelSize, pE, nE, lumA, max(1.0, frameHeight / 720.0));
     if (fr.y > 0.5) {
       vec3 nh = normalize(vec3(nE.xy, 0.0) + vec3(1e-5, 0.0, 0.0));
       vec2 qc = pE.xy + vec2(-nh.y, nh.x) * fr.z + patOff;
@@ -747,6 +748,7 @@ export class CityLightsEffect extends Effect {
         ['glowColor', new Uniform(new Vector3(1, 0.8, 0.6))],
         ['fillColor', new Uniform(new Vector3(1, 0.85, 0.65))],
         ['pxAngle', new Uniform(0.001)],
+        ['frameHeight', new Uniform(720)],
       ]),
     })
   }
@@ -892,6 +894,7 @@ export class CityLightsEffect extends Effect {
     this.u<Matrix4>('projMat').copy(o.camera.projectionMatrix)
     // projection[5] = 1 / tan(fov/2): one pixel spans 2·tan(fov/2) / height
     this.set('pxAngle', 2 / (o.camera.projectionMatrix.elements[5] * Math.max(1, this.height)))
+    this.set('frameHeight', Math.max(1, this.height))
     if (net != null) {
       // (the old camera-position-mod-65536 anchor wrapped as the camera crossed
       // those boundaries, and every window jumped)

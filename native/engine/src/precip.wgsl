@@ -164,13 +164,13 @@ const HIDDEN: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 }
 
 // the light the rain sees: pixel 0 = mean of the sky pixels in the upper half (a = sky
-// fraction), pixel 1 = mean of the frame, from a 16 x 9 grid, eased over time
+// fraction), pixel 1 = mean of the frame, from a 64 x 36 grid (as PrecipPass.ts), eased over time
 @fragment fn fs_env(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
   var acc = vec3<f32>(0.0); var all_ = vec3<f32>(0.0);
   var n = 0.0;
-  for (var j = 0; j < 9; j++) {
-    for (var i = 0; i < 16; i++) {
-      let uv = vec2<f32>((f32(i) + 0.5) / 16.0, (f32(j) + 0.5) / 9.0);
+  for (var j = 0; j < 36; j++) {
+    for (var i = 0; i < 64; i++) {
+      let uv = vec2<f32>((f32(i) + 0.5) / 64.0, (f32(j) + 0.5) / 36.0);
       var c = min(frame_gl(uv), vec3<f32>(64.0));
       if (any(c != c)) { c = vec3<f32>(0.0); }
       all_ += c;
@@ -180,8 +180,8 @@ const HIDDEN: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
   let px = i32(p.x);
   let pr = textureLoad(env_prev, vec2<i32>(px, 0), 0);
   var cur: vec4<f32>;
-  if (px == 0) { cur = vec4<f32>(select(pr.rgb, acc / max(n, 1.0), n > 0.0), n / 72.0); }
-  else { cur = vec4<f32>(all_ / 144.0, 1.0); }
+  if (px == 0) { cur = vec4<f32>(select(pr.rgb, acc / max(n, 1.0), n > 0.0), n / 1152.0); }
+  else { cur = vec4<f32>(all_ / 2304.0, 1.0); }
   return mix(pr, cur, u.misc.x);
 }
 

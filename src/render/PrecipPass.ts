@@ -196,10 +196,13 @@ void main() {
 
 // Light the rain sees, estimated once per frame for the whole frame: the mean
 // of sky pixels in the upper half (pixel 0, alpha = sky fraction) and the mean
-// of the frame (pixel 1), from a 16×9 grid, eased over ~0.2 s of scene time.
+// of the frame (pixel 1), from a 64×36 grid, eased over ~0.2 s of scene time.
 // (It used to come from a handful of single pixels at fixed screen spots: as
 // the camera moved, a light, a window or a building edge crossing one of
-// them changed the colour of the rain veil across the whole frame.)
+// them changed the colour of the rain veil across the whole frame. A 16×9
+// grid still let a few lit windows decide the mean of a night city: which
+// samples hit one changes with the output size, and a still came out with a
+// far brighter veil than the viewport, user 2026-12-13.)
 const envFrag = /* glsl */ `
 uniform sampler2D inputBuffer;
 uniform sampler2D depthBuffer;
@@ -209,8 +212,8 @@ varying vec2 vUv;
 void main() {
   vec3 acc = vec3(0.0), all = vec3(0.0);
   float n = 0.0;
-  for (int j = 0; j < 9; j++) for (int i = 0; i < 16; i++) {
-    vec2 uv = vec2((float(i) + 0.5) / 16.0, (float(j) + 0.5) / 9.0);
+  for (int j = 0; j < 36; j++) for (int i = 0; i < 64; i++) {
+    vec2 uv = vec2((float(i) + 0.5) / 64.0, (float(j) + 0.5) / 36.0);
     vec3 c = min(texture2D(inputBuffer, uv).rgb, vec3(64.0));
     if (any(isnan(c))) c = vec3(0.0);
     all += c;
@@ -218,8 +221,8 @@ void main() {
   }
   vec4 pr = texture2D(prev, vUv);
   vec4 cur;
-  if (vUv.x < 0.5) cur = vec4(n > 0.0 ? acc / n : pr.rgb, n / 72.0);
-  else cur = vec4(all / 144.0, 1.0);
+  if (vUv.x < 0.5) cur = vec4(n > 0.0 ? acc / n : pr.rgb, n / 1152.0);
+  else cur = vec4(all / 2304.0, 1.0);
   gl_FragColor = mix(pr, cur, alpha);
 }
 `
@@ -243,6 +246,9 @@ uniform float snowSigma;   // snow extinction, 1/m (0: none)
 uniform float snowFall;    // snow fall speed, m/s
 uniform vec2 windH;        // m/s, ENU
 uniform float time;
+// the shot's own time: the large shafts and streamers are placed by it, so the viewport
+// shows the veil an export of this frame gets (they drifted on the viewport's free clock)
+uniform float shaftTime;
 uniform float pxAngle;
 uniform sampler2D envTex;
 varying vec2 vUv;
@@ -287,7 +293,7 @@ vec3 rainVolume(vec3 col, vec3 env) {
     float vf = 1.0 - smoothstep(800.0, 1500.0, h);
     // shafts drift with the wind and lean: rain at height h left the cloud
     // base (~1.2 km) (1200 - h) / 6.5 s ago
-    vec2 q = p.xy - windH * (time - (1200.0 - h) / 6.5);
+    vec2 q = p.xy - windH * (shaftTime - (1200.0 - h) / 6.5);
     float sh = rNoise(q / 700.0) * 0.6 + rNoise(q / 260.0 + 7.3) * 0.4;
     float shaft = smoothstep(0.3, 0.8, sh);
     // falling sheets: long vertical, narrow horizontal texture moving down,
@@ -331,7 +337,7 @@ vec3 snowVolume(vec3 col, vec3 env) {
     float vf = 1.0 - smoothstep(600.0, 1200.0, h);
     // where the snow at this height was when it left the cloud: streamers
     // lean and drift with the wind
-    vec2 q = p.xy - windH * (time - (1000.0 - h) / snowFall);
+    vec2 q = p.xy - windH * (shaftTime - (1000.0 - h) / snowFall);
     float band = rNoise(q / 500.0) * 0.6 + rNoise(q / 180.0 + 3.1) * 0.4;
     float dens = snowSigma * vf * (0.55 + 0.9 * band);
     // fine falling texture, only where it spans a few pixels
@@ -404,6 +410,7 @@ export interface PrecipParams {
   enuBasis: Matrix3 // ENU → world (ECEF) rotation
   shutter: number // seconds
   time: number
+  shotTime: number // the shot time of this frame (seconds)
   focusDist: number
   cocK: number
   agl: number // camera height above ground (m)
@@ -435,7 +442,7 @@ export class PrecipPass extends Pass {
     this.needsSwap = true
     this.params = {
       rain: 0, snow: 0, wind: new Vector3(), camVel: new Vector3(), camLocal: new Vector3(), enuBasis: new Matrix3(),
-      shutter: 1 / 48, time: 0, focusDist: 1000, cocK: 0, agl: 100,
+      shutter: 1 / 48, time: 0, shotTime: 0, focusDist: 1000, cocK: 0, agl: 100,
     }
     this.particleTarget = new RT(1, 1, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
     const g = new InstancedBufferGeometry()
@@ -468,7 +475,7 @@ export class PrecipPass extends Pass {
         inputBuffer: new Uniform(null), particles: new Uniform(this.particleTarget.texture), texel: new Uniform(new Vector2()), isSnow: new Uniform(0), brightness: new Uniform(1),
         depthBuffer: new Uniform(null), cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), projInv: new Uniform(new Matrix4()),
         viewToEnuW: new Uniform(new Matrix3()), camEnuW: new Uniform(new Vector3()), groundZ: new Uniform(0), rainVol: new Uniform(0),
-        windH: new Uniform(new Vector2()), time: new Uniform(0), pxAngle: new Uniform(0.001), envTex: new Uniform(null),
+        windH: new Uniform(new Vector2()), time: new Uniform(0), shaftTime: new Uniform(0), pxAngle: new Uniform(0.001), envTex: new Uniform(null),
         snowSigma: new Uniform(0), snowFall: new Uniform(1),
       },
     })
@@ -600,6 +607,7 @@ export class PrecipPass extends Pass {
       cu.cameraFar.value = cam.far
       ;(cu.windH.value as Vector2).set(p.wind.x, p.wind.y)
       cu.time.value = p.time
+      cu.shaftTime.value = p.shotTime
       cu.pxAngle.value = 2 / (cam.projectionMatrix.elements[5] * Math.max(1, (this.mat.uniforms.resolution.value as Vector2).y))
     }
     this.fullscreenMaterial = this.comp

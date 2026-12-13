@@ -42,6 +42,8 @@ export interface Runtime {
   /** current platform disturbance (deg / m), for rolling shutter & HUD */
   shake: { yaw: number; pitch: number; roll: number; x: number; y: number; z: number }
   exportMode: boolean
+  /** a frame-by-frame screen recorder (tools/capture/record.mjs) moves the playhead itself */
+  externalClock: boolean
   /** export: shot time to advance auto exposure by on the next step (Infinity = snap) */
   exposureAdaptDt: number
   /** the rig has been moved away from the keyed pose at the playhead */
@@ -111,6 +113,7 @@ export const runtime: Runtime = {
   angVel: { yaw: 0, pitch: 0 },
   shake: { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0, z: 0 },
   exportMode: false,
+  externalClock: false,
   exposureAdaptDt: 0,
   poseOffKey: false,
   exportSubframes: 1,
