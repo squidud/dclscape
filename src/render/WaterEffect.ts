@@ -18,6 +18,7 @@ import {
   type WebGLRenderer,
 } from 'three'
 import { enu, geoToECEF } from '../lib/geo'
+import { FACADE_GLSL } from './facadeGlass'
 
 const maskFrag = /* glsl */ `
 #include <packing>
@@ -170,6 +171,8 @@ uniform mat3 viewToEnuM;
 uniform vec3 camEnuM;
 uniform vec4 mapRectM;  // z: half size, w: has map
 uniform float ocean;    // 1: the sea is near, so unmapped open water is ocean
+uniform sampler2D normalBuffer; // view-space normals (glass facades)
+uniform float glassK;   // building glass reflectivity: 0 none, 1 physical, 2 mirror
 
 const float PI_ = 3.14159265;
 
@@ -294,10 +297,70 @@ bool traceHit(vec3 p0, vec3 R, float dist, out vec3 col) {
   return false;
 }
 
+vec3 unlitAt(vec2 p) { vec3 a = texture(waterMask, p).gba; return a * a; }
+float fgLum(vec2 p) { return dot(unlitAt(p), vec3(0.2126, 0.7152, 0.0722)); }
+${FACADE_GLSL}
+
+// Glass on building facades: the windows found in the facade photo (or the
+// whole facade, for a glass curtain wall seen from afar) reflect the city and
+// the sky by Fresnel, like the water does, and catch the sun.
+vec3 glassFacade(vec3 inputColor, vec2 uv, float depth) {
+  vec3 nRaw = texture(normalBuffer, uv).xyz;
+  if (nRaw == vec3(0.0)) return inputColor;
+  vec3 viewPos = viewAt(uv, depth);
+  float dist = length(viewPos);
+  vec3 V = viewPos / dist;
+  vec3 upV = transpose(viewToEnu) * vec3(0.0, 0.0, 1.0);
+  vec3 n = normalize(nRaw * 2.0 - 1.0);
+  float vert = 1.0 - smoothstep(0.15, 0.3, abs(dot(n, upV)));
+  if (vert < 0.01) return inputColor;
+  // facades are vertical: drop the photogrammetry normal's tilt
+  n = normalize(n - upV * dot(n, upV));
+  float cosV = dot(n, -V);
+  if (cosV < 0.02) return inputColor;
+  vec3 albedo = unlitAt(uv);
+  if (albedo.g > albedo.r * 1.12 && albedo.g > albedo.b) return inputColor; // trees
+  vec3 fw = facadeWindows(uv, dist * pxAngle / max(cosV, 0.25), texelSize, albedo);
+  float g = mix(fw.z * 0.6, fw.x * 0.9, fw.y) * vert;
+  if (g < 0.01) return inputColor;
+  float F = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
+  float Fr = glassK <= 1.0 ? F * glassK : mix(F, 1.0, glassK - 1.0);
+  // one mirror ray (jittered rays sparkled on the photogrammetry's noisy normals)
+  vec3 p0 = viewPos + n * 0.3;
+  vec3 R = reflect(V, n);
+  vec3 hit;
+  // a ray toward the street that meets nothing on screen: the dark ground
+  vec3 refl = traceHit(p0, R, dist, hit) ? hit : (dot(R, upV) < 0.0 ? inputColor * 0.6 : skyToward(R, inputColor * 1.5));
+  vec3 glint = vec3(0.0);
+  vec3 L = sunView;
+  if (dot(L, upV) > 0.0 && dot(n, L) > 0.0) {
+    vec3 H = normalize(L - V);
+    float nh = max(dot(n, H), 0.0);
+    float a2 = 0.004;
+    float dd = nh * nh * (a2 - 1.0) + 1.0;
+    float D = a2 / (PI_ * dd * dd);
+    float Fh = 0.04 + 0.96 * pow(1.0 - max(dot(H, L), 0.0), 5.0);
+    float nl = max(dot(n, L), 0.0);
+    glint = sunE * Fh * D * nl / (4.0 * cosV * max(nl, 0.05)) * sunVisible(viewPos, nl);
+    glint = min(glint, vec3(2e4) * max(sunE.r, 1e-3));
+    #ifdef CLOUD_SHADOW
+    glint *= cloudSunTransmittance(viewPos);
+    #endif
+  }
+  // the photo already holds about the normal-incidence reflection: take that out
+  vec3 body = max(inputColor - 0.04 * refl, vec3(0.0)) / 0.96;
+  vec3 glass = body * (1.0 - Fr) + refl * Fr + glint * min(glassK, 1.0);
+  return mix(inputColor, glass, g);
+}
+
 void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
   outputColor = inputColor;
+  if (depth >= 0.9999999) return;
   float m = texture(waterMask, uv).r * strength;
-  if (m < 0.01 || depth >= 0.9999999) return;
+  if (m < 0.01) {
+    if (glassK > 0.0) outputColor.rgb = glassFacade(inputColor.rgb, uv, depth);
+    return;
+  }
   vec3 viewPos = viewAt(uv, depth);
   float dist = length(viewPos);
   vec3 V = viewPos / dist;
@@ -548,6 +611,8 @@ export class WaterEffect extends Effect {
         ['camEnuM', new Uniform(new Vector3())],
         ['mapRectM', new Uniform(new Vector4())],
         ['ocean', new Uniform(0)],
+        ['normalBuffer', new Uniform(null)],
+        ['glassK', new Uniform(1)],
         ['cloudShadow', new Uniform(null)],
         ['cloudIntervals', new Uniform([])],
         ['cloudMatrices', new Uniform([])],
@@ -568,6 +633,8 @@ export class WaterEffect extends Effect {
     camera: Camera & { projectionMatrix: Matrix4; projectionMatrixInverse: Matrix4; fov?: number }
     height: number; mask: Texture; time: number; wind: number; strength: number
     waveHeight: number; waveDirDeg: number; reflect?: number
+    /** building glass: view-space normals and reflectivity (0 off) */
+    normalBuffer?: Texture | null; glass?: number
     sunWorld: Vector3; sunE: { r: number; g: number; b: number }
     shadow: { [k: string]: Uniform } | null
     /** mapped water by kind, in the street map frame (uniform values shared with the city lights) */
@@ -608,6 +675,8 @@ export class WaterEffect extends Effect {
     this.set('windSpeed', 2 + o.wind * 14)
     this.set('waveHeight', Math.max(0, o.waveHeight))
     this.set('reflectK', Math.max(0, o.reflect ?? 1))
+    this.set('normalBuffer', o.normalBuffer ?? null)
+    this.set('glassK', o.normalBuffer != null ? Math.max(0, o.glass ?? 1) : 0)
     const fov = (cam.fov ?? 50) * Math.PI / 180
     this.set('pxAngle', 2 * Math.tan(fov / 2) / Math.max(1, o.height))
     this.set('strength', o.strength)

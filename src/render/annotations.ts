@@ -48,6 +48,8 @@ export interface Annotation {
   /** shown from / until this time on the shot's timeline (s); null = from the start / to the end */
   t0: number | null
   t1: number | null
+  /** fade in / out at t0 / t1 (s): 0 cuts (default 0.25) */
+  fade?: number
   hidden?: boolean
 }
 
@@ -266,14 +268,29 @@ export function needsDepth(list: Annotation[], t: number): boolean {
   return list.some(a => a.occlude === true && a.box != null && annotationFade(a, t) > 0)
 }
 
-/** 0..1: how visible an annotation is at time t (quarter-second fades at its ends) */
+/** 0..1: how visible an annotation is at time t (fades of `fade` s ending at t0 and starting at t1) */
 export function annotationFade(a: Annotation, t: number): number {
   if (a.hidden === true) return 0
-  const F = 0.25
+  const F = Math.max(a.fade ?? 0.25, 1e-3)
   let k = 1
   if (a.t0 != null) k = Math.min(k, Math.max(0, Math.min(1, (t - a.t0) / F + 1)))
   if (a.t1 != null) k = Math.min(k, Math.max(0, Math.min(1, (a.t1 - t) / F + 1)))
   return k
+}
+
+/** one frame of 2D track data: where each annotation's anchor (and a box's corners) lands in the w×h frame (pixels, origin top-left, y down) */
+export interface TrackSample { id: string; text: string; x: number | null; y: number | null; alpha: number; box: [number, number][] | null }
+export function trackSample(list: Annotation[], t: number, cam: Camera, w: number, h: number, warp: LensWarp): TrackSample[] {
+  cam.updateMatrixWorld()
+  return list.map(a => {
+    const p = projectGeo(a.lon, a.lat, a.alt, cam, w, h, warp)
+    let box: [number, number][] | null = null
+    if (a.box != null) {
+      box = []
+      for (const z of [a.box.base, a.box.top]) for (const c of a.box.corners) { const q = projectGeo(c[0], c[1], z, cam, w, h, warp); if (q != null) box.push([+q[0].toFixed(2), +q[1].toFixed(2)]) }
+    }
+    return { id: a.id, text: a.text, x: p == null ? null : +p[0].toFixed(3), y: p == null ? null : +p[1].toFixed(3), alpha: +annotationFade(a, t).toFixed(3), box }
+  })
 }
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D

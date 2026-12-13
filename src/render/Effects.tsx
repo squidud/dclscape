@@ -239,6 +239,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         // wave phase: timeline time scaled by the speed (constant speed only; ramps would need integrating like the traffic clocks)
         time: t * (v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1,
         strength: (project.liveWater ?? true) && np != null ? 1 : 0,
+        normalBuffer: debugView ? null : np?.renderTarget.texture ?? null, glass: v.glassReflect ?? 1,
         sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
         shadow: (project.sunShadows ?? true) ? sunShadows.uniforms : null,
         clouds: cloudShadowSource(composerRef.current),

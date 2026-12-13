@@ -17,7 +17,7 @@ import { getState } from '../state/store'
 import { runtime } from '../state/runtime'
 import { passRefs } from './Effects'
 import { CameraPass } from './CameraPass'
-import { drawAnnotations, needsDepth, type Annotation, type DepthMap } from './annotations'
+import { drawAnnotations, needsDepth, trackSample, type Annotation, type DepthMap, type TrackSample } from './annotations'
 import { encodePNG16, toImageData } from './encoders'
 import { PIECE_MARGIN, PieceRenderer, slotBytes, type Piece } from './pieceRender'
 import { getBody, RESOLUTIONS } from '../lib/bodies'
@@ -129,7 +129,32 @@ function snapLabelCam(): void {
   labelCam.projectionMatrixInverse.copy(c.projectionMatrixInverse)
 }
 
+// 2D track data: each label's anchor and box corners per frame (JSON and CSV), so
+// compositors can attach their own graphics in Nuke or After Effects
 async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string): Promise<Sink> {
+  const inner = await makeSinkInner(opts, w, h, fps, name, credit)
+  const st = getState()
+  const labels: Annotation[] = (st.project.annotations ?? []).filter(a => a.hidden !== true)
+  if (opts.still === true || labels.length === 0 || !(st.project.labelsTrack ?? false)) return inner
+  const frames: { frame: number; time: number; labels: TrackSample[] }[] = []
+  return {
+    write: async (frame, px, ww, hh) => {
+      const cp = passRefs.current?.camera.params
+      frames.push({ frame, time: labelTime, labels: trackSample(labels, labelTime, labelCam, w, h, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0 }) })
+      await inner.write(frame, px, ww, hh)
+    },
+    close: async () => {
+      await inner.close()
+      const json = { width: w, height: h, fps, origin: 'top-left, y down, pixels (lens distortion applied)', labels: labels.map(a => ({ id: a.id, text: a.text, sub: a.sub, kind: a.kind })), frames }
+      const rows = ['frame,time,id,text,x,y,alpha']
+      for (const f of frames) for (const l of f.labels) rows.push([f.frame, f.time.toFixed(4), l.id, JSON.stringify(l.text), l.x ?? '', l.y ?? '', l.alpha].join(','))
+      await saveFile(new Blob([JSON.stringify(json)], { type: 'application/json' }), `${name}.track.json`, opts.directory)
+      await saveFile(new Blob([rows.join('\n')], { type: 'text/csv' }), `${name}.track.csv`, opts.directory)
+    },
+  }
+}
+
+async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string): Promise<Sink> {
   const st = getState()
   const fmt = LOG_FORMATS.find(f => f.id === st.project.logFormat) ?? LOG_FORMATS[0]
   const burn = st.project.burnAttribution && credit !== ''
@@ -173,6 +198,8 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
 
   // image sequences go into a folder the user picks
   const dir = opts.directory ?? await pickDirectory()
+  // the track data goes next to the frames
+  opts.directory = dir
   const sub = await dir.getDirectoryHandle(`${name}_${opts.format}`, { create: true })
   const writeFile = async (fname: string, blob: Blob): Promise<void> => {
     const fh = await sub.getFileHandle(fname, { create: true })
@@ -262,6 +289,8 @@ const FILE_KINDS: Record<string, { desc: string; mime: string }> = {
   png: { desc: 'PNG image', mime: 'image/png' },
   jpg: { desc: 'JPEG image', mime: 'image/jpeg' },
   exr: { desc: 'OpenEXR image', mime: 'image/x-exr' },
+  json: { desc: 'Track data (JSON)', mime: 'application/json' },
+  csv: { desc: 'Track data (CSV)', mime: 'text/csv' },
 }
 
 /** the frame as EXR: from the encode target (browser render) or the pixels given (native engine) */

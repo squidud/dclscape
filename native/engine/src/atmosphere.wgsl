@@ -225,6 +225,32 @@ fn flash_surface(albedo: vec3<f32>, nw: vec3<f32>) -> vec3<f32> {
 }
 
 fn hash2(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453); }
+// the pixel being shaded (set by fs_main), for the facade window detection
+var<private> g_px: vec2<i32>;
+fn fg_lum(p: vec2<i32>) -> f32 {
+  let d = vec2<i32>(textureDimensions(g_albedo));
+  return dot(textureLoad(g_albedo, clamp(p, vec2<i32>(0), d - 1), 0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+// as facadeGlass.ts: x window here, y the facade resolves windows, z the facade is glass
+fn facade_windows(footM: f32, albedo: vec3<f32>) -> vec3<f32> {
+  let lum = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let rPx = clamp(1.6 / max(footM, 1e-3), 1.5, 10.0);
+  var s = lum; var s2 = lum * lum;
+  for (var i = 0; i < 8; i++) {
+    let a = f32(i) * 0.78539816;
+    let v = fg_lum(g_px + vec2<i32>(round(vec2<f32>(cos(a), -sin(a)) * rPx)));
+    s += v; s2 += v * v;
+  }
+  let mean = s / 9.0;
+  let sd = sqrt(max(s2 / 9.0 - mean * mean, 0.0));
+  let rel = (mean - lum) / max(mean, 0.02);
+  let win = smoothstep(0.04, 0.2, rel);
+  let resolvable = smoothstep(0.05, 0.14, sd / max(mean, 0.02)) * (1.0 - smoothstep(0.45, 0.9, footM));
+  let blue = (albedo.b - albedo.r) / max(albedo.b, 0.02);
+  let glassy = (1.0 - smoothstep(0.16, 0.42, mean)) * (0.55 + 0.45 * smoothstep(-0.05, 0.15, blue));
+  return vec3<f32>(win, resolvable, glassy);
+}
+
 fn to_enu(v: vec3<f32>) -> vec3<f32> { return vec3<f32>(dot(at.enu0.xyz, v), dot(at.enu1.xyz, v), dot(at.enu2.xyz, v)); }
 
 // light added by the city: `rel` the surface point and `ray` the view ray (world,
@@ -302,10 +328,24 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     let pF = clamp((occ - 0.04) / 0.76, 0.0, 1.0);
     let floorOn = step(hash2(vec2<f32>(ci.y * 0.917, 3.7) + blk * 7.31), pF);
     let lit = step(rw, mix(0.04, 0.8, floorOn));
-    let bright = mix(0.35, 1.6, hash2(ci * 1.37 + blk));
-    let cRes = mix(vec3<f32>(1.0, 0.68, 0.38), vec3<f32>(1.0, 0.8, 0.56), hash2(ci + 3.3)) * 8.0;
-    let cOff = mix(vec3<f32>(1.0, 0.9, 0.78), vec3<f32>(0.85, 0.92, 1.0), hash2(ci + 7.7)) * 20.0;
-    let Lw = mix(cRes, cOff, office);
+    // colours and spread from night photos (as CityLights.ts, 2026-12-12)
+    let hb = hash2(ci * 1.37 + blk);
+    var bright = mix(0.25, 1.9, hb * hb);
+    let hc = hash2(ci + 3.3);
+    var cRes = vec3<f32>(1.0, 0.6, 0.72);
+    if (hc < 0.5) { cRes = vec3<f32>(1.0, 0.48, 0.16); }
+    else if (hc < 0.66) { cRes = vec3<f32>(1.0, 0.36, 0.08); bright = bright * 0.45; }
+    else if (hc < 0.86) { cRes = vec3<f32>(1.0, 0.7, 0.42); }
+    else if (hc < 0.96) { cRes = vec3<f32>(0.9, 0.95, 1.0); }
+    else if (hc < 0.985) { cRes = vec3<f32>(0.55, 0.68, 1.0); }
+    let hk = hash2(blk + 2.9);
+    var cOff = vec3<f32>(1.0, 0.62, 0.3);
+    if (hk < 0.45) { cOff = vec3<f32>(1.0, 0.88, 0.62); }
+    else if (hk < 0.8) { cOff = vec3<f32>(0.82, 0.92, 1.0); }
+    cOff = cOff * mix(vec3<f32>(0.93), vec3<f32>(1.07), vec3<f32>(hash2(ci + 7.7), hash2(ci + 8.1), hash2(ci + 8.9)));
+    if (hash2(blk + 4.4) < 0.33) { cOff = cOff * vec3<f32>(0.82, 1.0, 0.9); }
+    let lw3 = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let Lw = mix(cRes / dot(cRes, lw3) * 25.0, cOff / dot(cOff, lw3) * 70.0, office);
     let fpx = max(max(fw.x, fw.y), 1e-3);
     let lodF = max(0.0, log2(fpx * 1.5));
     let lod0 = floor(lodF); let lodT = lodF - lod0;
@@ -319,7 +359,9 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     let fr1 = select(clamp(occ + (h1 - 0.5) * 3.4 * 0.76 * sqrt(pF * (1.0 - pF) / n1), 0.0, 1.0), mix(0.04, 0.8, floorOn), n1 < 1.5);
     let frac_ = mix(fr0, fr1, lodT);
     let avg = smoothstep(0.3, 0.8, fpx);
-    let one = Lw * win * lit * bright;
+    var one = Lw * win * lit * bright;
+    let fwin = facade_windows(dist * at.c1.w / cosI, albedo);
+    one = mix(one, Lw * fwin.x * lit * bright, fwin.y);
     let mean = Lw * (4.0 * halfWin.x * halfWin.y) * frac_ * 0.95;
     let glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA));
     L += mix(one, mean, avg) * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;
@@ -767,6 +809,9 @@ struct LightOut {
   if (clouds_on) { cl = clouds_pixel(cam_c, ray, pre, cloud_mip, turb_lod, frag); }
   let shadow_length = cl.shadow_length;
   var radiance: vec3<f32>;
+  // glass on facades for the water pass (as WaterEffect.ts glassFacade): weight, facade azimuth (ENU)
+  var glass_w = 0.0;
+  var glass_az = 0.0;
   if (clouds_on && cl.color.a == 1.0) {
     radiance = cl.color.rgb;
     if (depth <= 0.0) { radiance += city_light(vec3<f32>(0.0), ray, vec3<f32>(0.0), vec3<f32>(0.0), true) + flash_sky(ray); }
@@ -779,12 +824,27 @@ struct LightOut {
     let rel = wh.xyz / wh.w;
     let geom_corr = at.alt_corr.xyz * METER_TO_LENGTH_UNIT * (1.0 - at.alt_corr.w);
     var pos = (at.origin.xyz + rel) * METER_TO_LENGTH_UNIT + geom_corr;
+    g_px = vec2<i32>(px);
     var albedo = textureLoad(g_albedo, px, 0).rgb;
     // the photo colour before the snow (the app's lightning reads it from its water-mask pass)
     let photo = albedo;
     let nn = textureLoad(g_normal, px, 0);
     // finished radiance from the app's forward-lit traffic (its lighting mask: no lighting, no snow)
     let prelit = nn.w > 1.5;
+    if (nn.w > 0.5 && !prelit && at.misc.w <= 0.5) {
+      let nE = normalize(to_enu(nn.xyz));
+      let vert = 1.0 - smoothstep(0.15, 0.3, abs(nE.z));
+      let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-6, 0.0, 0.0));
+      let dirE = normalize(to_enu(ray));
+      let cosV = dot(nh, -dirE);
+      let leafy = photo.g > photo.r * 1.12 && photo.g > photo.b;
+      if (vert > 0.01 && cosV > 0.02 && !leafy) {
+        let dist = length(rel - at.cam_rel.xyz);
+        let fw = facade_windows(dist * at.c1.w / max(cosV, 0.25), photo);
+        glass_w = mix(fw.z * 0.6, fw.x * 0.9, fw.y) * vert;
+        glass_az = atan2(nh.y, nh.x);
+      }
+    }
     // fallen snow on the tiles' colours, before lighting (the app's SnowEffect runs before
     // its unlit copy and the AP, so the city lights see the snow too)
     if (at.snow.x > 0.0 && at.misc.w <= 0.5 && nn.w > 0.5 && !prelit && any(nn.xyz != vec3<f32>(0.0))) {
@@ -841,7 +901,7 @@ struct LightOut {
   // g: the water mask (the app's WaterMaskPass r) for the water pass
   var wm = 0.0;
   if (depth > 0.0 && at.misc.w <= 0.5) { wm = water_mask(px); }
-  o.vz = vec4<f32>(select(1e9, 0.5 / depth, depth > 0.0), wm, 0.0, 1.0);
+  o.vz = vec4<f32>(select(1e9, 0.5 / depth, depth > 0.0), wm, glass_w, glass_az);
   return o;
 }
 

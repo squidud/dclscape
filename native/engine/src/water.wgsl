@@ -36,6 +36,8 @@ struct WaterU {
   sh: vec4<f32>,
   // far near cascade, far far cascade, near plane
   sh_far: vec4<f32>,
+  // x: building glass reflectivity (0 none, 1 physical, 2 mirror)
+  glass: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> u: WaterU;
@@ -154,6 +156,44 @@ fn trace_hit(p0: vec3<f32>, R: vec3<f32>, dist: f32) -> Hit {
   return Hit(false, vec3<f32>(0.0));
 }
 
+// Glass on building facades (WaterEffect.ts glassFacade): the light pass found the windows
+// in the facade photo (vz b: weight, a: the facade's azimuth in ENU); they reflect the city
+// and the sky by Fresnel and catch the sun.
+fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, fp: vec2<f32>) -> vec3<f32> {
+  let glassK = u.glass.x;
+  let g = zc.b;
+  let viewPos = view_at(uv, zc.r);
+  let dist = length(viewPos);
+  let V = viewPos / dist;
+  let upV = from_enu(vec3<f32>(0.0, 0.0, 1.0));
+  let n = normalize(from_enu(vec3<f32>(cos(zc.a), sin(zc.a), 0.0)));
+  let cosV = dot(n, -V);
+  if (cosV < 0.02) { return inputColor; }
+  let F = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
+  let Fr = select(mix(F, 1.0, glassK - 1.0), F * glassK, glassK <= 1.0);
+  let R = reflect(V, n);
+  let hit = trace_hit(viewPos + n * 0.3, R, dist);
+  let miss = select(sky_toward(R, inputColor * 1.5), inputColor * 0.6, dot(R, upV) < 0.0);
+  let refl = select(miss, hit.col, hit.ok);
+  var glint = vec3<f32>(0.0);
+  let L = u.sun_view.xyz;
+  let sunE = u.sun_e.xyz;
+  if (dot(L, upV) > 0.0 && dot(n, L) > 0.0) {
+    let H = normalize(L - V);
+    let nh = max(dot(n, H), 0.0);
+    let a2 = 0.004;
+    let dd = nh * nh * (a2 - 1.0) + 1.0;
+    let D = a2 / (PI_ * dd * dd);
+    let Fh = 0.04 + 0.96 * pow(1.0 - max(dot(H, L), 0.0), 5.0);
+    let nl = max(dot(n, L), 0.0);
+    glint = sunE * Fh * D * nl / (4.0 * cosV * max(nl, 0.05)) * sun_visible(viewPos, nl);
+    glint = min(glint, vec3<f32>(2e4) * max(sunE.r, 1e-3)) * cloud_t(viewPos, fp);
+  }
+  let body = max(inputColor - 0.04 * refl, vec3<f32>(0.0)) / 0.96;
+  let glass = body * (1.0 - Fr) + refl * Fr + glint * min(glassK, 1.0);
+  return mix(inputColor, glass, g);
+}
+
 @fragment fn fs_water(@builtin(position) fp: vec4<f32>) -> @location(0) vec4<f32> {
   let uv = vec2<f32>(fp.x / u.tan.z, 1.0 - fp.y / u.tan.w);
   let inputColor = color_at(uv);
@@ -162,7 +202,11 @@ fn trace_hit(p0: vec3<f32>, R: vec3<f32>, dist: f32) -> Hit {
   let zc = textureLoad(vz_tex, px, 0);
   let strength = u.sun_view.w;
   var m = zc.g * strength;
-  if (m < 0.01 || is_sky(zc.r)) { return out0; }
+  if (is_sky(zc.r)) { return out0; }
+  if (m < 0.01) {
+    if (u.glass.x > 0.0 && zc.b > 0.01) { return vec4<f32>(glass_facade(inputColor, uv, zc, fp.xy), 1.0); }
+    return out0;
+  }
   let viewPos = view_at(uv, zc.r);
   let dist = length(viewPos);
   let V = viewPos / dist;

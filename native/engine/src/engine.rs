@@ -131,6 +131,9 @@ pub struct WaterJob {
     /// sea nearby: unmapped open water is ocean
     #[serde(default)]
     pub ocean: bool,
+    /// building glass reflectivity (glassReflect): 0 none, 1 physical, 2 mirror
+    #[serde(default = "one")]
+    pub glass: f64,
 }
 
 /// the app's aerial perspective values for one frame (AerialPerspectiveEffect uniforms)
@@ -1669,5 +1672,6 @@ fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame,
         sh_view1: shm(1),
         sh: [sh.map(|s| s.radius[0]).unwrap_or(1.0) as f32, sh.map(|s| s.radius[1]).unwrap_or(1.0) as f32, 1.0 / gpu::SHADOW_SIZE as f32, (2.0 * tv / height as f64) as f32],
         sh_far: [sh.map(|s| s.far[0]).unwrap_or(2.0) as f32, sh.map(|s| s.far[1]).unwrap_or(2.0) as f32, 1.0, 0.0],
+        glass: [w.glass.max(0.0) as f32, 0.0, 0.0, 0.0],
     }
 }

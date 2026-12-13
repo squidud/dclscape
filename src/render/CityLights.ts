@@ -57,6 +57,7 @@ import {
   type WebGLRenderer,
 } from 'three'
 import { RADIUS, type Network, type RoadClass } from '../sim/ground'
+import { FACADE_GLSL } from './facadeGlass'
 
 /** Shared with GroundTraffic: the road network and its ENU frame. */
 export const cityNet: { net: Network | null; enuToWorld: Matrix4; version: number; urban: number; active: boolean } = { net: null, enuToWorld: new Matrix4(), version: 0, urban: 0, active: false }
@@ -488,6 +489,8 @@ uniform float strength;
 uniform vec3 glowColor;
 uniform vec3 fillColor;
 uniform float pxAngle;      // radians per pixel
+float fgLum(vec2 p) { return dot(texture(albedoBuffer, p).rgb, vec3(0.2126, 0.7152, 0.0722)); }
+${FACADE_GLSL}
 
 float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
@@ -601,13 +604,35 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     float pF = clamp((occ - 0.04) / 0.76, 0.0, 1.0);
     float floorOn = step(hash2(vec2(ci.y * 0.917, 3.7) + blk * 7.31), pF);
     float lit = step(rw, mix(0.04, 0.8, floorOn));
-    float bright = mix(0.35, 1.6, hash2(ci * 1.37 + blk));
-    // Luminance of a lit window seen from outside (through glazing and blinds):
-    // seen from outside through glass, blinds and curtains: homes ~5–20 cd/m²
-    // warm, offices ~20–50 cd/m² neutral.
-    vec3 cRes = mix(vec3(1.0, 0.68, 0.38), vec3(1.0, 0.8, 0.56), hash2(ci + 3.3)) * 8.0;
-    vec3 cOff = mix(vec3(1.0, 0.9, 0.78), vec3(0.85, 0.92, 1.0), hash2(ci + 7.7)) * 20.0;
-    vec3 Lw = mix(cRes, cOff, office);
+    // Colour and brightness from night photos of apartment blocks and office
+    // towers (2026-12-12): homes are mostly warm amber (2200-3000 K), some
+    // neutral or cool LED, the odd blue TV glow; curtains make dim orange
+    // windows, and lit windows differ ~5x in brightness. Offices share one
+    // kind of lighting per building (fluorescent, cool LED or warm), often
+    // seen through tinted (greenish) glass.
+    float hb = hash2(ci * 1.37 + blk);
+    float bright = mix(0.25, 1.9, hb * hb);
+    float hc = hash2(ci + 3.3);
+    vec3 cRes = hc < 0.5 ? vec3(1.0, 0.48, 0.16)     // warm LED / incandescent ~2700 K
+              : hc < 0.66 ? vec3(1.0, 0.36, 0.08)    // through curtains / very warm ~2200 K
+              : hc < 0.86 ? vec3(1.0, 0.7, 0.42)     // neutral ~3800 K
+              : hc < 0.96 ? vec3(0.9, 0.95, 1.0)     // cool LED ~6000 K
+              : hc < 0.985 ? vec3(0.55, 0.68, 1.0)   // TV glow
+              : vec3(1.0, 0.6, 0.72);                // coloured lamp
+    float curtain = step(0.5, hc) * step(hc, 0.66);
+    bright *= mix(1.0, 0.45, curtain);
+    float hk = hash2(blk + 2.9);
+    vec3 cOff = hk < 0.45 ? vec3(1.0, 0.88, 0.62)    // fluorescent ~4000 K
+              : hk < 0.8 ? vec3(0.82, 0.92, 1.0)     // cool LED ~5000 K
+              : vec3(1.0, 0.62, 0.3);                // warm ~3000 K
+    cOff *= mix(vec3(0.93), vec3(1.07), vec3(hash2(ci + 7.7), hash2(ci + 8.1), hash2(ci + 8.9)));
+    // tinted curtain walls (about a third of office towers)
+    cOff *= hash2(blk + 4.4) < 0.33 ? vec3(0.82, 1.0, 0.9) : vec3(1.0);
+    // (saturated beyond the photos' look: the tone curve pales bright lights)
+    // each colour carries the same luminance
+    cRes /= dot(cRes, vec3(0.2126, 0.7152, 0.0722));
+    cOff /= dot(cOff, vec3(0.2126, 0.7152, 0.0722));
+    vec3 Lw = mix(cRes * 25.0, cOff * 70.0, office);
     // Far away a window covers less than a pixel. A flat facade average looks
     // like a painted box; real distant towers are mottled, because lights go
     // on by floor and by office. So: clusters of 2^lod cells, about one pixel
@@ -634,6 +659,10 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     float frac = mix(fr0, fr1, lodT);
     float avg = smoothstep(0.3, 0.8, fpx);
     vec3 one = Lw * win * lit * bright;
+    // where the facade photo shows its windows, light those instead of the
+    // drawn grid (which floor / bay is lit still comes from the grid cells)
+    vec3 fwin = facadeWindows(uv, dist * pxAngle / cosI, texelSize, albedo);
+    one = mix(one, Lw * fwin.x * lit * bright, fwin.y);
     vec3 mean = Lw * (4.0 * halfWin.x * halfWin.y) * frac * 0.95;
     // dark glass / glazed facades show more lit interior than pale masonry
     float glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA));

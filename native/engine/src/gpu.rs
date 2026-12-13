@@ -567,7 +567,7 @@ impl Gpu {
         let accum = tex2d(width, height, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
         let final_tex = device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[wgpu::TextureFormat::Rgba8Unorm] });
         let cam_a = tex2d(width, height, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
-        let view_z = tex2d(width, height, wgpu::TextureFormat::Rg32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+        let view_z = tex2d(width, height, wgpu::TextureFormat::Rgba32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
         let frame_readback = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (padded_row(width * 4) * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         Ok(Gpu {
             instance, device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
@@ -845,7 +845,7 @@ impl Gpu {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_light"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend: Some(add), write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rg32Float, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_light"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend: Some(add), write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba32Float, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
             multiview: None,
             cache: None,
         });
@@ -1402,7 +1402,7 @@ impl Gpu {
     /// the app's labels test against (annotations.ts DepthMap, from DofPass.distanceMap, which
     /// point-samples the depth buffer at each small pixel's centre). From the last sub-frame.
     pub fn read_label_depth(&self, w: u32, h: u32) -> Vec<f32> {
-        let raw = self.read_f16_like(&self.view_z, 8);
+        let raw = self.read_f16_like(&self.view_z, 16);
         let (sw, sh) = (self.width as usize, self.height as usize);
         let mut out = Vec::with_capacity((w * h) as usize);
         for y in 0..h as usize {
@@ -1410,7 +1410,7 @@ impl Gpu {
             let sy = sh - 1 - (((y as f64 + 0.5) * sh as f64 / h as f64) as usize).min(sh - 1);
             for x in 0..w as usize {
                 let sx = (((x as f64 + 0.5) * sw as f64 / w as f64) as usize).min(sw - 1);
-                let o = (sy * sw + sx) * 8;
+                let o = (sy * sw + sx) * 16;
                 out.push(f32::from_le_bytes([raw[o], raw[o + 1], raw[o + 2], raw[o + 3]]));
             }
         }

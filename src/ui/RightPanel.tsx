@@ -1,4 +1,4 @@
-import { Bird, Box, Circle, Eye, EyeOff, Move, Plane, Square, Tag, Trash2 } from 'lucide-react'
+import { Bird, Box, ChevronDown, ChevronRight, Circle, Eye, EyeOff, Move, Plane, Square, Tag, Trash2 } from 'lucide-react'
 import { placedLifeMenu, removePlacedLife } from './menus'
 import { useEffect, useState, type FC } from 'react'
 
@@ -340,7 +340,8 @@ const EnvironmentTab: FC = () => {
         <Row label="Year"><input type="number" value={p.year} onChange={e => set(() => ({ year: parseInt(e.target.value) || 2026 }))} /></Row>
         <Row label="Stars & moon"><Toggle value={p.stars} onChange={b => set(() => ({ stars: b }))} /></Row>
         <Row label="Building shadows" hint="Buildings cast shadows that follow the sun, instead of only the shadows baked into the map photos"><Toggle value={p.sunShadows ?? true} onChange={b => set(() => ({ sunShadows: b }))} /></Row>
-        <Row label="City lights" hint="Street lights from the real road network, lit windows and urban sky glow after dark. 100% is physically based; density follows how built-up the area is."><Slider value={p.cityLights ?? 1} reset={1} min={0} max={2} onChange={x => set(() => ({ cityLights: x }), false)} format={x => `${Math.round(x * 100)}%`} /></Row>
+        <ParamRow id="glassReflect" label="Building reflectivity" min={0} max={2} step={0.01} format={v => (v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : v > 1.99 ? 'Mirror' : `${v.toFixed(2)}×`)} hint="How much building glass reflects the city, the sky and the sun. Windows are found in the buildings' own photos (or whole glass facades, from afar). 1 is physically correct for the viewing angle, 0 shows the photo only, 2 is a mirror" />
+        <Row label="City lights" hint="Street lights from the real road network, lit windows and urban sky glow after dark. 100% is physically based; density follows how built-up the area is."><Slider value={p.cityLights ?? 1} reset={1} min={0} max={4} onChange={x => set(() => ({ cityLights: x }), false)} format={x => `${Math.round(x * 100)}%`} /></Row>
         <p className="hint">Sun elevation {rt.sunElevation.toFixed(1)}°</p>
       </Section>
       <Section title="Clouds">
@@ -501,6 +502,8 @@ const LabelsSection: FC = () => {
   const pass = useStore(s => s.project.labelsPass ?? false)
   const selected = useStore(s => s.ui.selectedAnnotation)
   const status = useStore(s => s.ui.annotationStatus)
+  const track = useStore(s => s.project.labelsTrack ?? false)
+  const [open, setOpen] = useState<Record<string, boolean>>({})
   const set = useStore(s => s.set)
   const setUI = useStore(s => s.setUI)
   return (
@@ -510,13 +513,16 @@ const LabelsSection: FC = () => {
       {list.map(a => (
         <div key={a.id} className={`placed-life${selected === a.id ? ' focus' : ''}`} onMouseEnter={() => setUI({ selectedAnnotation: a.id })}>
           <div className="placed-head">
+            <button className="icon" title={open[a.id] === false ? 'Expand' : 'Collapse'} onClick={() => setOpen(o => ({ ...o, [a.id]: o[a.id] === false }))}>{open[a.id] === false ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</button>
             <span className="life-badge">{a.kind === 'box' ? <Box size={11} /> : <Tag size={11} />}</span>
             <div className="grow"><input aria-label="Label text" value={a.text} onChange={e => updateAnnotation(a.id, { text: e.target.value }, false)} /></div>
             <button className="icon" title={a.hidden === true ? 'Show' : 'Hide'} onClick={() => updateAnnotation(a.id, { hidden: a.hidden !== true })}>{a.hidden === true ? <EyeOff size={14} /> : <Eye size={14} />}</button>
             <button className="icon" title="Remove" onClick={() => removeAnnotation(a.id)}><Trash2 size={14} /></button>
           </div>
+          {open[a.id] !== false && <>
           <Row label="Second line"><input aria-label="Second line" value={a.sub} placeholder="optional" onChange={e => updateAnnotation(a.id, { sub: e.target.value }, false)} /></Row>
           <Row label="Style"><Segmented value={a.style} onChange={v => updateAnnotation(a.id, { style: v as AnnotationStyle })} options={STYLES} /></Row>
+          {list.length > 1 && <Row label=" " hint="Give every label and outline this one's text style, fade and outline look (house style)"><button onClick={() => { for (const b of list) if (b.id !== a.id) updateAnnotation(b.id, { style: a.style, fade: a.fade, ...(a.look != null && b.box != null ? { look: { ...a.look } } : {}) }) }}>Apply style to all</button></Row>}
           <Row label="Shown from">
             <div className="btnrow tight"><span className="mono">{a.t0 == null ? 'start' : formatTime(a.t0)}</span><button onClick={() => updateAnnotation(a.id, { t0: getState().ui.time })}>Playhead</button>{a.t0 != null && <button onClick={() => updateAnnotation(a.id, { t0: null })}>Clear</button>}</div>
           </Row>
@@ -530,10 +536,13 @@ const LabelsSection: FC = () => {
           </>}
           {a.box != null && <OutlineLookRows a={a} />}
           {a.box != null && <Row label="Behind objects" hint="Hide the lines wherever something in the scene is in front of them (including the building itself), so the outline looks drawn into the space."><Toggle value={a.occlude ?? false} onChange={b => updateAnnotation(a.id, { occlude: b })} /></Row>}
+          <Row label="Fade" hint="Fade in before 'Shown from' and out after 'Until'. 0 cuts."><Slider value={a.fade ?? 0.25} reset={0.25} min={0} max={2} step={0.05} onChange={v => updateAnnotation(a.id, { fade: v }, false)} format={v => (v < 0.01 ? 'Cut' : `${v.toFixed(2)} s`)} /></Row>
           {a.box != null && (a.outline ?? 'box') === 'box' && <Row label="Box height"><Slider value={a.box.top - a.box.base} min={3} max={600} log onChange={v => updateAnnotation(a.id, { box: { ...a.box!, top: a.box!.base + v }, alt: a.box!.base + v }, false)} format={v => `${Math.round(v)} m`} /></Row>}
+          </>}
         </div>
       ))}
       <Row label="Burn into video" hint="Draw the labels into MP4, 8-bit PNG and JPEG renders. EXR and log renders get a separate transparent PNG pass instead, since their pixels are scene data."><Toggle value={burn} onChange={b => set(() => ({ labelsBurn: b }))} /></Row>
+      <Row label="2D track data" hint="Also save where each label's point (and a box's corners) is in every frame, in pixels with the lens distortion applied: name.track.json and name.track.csv, to attach your own graphics in Nuke or After Effects"><Toggle value={track} onChange={b => set(() => ({ labelsTrack: b }))} /></Row>
       <Row label="Separate pass" hint="Image sequences: also write the labels on their own as transparent PNGs (name.labels.00000.png), to composite in post."><Toggle value={pass} onChange={b => set(() => ({ labelsPass: b }))} /></Row>
     </Section>
   )

@@ -27,6 +27,7 @@ pub struct WaterU {
     pub sh_view1: [f32; 16],
     pub sh: [f32; 4],
     pub sh_far: [f32; 4],
+    pub glass: [f32; 4],
 }
 
 pub struct Water {
