@@ -180,6 +180,7 @@ export const ExportDialog: FC = () => {
         ) : (
           <div className="export-progress">
             {preview != null && <img src={preview} alt="" />}
+            {preview != null && progress.previewNote != null && <p className="hint">{progress.previewNote}</p>}
             <div className="bar"><div style={{ width: `${(progress.frame / Math.max(1, progress.total)) * 100}%` }} /></div>
             <p title={progress.detail}>{progress.line ?? `${progress.stage} · frame ${progress.frame} / ${progress.total}${progress.eta > 0 ? ` · ${formatEta(progress.eta)}` : ''}`}</p>
             <button className="danger" onClick={() => abortRef.current?.abort()}>Cancel</button>

@@ -415,7 +415,7 @@ async function saveFile(blob: Blob, name: string, directory?: FileSystemDirector
 const exportTargets: { accum: WebGLRenderTarget | null; out: WebGLRenderTarget | null } = { accum: null, out: null }
 
 export interface ExportProgress {
-  frame: number; total: number; stage: string; eta: number; preview?: string
+  frame: number; total: number; stage: string; eta: number; preview?: string; previewNote?: string
   /** the whole progress line, when the stage says more than "stage · frame n / total" (native engine) */
   line?: string
   /** technical detail, shown on hover */
@@ -919,6 +919,19 @@ function splitsFor(ratio: number): number {
   return Math.min(4, Math.max(2, Math.ceil(Math.sqrt(ratio * 1.3))))
 }
 
+/** small JPEG of what a canvas shows now (null if it can't be read) */
+let prepCanvas: HTMLCanvasElement | null = null
+function canvasPreview(src: HTMLCanvasElement | undefined): string | undefined {
+  if (src == null || src.width === 0 || src.height === 0) return undefined
+  const pw = 320, ph = Math.max(1, Math.round(src.height * pw / src.width))
+  prepCanvas ??= document.createElement('canvas')
+  if (prepCanvas.width !== pw || prepCanvas.height !== ph) { prepCanvas.width = pw; prepCanvas.height = ph }
+  try {
+    prepCanvas.getContext('2d')!.drawImage(src, 0, 0, pw, ph)
+    return prepCanvas.toDataURL('image/jpeg', 0.7)
+  } catch { return undefined }
+}
+
 let previewCanvas: OffscreenCanvas | null = null
 let previewObjectUrl: string | null = null
 function previewURL(px: Float32Array, w: number, h: number): string {
@@ -1041,15 +1054,19 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       }
       looks.push(look)
       const subCams: number[][] = []
+      let prep: string | undefined
       for (let s = 0; s < S; s++) {
         runtime.exportTime = subs[s]
         step(1000 / fps / S)
+        // the move as it is recorded, at viewport quality: copied in the same task as the draw,
+        // before the (non-preserved) drawing buffer is cleared
+        if (s === 0 && f % 6 === 0) prep = canvasPreview(runtime.gl?.domElement)
         subCams.push(NE.cameraInTiles(runtime.camera as PerspectiveCamera))
         trafficDir = (await up.traffic(f, s)) ?? trafficDir
       }
       cameras.push(subCams)
       const el = (performance.now() - t0) / 1000
-      onProgress({ frame: f + 1, total, stage: 'Preparing frames', eta: (el / (f + 1)) * (total - f - 1) })
+      onProgress({ frame: f + 1, total, stage: 'Preparing frames', eta: (el / (f + 1)) * (total - f - 1), preview: prep, previewNote: 'Recording the move at preview quality. The full render follows.' })
     }
     const cityMaps = await up.cityMaps()
     const precipSeeds = await up.precipSeeds()
