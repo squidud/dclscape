@@ -106,11 +106,16 @@ export const outlineLook = (a: Annotation, project?: Partial<OutlineLook>): Outl
 export interface Wire { origin: [number, number, number]; seg: number[] }
 
 /**
- * The outline of a captured building model: its silhouette, roof edges and setbacks,
- * with nothing drawn across the faces. The model is sliced by height; the footprint
- * at each height is the outline (convex hull, simplified) of everything above it, so
- * a setback shows as the footprint shrinking. Each tier between setbacks is drawn as
- * a ring at its top, verticals at its corners, and the ground ring under the lowest.
+ * Main edges of a captured building model: every real edge of the building (its
+ * corners, roof edges, setbacks, roof structures and the ground outline) and none of
+ * the lines a mesh has across its faces (floor bands, seams, noise). From the model
+ * a height map is built (the building's height over each square metre); a sharp edge
+ * is kept only where the building's shape really changes there: a vertical one where
+ * the wall turns (a corner), any other where the building is solid on one side below
+ * it and not above (a roof or setback edge, a ridge). A line across a flat face has
+ * the same shape on both sides and is dropped. Pieces of one straight edge are joined.
+ * (It used to draw each tier's convex hull: concave corners and inner edges went
+ * missing, and an L-shaped building was drawn filled in; user, 2026-12-13.)
  * Segments (x0, y0, z0, x1, y1, z1) in the wire's frame (east, north, up from the
  * base). Cached per wire.
  */
@@ -118,67 +123,151 @@ const outlineCache = new WeakMap<Wire, number[]>()
 export function outlineWire(wire: Wire): number[] {
   const hit = outlineCache.get(wire)
   if (hit != null) return hit
-  const sg = wire.seg
-  const pts: [number, number, number][] = []
-  for (let i = 0; i + 6 < sg.length; i += 7) {
-    if (sg[i + 2] > 1.5) pts.push([sg[i], sg[i + 1], sg[i + 2]])
-    if (sg[i + 5] > 1.5) pts.push([sg[i + 3], sg[i + 4], sg[i + 5]])
-  }
-  const out: number[] = []
-  if (pts.length < 8) { outlineCache.set(wire, out); return out }
-  pts.sort((a, b) => b[2] - a[2]) // top first
-  const top = pts[0][2]
-  const area = (P: XY[]): number => { let a = 0; for (let k = 0; k < P.length; k++) { const p = P[k], q = P[(k + 1) % P.length]; a += p[0] * q[1] - q[0] * p[1] } return Math.abs(a) / 2 }
-  const simplify = (P: XY[]): XY[] => {
-    const A = area(P)
-    const Q = [...P]
-    while (Q.length > 3) {
-      let best = -1, bestA = Infinity
-      for (let k = 0; k < Q.length; k++) {
-        const a = Q[(k + Q.length - 1) % Q.length], b = Q[k], c = Q[(k + 1) % Q.length]
-        const t = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2
-        if (t < bestA) { bestA = t; best = k }
-      }
-      if (bestA > A * 0.012) break
-      Q.splice(best, 1)
-    }
-    return Q
-  }
-  // footprint (hull of everything above) at heights from the top down
-  const N = 72
-  const levels: { z: number; hull: XY[]; a: number }[] = []
-  let n = 0
-  for (let s = 1; s <= N; s++) {
-    const z = top * (1 - s / N)
-    while (n < pts.length && pts[n][2] >= z) n++
-    if (n < 3) continue
-    const H = hull(pts.slice(0, n).map(p => [p[0], p[1]] as XY))
-    if (H.length >= 3) levels.push({ z, hull: H, a: area(H) })
-  }
-  if (levels.length === 0) { outlineCache.set(wire, out); return out }
-  // tiers: a setback is where the footprint jumps (more than 10% wider one slice
-  // down); each tier is drawn with the footprint at its bottom, its widest
-  const tiers: { z0: number; z1: number; hull: XY[] }[] = []
-  let runTop = top
-  for (let k = 1; k < levels.length; k++) {
-    const prev = levels[k - 1]
-    if (levels[k].a > prev.a * 1.1 && runTop - prev.z > top * 0.03) {
-      tiers.push({ z0: prev.z, z1: runTop, hull: prev.hull })
-      runTop = prev.z
-    }
-  }
-  tiers.push({ z0: 0, z1: runTop, hull: levels[levels.length - 1].hull })
-  const seg = (a: XY, za: number, b: XY, zb: number): void => { out.push(a[0], a[1], za, b[0], b[1], zb) }
-  for (const t of tiers) {
-    const P = simplify(t.hull)
-    for (let k = 0; k < P.length; k++) {
-      const a = P[k], b = P[(k + 1) % P.length]
-      seg(a, t.z1, b, t.z1) // roof / setback edge
-      seg(a, t.z0, a, t.z1) // corner
-      if (t.z0 === 0) seg(a, 0, b, 0) // ground
-    }
-  }
+  const out = mainEdges(wire.seg)
   outlineCache.set(wire, out)
+  return out
+}
+
+type Seg = [number, number, number, number, number, number]
+
+function mainEdges(sg: number[]): number[] {
+  const n = Math.floor(sg.length / 7)
+  if (n < 8) return []
+  // height map, 1 m cells: the highest edge point over each cell
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (let i = 0; i < n * 7; i += 7) {
+    minX = Math.min(minX, sg[i], sg[i + 3]); maxX = Math.max(maxX, sg[i], sg[i + 3])
+    minY = Math.min(minY, sg[i + 1], sg[i + 4]); maxY = Math.max(maxY, sg[i + 1], sg[i + 4])
+  }
+  const x0 = minX - 6, y0 = minY - 6
+  const NX = Math.ceil(maxX + 6 - x0) + 1, NY = Math.ceil(maxY + 6 - y0) + 1
+  if (NX * NY > 4e6) return []
+  const T = new Float32Array(NX * NY).fill(-1)
+  for (let i = 0; i < n * 7; i += 7) {
+    const dx = sg[i + 3] - sg[i], dy = sg[i + 4] - sg[i + 1], dz = sg[i + 5] - sg[i + 2]
+    const k = Math.max(1, Math.ceil(Math.hypot(dx, dy, dz) / 0.5))
+    for (let j = 0; j <= k; j++) {
+      const t = j / k
+      const cx = Math.floor(sg[i] + dx * t - x0), cy = Math.floor(sg[i + 1] + dy * t - y0)
+      if (cx < 0 || cy < 0 || cx >= NX || cy >= NY) continue
+      const c = cy * NX + cx, z = sg[i + 2] + dz * t
+      if (z > T[c]) T[c] = z
+    }
+  }
+  // cells with no edge point (the inside of a roof): a roof is bounded by its edges on all
+  // four sides, so they take the lowest of the nearest heights looking along +x, -x, +y, -y;
+  // outside, some direction finds nothing and the cell is ground
+  const Hm = T.slice()
+  for (let cy = 0; cy < NY; cy++) {
+    for (let cx = 0; cx < NX; cx++) {
+      if (T[cy * NX + cx] >= 0) continue
+      let h = Infinity
+      for (const [ddx, ddy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        let X = cx + ddx, Y = cy + ddy
+        while (X >= 0 && Y >= 0 && X < NX && Y < NY && T[Y * NX + X] < 0) { X += ddx; Y += ddy }
+        if (X < 0 || Y < 0 || X >= NX || Y >= NY) { h = 0; break }
+        h = Math.min(h, T[Y * NX + X])
+      }
+      Hm[cy * NX + cx] = h
+    }
+  }
+  const inside = (x: number, y: number, z: number): boolean => {
+    const cx = Math.floor(x - x0), cy = Math.floor(y - y0)
+    if (cx < 0 || cy < 0 || cx >= NX || cy >= NY) return false
+    return z > 0.5 && z < Hm[cy * NX + cx]
+  }
+  // the sharp edges where the shape changes
+  const r = 2.5, d = 3
+  const keep: Seg[] = []
+  for (let i = 0; i < n * 7; i += 7) {
+    if (sg[i + 6] < 30) continue
+    const ax = sg[i], ay = sg[i + 1], az = sg[i + 2]
+    const dx = sg[i + 3] - ax, dy = sg[i + 4] - ay, dz = sg[i + 5] - az
+    const L = Math.hypot(dx, dy, dz), h = Math.hypot(dx, dy)
+    if (L < 0.3) continue
+    let good = 0
+    for (const t of [0.25, 0.5, 0.75]) {
+      const x = ax + dx * t, y = ay + dy * t, z = az + dz * t
+      if (Math.abs(dz) / L > 0.8) {
+        // vertical: a corner, where the wall turns (1 or 3 of the 4 quadrants solid, or 2 across)
+        const q = [inside(x + r, y + r, z), inside(x - r, y + r, z), inside(x - r, y - r, z), inside(x + r, y - r, z)]
+        const c = q.filter(Boolean).length
+        if (c === 1 || c === 3 || (c === 2 && q[0] === q[2])) good++
+      } else {
+        // across: solid on one side below the edge and not above it (or the other way)
+        const nx = -dy / h, ny = dx / h
+        let ch = false
+        for (const s of [1, -1]) {
+          const px = x + nx * r * s, py = y + ny * r * s
+          if (inside(px, py, z - d) !== inside(px, py, z + d)) ch = true
+        }
+        if (ch) good++
+      }
+    }
+    if (good >= 2) keep.push([ax, ay, az, ax + dx, ay + dy, az + dz])
+  }
+  // (a corner is often found in pieces: the mesh is smooth over a few metres of it)
+  const lines = mergeSegs(keep, 2, 6)
+  // verticals that stop just above the ground (the model meets the street there) reach it
+  for (const l of lines) {
+    const lo = l[2] < l[5] ? 2 : 5
+    if (Math.abs(l[5] - l[2]) > 0.8 * Math.hypot(l[3] - l[0], l[4] - l[1], l[5] - l[2]) && l[lo] < 15) l[lo] = 0
+  }
+  // the ground outline: where the height map rises above 3 m
+  const ground: Seg[] = []
+  for (let cy = 0; cy < NY; cy++) {
+    for (let cx = 0; cx < NX; cx++) {
+      const inn = Hm[cy * NX + cx] > 3
+      if (cx + 1 < NX && inn !== (Hm[cy * NX + cx + 1] > 3)) ground.push([x0 + cx + 1, y0 + cy, 0, x0 + cx + 1, y0 + cy + 1, 0])
+      if (cy + 1 < NY && inn !== (Hm[(cy + 1) * NX + cx] > 3)) ground.push([x0 + cx, y0 + cy + 1, 0, x0 + cx + 1, y0 + cy + 1, 0])
+    }
+  }
+  const outl: number[] = []
+  for (const l of [...lines, ...mergeSegs(ground, 2)]) outl.push(...l)
+  return outl
+}
+
+/** joins pieces of one straight edge (same direction within 5 degrees, within 0.6 m of the
+ * line, gaps up to `gap` m); drops lines shorter than `minLen` */
+function mergeSegs(segs: Seg[], minLen: number, gap = 2): Seg[] {
+  const len = (e: Seg): number => Math.hypot(e[3] - e[0], e[4] - e[1], e[5] - e[2])
+  const list = segs.map(e => ({ e, L: len(e), used: false })).sort((a, b) => b.L - a.L)
+  const out: Seg[] = []
+  for (const a of list) {
+    if (a.used) continue
+    a.used = true
+    let p = [a.e[0], a.e[1], a.e[2]], q = [a.e[3], a.e[4], a.e[5]]
+    let changed = true
+    while (changed) {
+      changed = false
+      const L = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2])
+      if (L < 1e-6) break
+      const u = [(q[0] - p[0]) / L, (q[1] - p[1]) / L, (q[2] - p[2]) / L]
+      let lo = 0, hi = L
+      for (const b of list) {
+        if (b.used || b.L < 1e-6) continue
+        const v = [(b.e[3] - b.e[0]) / b.L, (b.e[4] - b.e[1]) / b.L, (b.e[5] - b.e[2]) / b.L]
+        if (Math.abs(u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) < 0.996) continue
+        let ok = true, t0 = Infinity, t1 = -Infinity
+        for (const o of [0, 3]) {
+          const wx = b.e[o] - p[0], wy = b.e[o + 1] - p[1], wz = b.e[o + 2] - p[2]
+          const t = wx * u[0] + wy * u[1] + wz * u[2]
+          if (wx * wx + wy * wy + wz * wz - t * t > 0.36) { ok = false; break }
+          t0 = Math.min(t0, t); t1 = Math.max(t1, t)
+        }
+        if (!ok || t0 > hi + gap || t1 < lo - gap) continue
+        b.used = true
+        changed = true
+        lo = Math.min(lo, t0); hi = Math.max(hi, t1)
+      }
+      if (changed) {
+        const np = [p[0] + u[0] * lo, p[1] + u[1] * lo, p[2] + u[2] * lo]
+        q = [p[0] + u[0] * hi, p[1] + u[1] * hi, p[2] + u[2] * hi]
+        p = np
+      }
+    }
+    if (Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) >= minLen) out.push([p[0], p[1], p[2], q[0], q[1], q[2]])
+  }
   return out
 }
 

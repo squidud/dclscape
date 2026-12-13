@@ -560,7 +560,7 @@ const LabelsSection: FC = () => {
       ))}
       <Row label="Burn into video" hint="Draw the labels into MP4, 8-bit PNG and JPEG renders. EXR and log renders get a separate transparent PNG pass instead, since their pixels are scene data."><Toggle value={burn} onChange={b => set(() => ({ labelsBurn: b }))} /></Row>
       <Row label="2D track data" hint="Also save where each label's point (and a box's corners) is in every frame, in pixels with the lens distortion applied: name.track.json and name.track.csv, to attach your own graphics in Nuke or After Effects"><Toggle value={track} onChange={b => set(() => ({ labelsTrack: b }))} /></Row>
-      <Row label="Separate pass" hint="Image sequences: also write the labels on their own as transparent PNGs (name.labels.00000.png), to composite in post."><Toggle value={pass} onChange={b => set(() => ({ labelsPass: b }))} /></Row>
+      <Row label="Separate pass" hint="Also write the labels on their own, to composite in post: a transparent ProRes 4444 MOV with MOV export, transparent PNGs (name.labels.00000.png) with image sequences. Not with MP4."><Toggle value={pass} onChange={b => set(() => ({ labelsPass: b }))} /></Row>
     </Section>
   )
 }

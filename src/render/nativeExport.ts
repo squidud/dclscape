@@ -35,7 +35,7 @@ export function engineSupport(format: string): string | null {
   if (src.type !== 'google' && src.type !== 'ion') return 'only for Google 3D Tiles (directly or through Cesium ion)'
   if (src.type === 'google' && src.googleKey === '') return 'needs a Google Maps key'
   if (src.type === 'ion' && src.ionToken === '') return 'needs a Cesium ion token'
-  if (!['mp4', 'png8', 'jpg', 'mp4-log', 'png16-log', 'exr'].includes(format)) return 'not for this format yet'
+  if (!['mp4', 'png8', 'jpg', 'mp4-log', 'mov', 'mov-log', 'png16-log', 'exr'].includes(format)) return 'not for this format yet'
   return null
 }
 

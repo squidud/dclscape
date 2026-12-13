@@ -179,43 +179,47 @@ fn brew() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
+fn brew_install(ctx: &Ctx, formulae: &[&str]) -> Result<(), String> {
+    let brew = brew().ok_or("FFmpeg (and COLMAP) install through Homebrew on macOS, and Homebrew isn't installed. Use Install Homebrew, then try again.")?;
+    ctx.emit("Homebrew", &format!("Installing {} with Homebrew", formulae.join(" and ")), 0, 0);
+    let mut child = Command::new(&brew)
+        .arg("install")
+        .args(formulae)
+        .env("HOMEBREW_NO_ENV_HINTS", "1")
+        .env("NONINTERACTIVE", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not run Homebrew ({e})"))?;
+    let stderr = child.stderr.take();
+    let err_log = std::thread::spawn(move || {
+        stderr.map(|s| BufReader::new(s).lines().map_while(Result::ok).collect::<Vec<_>>().join("\n")).unwrap_or_default()
+    });
+    if let Some(out) = child.stdout.take() {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if ctx.cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                break;
+            }
+            let line = line.trim_start_matches("==> ").trim();
+            if !line.is_empty() { ctx.emit("Homebrew", line, 0, 0); }
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let err = err_log.join().unwrap_or_default();
+    ctx.check()?;
+    if !status.success() {
+        return Err(format!("Homebrew could not install {}: {}", formulae.join(" and "), err.trim().lines().last().unwrap_or("unknown error")));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn install(ctx: &Ctx) -> Result<(), String> {
     let mut formulae = Vec::new();
     if locate_tool("colmap").is_none() { formulae.push("colmap"); }
     if locate_tool("ffmpeg").is_none() { formulae.push("ffmpeg"); }
-    if !formulae.is_empty() {
-        let brew = brew().ok_or("COLMAP and FFmpeg install through Homebrew on macOS, and Homebrew isn't installed. Use Install Homebrew, then Install scan tools again.")?;
-        ctx.emit("Homebrew", &format!("Installing {} with Homebrew", formulae.join(" and ")), 0, 0);
-        let mut child = Command::new(&brew)
-            .arg("install")
-            .args(&formulae)
-            .env("HOMEBREW_NO_ENV_HINTS", "1")
-            .env("NONINTERACTIVE", "1")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Could not run Homebrew ({e})"))?;
-        let stderr = child.stderr.take();
-        let err_log = std::thread::spawn(move || {
-            stderr.map(|s| BufReader::new(s).lines().map_while(Result::ok).collect::<Vec<_>>().join("\n")).unwrap_or_default()
-        });
-        if let Some(out) = child.stdout.take() {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                if ctx.cancel.load(Ordering::Relaxed) {
-                    let _ = child.kill();
-                    break;
-                }
-                let line = line.trim_start_matches("==> ").trim();
-                if !line.is_empty() { ctx.emit("Homebrew", line, 0, 0); }
-            }
-        }
-        let status = child.wait().map_err(|e| e.to_string())?;
-        let err = err_log.join().unwrap_or_default();
-        ctx.check()?;
-        if !status.success() {
-            return Err(format!("Homebrew could not install {}: {}", formulae.join(" and "), err.trim().lines().last().unwrap_or("unknown error")));
-        }
-    }
+    if !formulae.is_empty() { brew_install(ctx, &formulae)?; }
     if locate_tool("opensplat").is_none() && locate_tool("brush_app").is_none() {
         if !cfg!(target_arch = "aarch64") {
             return Err("Brush, the splat trainer, only has a download for Apple silicon Macs. On an Intel Mac, build OpenSplat or Brush from source and put it in the tools folder.".into());
@@ -225,26 +229,57 @@ fn install(ctx: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn install_ffmpeg_only(ctx: &Ctx) -> Result<(), String> {
+    if locate_tool("ffmpeg").is_none() {
+        fetch_and_unpack(ctx, "FFmpeg", "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip", "ffmpeg")?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn install_ffmpeg_only(ctx: &Ctx) -> Result<(), String> {
+    if locate_tool("ffmpeg").is_none() { brew_install(ctx, &["ffmpeg"])?; }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn install_ffmpeg_only(_ctx: &Ctx) -> Result<(), String> {
+    Err("Install FFmpeg with your package manager.".into())
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 fn install(_ctx: &Ctx) -> Result<(), String> {
     Err("Automatic install is available on Windows and macOS. Install COLMAP, Brush and FFmpeg with your package manager.".into())
 }
 
+fn run_install(app: AppHandle, what: &'static str, f: fn(&Ctx) -> Result<(), String>) -> impl std::future::Future<Output = Result<(), String>> {
+    async move {
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let state = app.state::<ToolInstall>();
+            let mut slot = state.0.lock().map_err(|e| e.to_string())?;
+            if slot.is_some() { return Err(format!("{what} are already being installed")); }
+            *slot = Some(Arc::clone(&cancel));
+        }
+        let worker = app.clone();
+        let flag = Arc::clone(&cancel);
+        let result = tauri::async_runtime::spawn_blocking(move || f(&Ctx { app: &worker, cancel: &flag })).await;
+        if let Ok(mut slot) = app.state::<ToolInstall>().0.lock() { *slot = None; }
+        result.map_err(|e| e.to_string())?
+    }
+}
+
 /// Download and install whichever scan tools are missing. Emits `tools-progress`.
 #[tauri::command]
 pub async fn install_capture_tools(app: AppHandle) -> Result<(), String> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let state = app.state::<ToolInstall>();
-        let mut slot = state.0.lock().map_err(|e| e.to_string())?;
-        if slot.is_some() { return Err("The scan tools are already being installed".into()); }
-        *slot = Some(Arc::clone(&cancel));
-    }
-    let worker = app.clone();
-    let flag = Arc::clone(&cancel);
-    let result = tauri::async_runtime::spawn_blocking(move || install(&Ctx { app: &worker, cancel: &flag })).await;
-    if let Ok(mut slot) = app.state::<ToolInstall>().0.lock() { *slot = None; }
-    result.map_err(|e| e.to_string())?
+    run_install(app, "The scan tools", install).await
+}
+
+/// Download and install FFmpeg alone (for MOV / ProRes export). Emits `tools-progress`.
+#[tauri::command]
+pub async fn install_ffmpeg(app: AppHandle) -> Result<(), String> {
+    run_install(app, "Tools", install_ffmpeg_only).await
 }
 
 #[tauri::command]

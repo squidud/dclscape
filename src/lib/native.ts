@@ -40,6 +40,8 @@ export async function nativePickDirectory(): Promise<FileSystemDirectoryHandle |
   const sep = picked.includes('\\') ? '\\' : '/'
   const dirHandle = (base: string): unknown => ({
     kind: 'directory',
+    // the folder's absolute path (MOV export hands it to FFmpeg)
+    path: base,
     name: base.split(sep).pop(),
     getDirectoryHandle: async (name: string) => dirHandle(`${base}${sep}${name}`),
     getFileHandle: async (name: string) => ({
@@ -69,4 +71,31 @@ export async function nativeOpenPath(title: string, filters: { name: string; ext
   const picked = await open({ title, multiple: false, directory: false, filters })
   if (picked == null || Array.isArray(picked)) throw abort()
   return picked
+}
+
+type ProresHook = (a: { framesDir: string; pattern: string; start: number; fps: number; out: string; alpha: boolean; rec709: boolean }) => Promise<void>
+const devHook = (): { encode?: ProresHook; available?: boolean } | null =>
+  import.meta.env.DEV ? ((window as unknown as { __dclProres?: { encode?: ProresHook; available?: boolean } }).__dclProres ?? null) : null
+
+/** Whether MOV (ProRes) export can run: the desktop app with FFmpeg. */
+export async function ffmpegAvailable(): Promise<boolean> {
+  const hook = devHook()
+  if (hook != null) return hook.available ?? true
+  if (!isTauri()) return false
+  const { invoke } = await import('@tauri-apps/api/core')
+  return await invoke<boolean>('ffmpeg_available')
+}
+
+/** Installs FFmpeg alone (progress as `tools-progress` events). */
+export async function installFfmpeg(): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('install_ffmpeg')
+}
+
+/** Encodes a PNG sequence folder as ProRes (4444 with alpha, else 422 HQ) and removes the folder. */
+export async function encodeProres(a: { framesDir: string; pattern: string; start: number; fps: number; out: string; alpha: boolean; rec709: boolean }): Promise<void> {
+  const hook = devHook()
+  if (hook?.encode != null) { await hook.encode(a); return }
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('encode_prores', a)
 }

@@ -4,7 +4,8 @@ import { useStore } from '../state/store'
 import { RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { formatTimecode } from '../lib/timeline'
-import { canEncodeH264, formatEta, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
+import { canEncodeH264, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
+import { ffmpegAvailable, installFfmpeg, isTauri } from '../lib/native'
 import { engineSupport } from '../render/nativeExport'
 import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 
@@ -13,6 +14,8 @@ export const FORMATS: { value: ExportFormat; label: string; desc: string }[] = [
   { value: 'png16-log', label: 'PNG 16-bit · Camera Log', desc: 'Full-latitude log sequence for grading (S-Log3, LogC3, V-Log, Apple Log, ACEScct).' },
   { value: 'exr', label: 'OpenEXR half · Scene Linear', desc: 'Linear-light Rec.709 EXR sequence for VFX/compositing and ACES pipelines.' },
   { value: 'mp4-log', label: 'MP4 · H.264 · Log proxy', desc: 'Log-encoded 8-bit MP4: quick proxy for testing LUTs (use 16-bit PNG for finals).' },
+  { value: 'mov', label: 'MOV · ProRes 422 HQ · Rec.709', desc: '10-bit edit master for Premiere, Resolve and Final Cut. The labels pass comes as a transparent ProRes 4444 MOV. Desktop app, uses FFmpeg.' },
+  { value: 'mov-log', label: 'MOV · ProRes 422 HQ · Camera Log', desc: '10-bit log master for grading, in one file. Labels come as a transparent ProRes 4444 MOV. Desktop app, uses FFmpeg.' },
   { value: 'png8', label: 'PNG 8-bit · Rec.709', desc: 'Display-referred image sequence.' },
 ]
 
@@ -54,12 +57,34 @@ export const ExportDialog: FC = () => {
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState(false)
   const [h264, setH264] = useState(true)
+  // MOV (ProRes): the desktop app with FFmpeg
+  const [ffmpeg, setFfmpeg] = useState<boolean | null>(null)
+  const [ffmpegInstall, setFfmpegInstall] = useState<string | null>(null)
+  const labelCount = (p.annotations ?? []).filter(a => a.hidden !== true).length
   const abortRef = useRef<AbortController | null>(null)
   const res = RESOLUTIONS.find(r => r.id === p.resolutionId) ?? RESOLUTIONS[0]
   const frames = Math.round((range[1] - range[0]) * p.fps)
   const fmt = LOG_FORMATS.find(f => f.id === p.logFormat) ?? LOG_FORMATS[0]
 
   useEffect(() => { void canEncodeH264(res.w, res.h).then(setH264) }, [res.w, res.h])
+  useEffect(() => { void ffmpegAvailable().then(setFfmpeg).catch(() => setFfmpeg(false)) }, [])
+  const isMov = format === 'mov' || format === 'mov-log'
+  const movBlocked = isMov && ffmpeg !== true
+  const getFfmpeg = async (): Promise<void> => {
+    setFfmpegInstall('Installing FFmpeg…')
+    let stop: (() => void) | null = null
+    try {
+      const { listen } = await import('@tauri-apps/api/event')
+      stop = await listen<{ message: string; done: number; total: number }>('tools-progress', ({ payload }) => {
+        setFfmpegInstall(payload.total > 0 ? `${payload.message} ${Math.round(payload.done / payload.total * 100)}%` : payload.message)
+      })
+      await installFfmpeg()
+      setFfmpeg(await ffmpegAvailable())
+      setFfmpegInstall(null)
+    } catch (e) {
+      setFfmpegInstall(`FFmpeg could not be installed: ${(e as Error).message ?? String(e)}`)
+    } finally { stop?.() }
+  }
   const settings: ProjectExportSettings = {
     format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, customRange: !still && trim != null, motionSamples: samples, waitForTiles: waitTiles, cloudQuality: cloudQ,
     tileQuality: QUALITY[quality].tileQuality, warmup: QUALITY[quality].warmup, renderer: useEngine ? 'engine' : 'browser',
@@ -105,10 +130,16 @@ export const ExportDialog: FC = () => {
                   </button>
                 ))}
               </div>
-              {(format === 'png16-log' || format === 'mp4-log') && (
+              {isMov && ffmpeg === false && (isTauri() ? (
+                <div className="hint warn">MOV export needs FFmpeg, which encodes the ProRes file. <button onClick={() => void getFfmpeg()} disabled={ffmpegInstall != null && ffmpegInstall.startsWith('Installing')}>Install FFmpeg</button>{ffmpegInstall != null && <span> {ffmpegInstall}</span>}</div>
+              ) : <p className="hint warn">MOV export runs in the desktop app (FFmpeg writes the ProRes file).</p>)}
+              {!still && !hasLabelPass(format) && (p.labelsPass ?? false) && labelCount > 0 && (
+                <p className="hint warn">The separate labels pass isn't written with MP4. To get it, export as MOV (a transparent ProRes 4444 file beside the render), a PNG sequence or EXR.</p>
+              )}
+              {(format === 'png16-log' || format === 'mp4-log' || format === 'mov-log') && (
                 <Row label="Log curve"><Select value={p.logFormat} onChange={v => set(() => ({ logFormat: v }))} options={LOG_FORMATS.filter(l => l.curve !== 'linear').map(l => ({ value: l.id, label: l.name }))} /></Row>
               )}
-              {(format === 'png16-log' || format === 'mp4-log') && <p className="hint">{fmt.note}</p>}
+              {(format === 'png16-log' || format === 'mp4-log' || format === 'mov-log') && <p className="hint">{fmt.note}</p>}
               {!h264 && <p className="hint warn">This browser can't encode H.264 at {res.w}×{res.h}. Use an image sequence or a lower resolution.</p>}
             </Section>
             {still ? (
@@ -143,7 +174,7 @@ export const ExportDialog: FC = () => {
             {done && <p className="ok">{still ? 'Still saved.' : 'Export complete.'}</p>}
             <div className="btnrow">
               <button onClick={() => { set(() => ({ exportSettings: settings })); setUI({ status: 'Render settings saved for this shot', exportOpen: false }) }}>Save shot settings</button>
-              <button className="primary big" onClick={() => void start()}>{still ? 'Render still' : isMp4 ? 'Render MP4' : 'Choose folder & render'}</button>
+              <button className="primary big" onClick={() => void start()} disabled={movBlocked}>{still ? 'Render still' : isMp4 ? 'Render MP4' : 'Choose folder & render'}</button>
             </div>
           </div>
         ) : (

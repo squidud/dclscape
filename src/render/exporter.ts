@@ -23,11 +23,14 @@ import { encodePNG16, toImageData } from './encoders'
 import { PIECE_MARGIN, PieceRenderer, slotBytes, type Piece } from './pieceRender'
 import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
-import { nativePickDirectory, nativeSave } from '../lib/native'
+import { encodeProres, nativePickDirectory, nativeSave } from '../lib/native'
 import { tileMemory } from './tileMemory'
 import * as NE from './nativeExport'
 
-export type ExportFormat = 'mp4' | 'mp4-log' | 'png8' | 'png16-log' | 'exr' | 'jpg'
+export type ExportFormat = 'mp4' | 'mp4-log' | 'mov' | 'mov-log' | 'png8' | 'png16-log' | 'exr' | 'jpg'
+
+/** formats that can carry the separate labels pass */
+export const hasLabelPass = (f: ExportFormat): boolean => f !== 'mp4' && f !== 'mp4-log' && f !== 'jpg'
 
 export interface ExportOptions {
   format: ExportFormat
@@ -163,7 +166,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
   // labels and building boxes: drawn with the frame's camera (the export has
   // just rendered it) through the camera pass's lens distortion
   const labels: Annotation[] = (st.project.annotations ?? []).filter(a => a.hidden !== true)
-  const scenePixels = opts.format === 'exr' || opts.format === 'png16-log'
+  const scenePixels = opts.format === 'exr' || opts.format === 'png16-log' || opts.format === 'mov-log'
   const burnLabels = labels.length > 0 && (st.project.labelsBurn ?? true) && !scenePixels
   const labelPass = labels.length > 0 && ((st.project.labelsPass ?? false) || ((st.project.labelsBurn ?? true) && scenePixels))
   labelDepthWanted = burnLabels || labelPass ? labels : []
@@ -193,6 +196,55 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
         const buf = (output.target as BufferTarget).buffer!
         const suffix = opts.format === 'mp4-log' ? `_${fmt.id}` : ''
         await saveFile(new Blob([buf], { type: 'video/mp4' }), `${name}${suffix}.mp4`, opts.directory)
+      },
+    }
+  }
+
+  // MOV: the frames go as PNGs into a folder beside the file, and FFmpeg (desktop app)
+  // encodes them as ProRes 422 HQ; the labels pass, when on, as ProRes 4444 with alpha
+  if (opts.format === 'mov' || opts.format === 'mov-log') {
+    const dir = opts.directory ?? await pickDirectory()
+    opts.directory = dir
+    const base = (dir as unknown as { path?: string }).path
+    if (base == null) throw new Error('MOV export runs in the desktop app (FFmpeg writes the ProRes file).')
+    const sep = base.includes('\\') ? '\\' : '/'
+    const log = opts.format === 'mov-log'
+    const framesName = `${name}_mov_frames`, labelsName = `${name}_labels_frames`
+    const fdir = await dir.getDirectoryHandle(framesName, { create: true })
+    const ldir = labelPass ? await dir.getDirectoryHandle(labelsName, { create: true }) : null
+    const put = async (d: FileSystemDirectoryHandle, fname: string, blob: Blob): Promise<void> => {
+      const fh = await d.getFileHandle(fname, { create: true })
+      const ws = await fh.createWritable()
+      await ws.write(blob)
+      await ws.close()
+    }
+    const canvas = new OffscreenCanvas(w, h)
+    const ctx = canvas.getContext('2d')!
+    const labelCanvas = ldir != null ? new OffscreenCanvas(w, h) : null
+    let first = -1
+    return {
+      write: async (frame, px) => {
+        if (first < 0) first = frame
+        if (labelCanvas != null && ldir != null) {
+          const lc = labelCanvas.getContext('2d')!
+          lc.clearRect(0, 0, w, h)
+          drawLabels(lc)
+          await put(ldir, `${name}.labels.${pad(frame)}.png`, await labelCanvas.convertToBlob({ type: 'image/png' }))
+        }
+        if (log) {
+          await put(fdir, `${name}.${pad(frame)}.png`, await encodePNG16(px, w, h, { Software: 'DCLScape', Description: fmt.name }))
+        } else {
+          ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
+          if (burnLabels) drawLabels(ctx)
+          if (burn) drawCredit(ctx, credit, w, h)
+          await put(fdir, `${name}.${pad(frame)}.png`, await canvas.convertToBlob({ type: 'image/png' }))
+        }
+      },
+      close: async () => {
+        if (first < 0) return
+        const suffix = log ? `_${fmt.id}` : ''
+        await encodeProres({ framesDir: `${base}${sep}${framesName}`, pattern: `${name}.%05d.png`, start: first, fps, out: `${base}${sep}${name}${suffix}.mov`, alpha: false, rec709: !log })
+        if (ldir != null) await encodeProres({ framesDir: `${base}${sep}${labelsName}`, pattern: `${name}.labels.%05d.png`, start: first, fps, out: `${base}${sep}${name}.labels.mov`, alpha: true, rec709: true })
       },
     }
   }
@@ -404,7 +456,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
   const name = opts.outputName ?? (project.name.replace(/[^\w-]+/g, '_') || 'dclscape')
   const credits = [runtime.attribution, runtime.osmCredit].filter(s => s !== '').join(' · ')
   const credit = credits !== '' ? `Map data: ${credits}` : ''
-  const isLog = opts.format === 'mp4-log' || opts.format === 'png16-log' || opts.format === 'exr'
+  const isLog = opts.format === 'mp4-log' || opts.format === 'mov-log' || opts.format === 'png16-log' || opts.format === 'exr'
 
   const sink = await makeSink(opts, w, h, fps, name, credit)
 
@@ -920,7 +972,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   const credits = [runtime.attribution, runtime.osmCredit].filter(s => s !== '').join(' · ')
   const credit = credits !== '' ? `Map data: ${credits}` : ''
   const sink = await makeSink(opts, w, h, fps, name, credit)
-  const isLog = opts.format === 'mp4-log' || opts.format === 'png16-log' || opts.format === 'exr'
+  const isLog = opts.format === 'mp4-log' || opts.format === 'mov-log' || opts.format === 'png16-log' || opts.format === 'exr'
   const S = Math.max(1, opts.motionSamples)
 
   // record at a small size with the same shape (the view, lens and exposure match the export)
