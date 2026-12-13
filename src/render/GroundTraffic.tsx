@@ -31,8 +31,18 @@ import {
 } from '../sim/ground'
 import { MAX_LIGHTS, skyTraffic } from './SkyTrafficPass'
 import { cityNet, urbanDensity } from './CityLights'
+import { beginFrame, junctionsOf, laneCars, laneSim, type CarMotion } from '../sim/junctions'
 import { LIGHTING_MASK_LAYER } from './World'
 import { railPaintKind, roadModel, rollingStockModel, type Model } from './vehicleModels'
+
+const _motion: CarMotion = { s: 0, braking: false, k: 0, te: 0 }
+let _laneS = new Float64Array(512), _laneB = new Uint8Array(512), _laneK = new Int32Array(512)
+function growLaneBuffers(): void {
+  const n = _laneS.length * 2
+  const s = new Float64Array(n), b = new Uint8Array(n), k = new Int32Array(n)
+  s.set(_laneS); b.set(_laneB); k.set(_laneK)
+  _laneS = s; _laneB = b; _laneK = k
+}
 
 const DEG = Math.PI / 180
 const CD_TO_UNITS = 1.44 / K_CAL
@@ -625,6 +635,13 @@ export const GroundTraffic: FC = () => {
     if (distanceMeters(camGeo.lon, camGeo.lat, v.tLon ?? camGeo.lon, v.tLat ?? camGeo.lat) > 2000) { midLon = camGeo.lon; midLat = camGeo.lat }
     const cur = net.current
     const far = cur == null || distanceMeters(cur.lon0, cur.lat0, midLon, midLat) > 1300
+    // back over the area in use after a failed download elsewhere: the failure no longer applies
+    if (!far && groundStatus.state === 'error') groundStatus.state = 'ready'
+    // an area already held in memory costs nothing: use it even while downloads are backing off
+    if (far && !runtime.exportMode && now <= retryAt.current && fetching.current == null) {
+      const hit = [...cache.current.values()].find(n => distanceMeters(n.lon0, n.lat0, midLon, midLat) < 1300)
+      if (hit != null) { adopt(hit); groundStatus.state = 'ready' }
+    }
     groundStatus.pending = far && !runtime.exportMode && fetching.current == null && groundStatus.state !== 'error'
     if (far && !runtime.exportMode && now > retryAt.current) {
       if (want.current == null || distanceMeters(want.current.lon, want.current.lat, midLon, midLat) > 150) want.current = { lon: midLon, lat: midLat, since: now }
@@ -635,7 +652,7 @@ export const GroundTraffic: FC = () => {
         else {
           const ctl = new AbortController()
           fetching.current = { key, ctl }
-          groundStatus.state = 'loading'; groundStatus.message = 'Loading roads and railways from OpenStreetMap… (the free servers can take up to a minute; the area is then cached for a week)'
+          groundStatus.state = 'loading'; groundStatus.message = 'Loading roads and railways from OpenStreetMap… (the free servers can take up to a minute; the area is then kept for good)'
           fetchNetwork(midLon, midLat, project.trafficSeed * 7919, ctl.signal).then(n => {
             failures.current = 0
             cache.current.set(key, n)
@@ -869,23 +886,52 @@ export const GroundTraffic: FC = () => {
     const LH = CD_TO_UNITS
     if (dCars > 0.001) {
       const dens = Math.pow(dCars, 1.2)
-      for (const road of n.roads) {
+      const J = junctionsOf(n, seed)
+      // junction lanes are simulated per density step (an animated density
+      // re-simulates them only when it crosses a step)
+      const dq = Math.round(dCars * 40) / 40
+      const jamQ = (motor: boolean): number => (motor ? 1 - 0.55 * Math.pow(dq, 2.5) : 1 - 0.3 * Math.pow(dq, 2))
+      const densQ = Math.pow(dq, 1.2)
+      beginFrame(J, `${dq}`)
+      for (const road of J.order) {
         if (road.maxX < camX - VIEW_ROAD || road.minX > camX + VIEW_ROAD || road.maxY < camY - VIEW_ROAD || road.minY > camY + VIEW_ROAD) continue
         const presence = dens * road.weight
         const motor = road.cls === 'motorway' || road.cls === 'trunk'
         const jam = motor ? 1 - 0.55 * Math.pow(dCars, 2.5) : 1 - 0.3 * Math.pow(dCars, 2)
         for (const lane of road.lanes) {
-          const amp = motor ? Math.min(0.85, lane.amp + 0.55 * Math.pow(dCars, 2)) : lane.amp
-          const { tau, rate } = laneTau(lane, t, amp)
-          const braking = rate < 0.75 && Math.sin(lane.omega * t + lane.phase) > 0
+          const ctl = J.lanes.get(lane)
           const v0 = lane.speed * jam
-          for (let k = 0; k < lane.off.length; k++) {
-            if (lane.pres[k] > presence) continue
+          // the lane's cars at time t: (position, braking, index) into the buffer
+          let nCars = 0
+          if (ctl == null) {
+            // free-flowing lane: a conveyor that surges and slows as a whole
+            const amp = motor ? Math.min(0.85, lane.amp + 0.55 * Math.pow(dCars, 2)) : lane.amp
+            const { tau, rate } = laneTau(lane, t, amp)
+            const braking = rate < 0.75 && Math.sin(lane.omega * t + lane.phase) > 0
+            for (let k = 0; k < lane.off.length; k++) {
+              if (lane.pres[k] > presence) continue
+              let s = (lane.off[k] + v0 * tau) % lane.loop
+              if (s < 0) s += lane.loop
+              if (s > road.len) continue
+              if (nCars >= _laneS.length) growLaneBuffers()
+              _laneS[nCars] = s; _laneB[nCars] = braking ? 1 : 0; _laneK[nCars] = k; nCars++
+            }
+          } else {
+            // through junctions: cars stop and queue at the stop lines (sim/junctions);
+            // the flow is thinned to what the junctions can serve
+            const vq = lane.speed * jamQ(motor), presQ = densQ * road.weight
+            const lambda = (presQ * lane.off.length * vq) / lane.loop
+            const pres = lambda > 0.7 * ctl.capacity ? presQ * (0.7 * ctl.capacity) / lambda : presQ
+            const sim = laneSim(ctl, vq, pres, road.len, t)
+            laneCars(ctl, sim, t, m => {
+              if (nCars >= _laneS.length) growLaneBuffers()
+              _laneS[nCars] = m.s; _laneB[nCars] = m.braking ? 1 : 0; _laneK[nCars] = m.k; nCars++
+            }, _motion)
+          }
+          for (let ci = 0; ci < nCars; ci++) {
+            const s = _laneS[ci], braking = _laneB[ci] === 1, k = _laneK[ci]
             const ty = lane.type[k]
             const vt = VEHICLES[ty]
-            let s = (lane.off[k] + v0 * tau) % lane.loop
-            if (s < 0) s += lane.loop
-            if (s > road.len) continue
             const half = vt.len / 2 - (ty === 6 ? 2.2 : 0.9)
             const aF = lane.dir > 0 ? s + half : road.len - s - half
             const aR = lane.dir > 0 ? s - half : road.len - s + half

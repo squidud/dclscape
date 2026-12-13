@@ -1,5 +1,5 @@
 import react from '@vitejs/plugin-react'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { defineConfig, type Plugin } from 'vite'
 import { patchAerialPerspective, patchAtmosphere } from './atmospherePatch.ts'
 
@@ -21,10 +21,54 @@ function atmospherePatch(): Plugin {
   }
 }
 
+// OpenStreetMap store for the dev server (the desktop app keeps it in its data
+// folder): one folder on disk that every browser profile, the sandbox and the
+// capture tools share, so a new profile never downloads an area again.
+// GET /__osm/ lists, GET /__osm/<name> reads, PUT /__osm/<name> writes.
+function osmDevStore(): Plugin {
+  const dir = new URL('./.osm-cache/', import.meta.url)
+  const ok = (n: string): boolean => /^[A-Za-z0-9_.-]{1,120}$/.test(n) && !n.startsWith('.')
+  return {
+    name: 'dclscape-osm-dev-store',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/__osm', (req, res) => {
+        const name = decodeURIComponent((req.url ?? '/').replace(/^\/+/, '').split('?')[0])
+        try {
+          mkdirSync(dir, { recursive: true })
+          if (req.method === 'GET' && name === '') {
+            res.setHeader('content-type', 'application/json')
+            res.end(JSON.stringify(readdirSync(dir).filter(n => ok(n) && !n.endsWith('.tmp'))))
+            return
+          }
+          if (!ok(name)) { res.statusCode = 400; res.end(); return }
+          const file = new URL(name, dir)
+          if (req.method === 'GET') {
+            try { res.setHeader('content-type', 'application/json'); res.end(readFileSync(file)) } catch { res.statusCode = 404; res.end() }
+            return
+          }
+          if (req.method === 'PUT') {
+            const parts: Buffer[] = []
+            req.on('data', (c: Buffer) => parts.push(c))
+            req.on('end', () => {
+              const tmp = new URL(name + '.tmp', dir)
+              writeFileSync(tmp, Buffer.concat(parts))
+              renameSync(tmp, file)
+              res.end()
+            })
+            return
+          }
+          res.statusCode = 405; res.end()
+        } catch (e) { res.statusCode = 500; res.end(String(e)) }
+      })
+    },
+  }
+}
+
 const APP_VERSION = (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }).version
 
 export default defineConfig({
-  plugins: [atmospherePatch(), react()],
+  plugins: [atmospherePatch(), react(), osmDevStore()],
   define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
   optimizeDeps: {
     esbuildOptions: {

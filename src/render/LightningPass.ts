@@ -86,6 +86,9 @@ uniform vec2 resolution;
 uniform vec3 boltColor;
 uniform sampler2D waterMask; // r: live-water coverage
 uniform float time;
+// cd/m² -> scene units, applied here: the channel core is millions of cd/m²,
+// past the largest half float (65504), so in cd/m² the target clipped it
+uniform float boltUnits;
 varying float vOcc;
 float rh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float rn(vec2 p) {
@@ -121,14 +124,14 @@ void main() {
     vec2 q = gl_FragCoord.xy / resolution.y * vec2(18.0, 110.0);
     float rip = rn(q + vec2(time * 0.7, time * 2.3)) * 0.65 + rn(q * 2.3 + vec2(-time * 1.1, time * 3.1)) * 0.35;
     float glit = smoothstep(0.55, 0.72, rip) * 3.0;
-    gl_FragColor = vec4(boltColor * vBright * wm * glit * (core * 1.2 + glow * 0.8), 1.0);
+    gl_FragColor = vec4(boltColor * vBright * boltUnits * wm * glit * (core * 1.2 + glow * 0.8), 1.0);
     return;
   }
   float d = texture2D(depthBuffer, uv).r;
   float sceneZ = d >= 0.99999 ? 1e9 : -perspectiveDepthToViewZ(d, cameraNear, cameraFar);
   if (vDepth > sceneZ) discard;
   // a thin white-hot core (about a pixel) inside a violet-blue glow
-  gl_FragColor = vec4(boltColor * vBright * (core * 6.0 + glow * 0.6) + vec3(0.0), 1.0);
+  gl_FragColor = vec4(boltColor * vBright * boltUnits * (core * 6.0 + glow * 0.6), 1.0);
 }
 `
 const compVert = /* glsl */ `
@@ -184,11 +187,10 @@ void main() {
 // reflection instead (mirrored about the water at the strike).
 const boltsCompFrag = /* glsl */ `
 uniform sampler2D inputBuffer;
-uniform sampler2D bolts;
-uniform float cdUnits;
+uniform sampler2D bolts;  // already in scene units
 varying vec2 vUv;
 void main() {
-  gl_FragColor = vec4(texture2D(inputBuffer, vUv).rgb + texture2D(bolts, vUv).rgb * cdUnits, 1.0);
+  gl_FragColor = vec4(texture2D(inputBuffer, vUv).rgb + texture2D(bolts, vUv).rgb, 1.0);
 }
 `
 
@@ -200,7 +202,7 @@ export class LightningBoltsPass extends Pass {
     this.needsSwap = true
     this.material = new ShaderMaterial({
       vertexShader: compVert, fragmentShader: boltsCompFrag, depthTest: false, depthWrite: false, blending: NoBlending,
-      uniforms: { inputBuffer: new Uniform(null), bolts: new Uniform(bolts), cdUnits: new Uniform(1) },
+      uniforms: { inputBuffer: new Uniform(null), bolts: new Uniform(bolts) },
     })
     this.fullscreenMaterial = this.material
   }
@@ -314,7 +316,7 @@ export class LightningPass extends Pass {
       uniforms: {
         projMat: new Uniform(new Matrix4()), resolution: new Uniform({ x: 1, y: 1 }), depthBuffer: new Uniform(null),
         cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), boltColor: new Uniform(new Vector3(0.82, 0.86, 1.0)),
-        waterMask: new Uniform(null), time: new Uniform(0),
+        waterMask: new Uniform(null), time: new Uniform(0), boltUnits: new Uniform(1),
       },
     })
     const mesh = new Mesh(this.boltGeo, this.boltMat)
@@ -364,7 +366,7 @@ export class LightningPass extends Pass {
     const cu = this.comp.uniforms
     cu.inputBuffer.value = inputBuffer.texture
     cu.cdUnits.value = p.cdUnits
-    this.boltsPass.material.uniforms.cdUnits.value = p.cdUnits
+    this.boltMat.uniforms.boltUnits.value = p.cdUnits
     this.boltMat.uniforms.waterMask.value = p.albedoMask
     this.boltMat.uniforms.time.value = p.time
     cu.albedoMask.value = p.albedoMask

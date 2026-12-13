@@ -18,6 +18,7 @@ import { geoToECEF, offsetGeo } from '../lib/geo'
 import { integratedTime } from '../lib/timeline'
 import { PLACED_SPAN, SPECIES, placedAircraft, placedFlock, placedFlockLoop, type BirdPose, type PlacedLife } from '../sim/traffic'
 import { FLOCK_RADIUS, lifeDraft, typeLabel, type LifeDraft } from './lifePlacement'
+import { frameNdc } from '../render/AnnotationLayer'
 
 interface Pt { x: number; y: number }
 interface Shape {
@@ -43,7 +44,8 @@ const _v = new Vector3()
 function project(cam: Camera, lon: number, lat: number, alt: number): Pt | null {
   geoToECEF(lon, lat, alt, _v).project(cam)
   if (!(_v.z > -1 && _v.z < 1) || Math.abs(_v.x) > 4 || Math.abs(_v.y) > 4) return null
-  return { x: (_v.x * 0.5 + 0.5) * 100, y: (0.5 - _v.y * 0.5) * 100 }
+  const [fx, fy] = frameNdc(_v.x, _v.y)
+  return { x: (fx * 0.5 + 0.5) * 100, y: (0.5 - fy * 0.5) * 100 }
 }
 const inFrame = (p: Pt | null): p is Pt => p != null && p.x >= 0 && p.x <= 100 && p.y >= 0 && p.y <= 100
 

@@ -5,7 +5,7 @@ import type { CloudsEffect } from '@takram/three-clouds'
 import { Clouds } from '@takram/three-clouds/r3f'
 import { EffectMaterial, EffectPass, NormalPass, type EffectComposer as EffectComposerImpl } from 'postprocessing'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FC, type RefObject } from 'react'
-import { HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Uniform, Vector3, Vector4, type PerspectiveCamera, type WebGLRenderTarget } from 'three'
+import { FloatType, HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Uniform, Vector3, Vector4, type PerspectiveCamera, type WebGLRenderTarget } from 'three'
 
 import { CameraPass } from './CameraPass'
 import { DofPass } from './DofPass'
@@ -26,7 +26,7 @@ import { LIGHTING_MASK_LAYER } from './World'
 import { getState, useStore } from '../state/store'
 import { runtime } from '../state/runtime'
 import { RESOLUTIONS, getBody } from '../lib/bodies'
-import { getLens, hexToRgb } from '../lib/lenses'
+import { getLens, hexToRgb, lensCa } from '../lib/lenses'
 import { CURVE_INDEX, LOG_FORMATS, rec709To, whiteBalanceGains } from '../lib/color'
 import { ecefToGeo, enu } from '../lib/geo'
 import { stableGround } from '../lib/stableGround'
@@ -321,6 +321,8 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     p.bladeCurve = lens.bladeCurvature * Math.max(0.15, 1 - stopsDown * 0.28)
     p.bladeRotation = 0.35 + lens.irisBlades * 0.13
     p.squeeze = lens.squeeze
+    // edge bokeh bends with the lens's edge character (mumps): strong on vintage anamorphics, slight on modern ones
+    p.anaBend = lens.squeeze > 1 ? Math.min(1, lens.mumps * 2) : 0
     p.catEye = lens.catEye * Math.max(0, 1 - stopsDown * 0.4)
     p.fringe = Math.min(1, lens.chromaticAberration * 1.6)
     // highlights well above the scene's average are scattered as real aperture sprites
@@ -347,7 +349,8 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     c.wbGains.set(wb[0], wb[1], wb[2])
     c.distortion = lens.distortion
     c.mumps = lens.mumps
-    c.ca = lens.chromaticAberration * (1.4 - lens.sharpness * 0.6)
+    c.ca = lensCa(lens)
+    c.lensFill = runtime.lensFill
     c.vignette = lens.vignette * Math.min(1, 1.6 * lens.tStopMin / Math.max(p.fNumber, lens.tStopMin) + 0.25)
     c.lensContrast = lens.contrast
     c.halation = lens.halation
@@ -403,7 +406,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     g.drops = project.dirt === 'droplets' ? dropletTexture() : null
     // raindrops: drops keep landing on the glass, faster in heavier rain
     g.rainDrops = project.dirt === 'raindrops'
-    g.dropTime = t
+    g.dropTime = t * (project.dropSpeed ?? 1)
     g.dropDensity = (project.dropAmount ?? 0.5) * ((v.rain ?? 0) > 0 ? 0.45 + 0.55 * (v.rain ?? 0) : 0.6)
     g.dirtAmount = project.dirtAmount * 0.72
     {
@@ -603,7 +606,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   })
 
   return (
-    <EffectComposer ref={composerRef} multisampling={0} enableNormalPass frameBufferType={HalfFloatType}>
+    <EffectComposer ref={composerRef} multisampling={0} enableNormalPass frameBufferType={FloatType}>
       <>
         {!debugView && <primitive object={waterMask} />}
         <LightingMask selectionLayer={LIGHTING_MASK_LAYER} />

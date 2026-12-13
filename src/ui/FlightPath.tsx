@@ -7,6 +7,7 @@
 // and every edit is one undo step. The path is drawn by evaluating the real
 // tracks, exactly as the camera does.
 
+import { fmtDistance, fmtHeight, fmtSpeed } from '../state/settings'
 import { Clock, Crosshair, Diamond, ListChecks, LocateFixed, Maximize, Minus, Mountain, Plus, Spline, Trash2 } from 'lucide-react'
 import { openContextMenu } from './ContextMenu'
 import { useEffect, useId, useMemo, useRef, useState, type FC } from 'react'
@@ -42,7 +43,7 @@ const fmt = (t: number): string => {
   const m = Math.floor(t / 60), s = t - m * 60
   return m > 0 ? `${m}:${s.toFixed(2).padStart(5, '0')}` : `${s.toFixed(2)} s`
 }
-const fmtDist = (m: number): string => (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${m.toFixed(0)} m`)
+const fmtDist = (m: number): string => fmtDistance(m)
 const unwrapNear = (v: number, ref: number): number => { while (v - ref > 180) v -= 360; while (v - ref < -180) v += 360; return v }
 
 /** The OSM network the traffic layer loaded, polled so the map appears once it arrives. */
@@ -730,7 +731,7 @@ export const FlightPath: FC = () => {
               onPointerDown={e => onCamKeyDown(e, k)} onContextMenu={e => onContext(e, k)}>
               {k.interp === 'hold' ? <rect x={-5} y={-5} width={10} height={10} /> : <rect x={-5} y={-5} width={10} height={10} transform="rotate(45)" />}
               {labelled.has(k.t) && <text x={9} y={4} className="fp-klabel">{fmt(k.t)}</text>}
-              <title>{`Camera key ${fmt(k.t)} · ${k.alt.toFixed(1)} m · ${k.interp}\nDrag to move (Shift: lock axis) · Right-click for options`}</title>
+              <title>{`Camera key ${fmt(k.t)} · ${fmtHeight(k.alt, 1)} · ${k.interp}\nDrag to move (Shift: lock axis) · Right-click for options`}</title>
             </g>
           })}
           {box != null && <rect className="cmarquee" x={Math.min(box.x0, box.x1)} y={Math.min(box.y0, box.y1)} width={Math.abs(box.x1 - box.x0)} height={Math.abs(box.y1 - box.y0)} />}
@@ -750,8 +751,8 @@ export const FlightPath: FC = () => {
         </div>
         <div className="fp-readout">
           {hasPos && <span>{fmtDist(totalD)} path</span>}
-          <span>{speed.toFixed(1)} m/s · {(speed * 3.6).toFixed(0)} km/h</span>
-          <span>alt {cam.alt.toFixed(1)} m{groundNow != null ? ` · ${(cam.alt - groundNow).toFixed(0)} m AGL` : ''}</span>
+          <span>{fmtSpeed(speed)}</span>
+          <span>alt {fmtHeight(cam.alt, 1)}{groundNow != null ? ` · ${fmtHeight(cam.alt - groundNow)} AGL` : ''}</span>
         </div>
         <div className="fp-attrib">{net == null ? 'map appears when roads load · ' : ''}Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors</div>
         {!hasPos && <p className="fp-empty">No camera keys yet. Double-click the map to key the camera there at the playhead, press K, or record a flight.</p>}
@@ -770,7 +771,7 @@ export const FlightPath: FC = () => {
               const s = sampleAt(k.t), x = pX(profX(s)), y = pY(k.alt), cls = selState(k)
               return <rect key={k.t} x={x - 5} y={y - 5} width={10} height={10} transform={k.interp === 'hold' ? undefined : `rotate(45 ${x} ${y})`}
                 className={`ckey ${cls}`} onPointerDown={e => onProfKeyDown(e, k)} onContextMenu={e => onContext(e, k)}>
-                <title>{`${fmt(k.t)} · ${k.alt.toFixed(1)} m · drag up/down (Shift: fine)`}</title>
+                <title>{`${fmt(k.t)} · ${fmtHeight(k.alt, 1)} · drag up/down (Shift: fine)`}</title>
               </rect>
             })}
             <text x={PW - PR} y={PH - 5} textAnchor="end" className="axis">{useDist ? `distance · ${fmtDist(totalD)}` : 'time'}</text>
@@ -785,8 +786,8 @@ export const FlightPath: FC = () => {
           <dl>
             <dt>Keys</dt><dd>{camKeys.length}</dd>
             <dt>Length</dt><dd>{fmtDist(totalD)}</dd>
-            <dt>Avg speed</dt><dd>{(totalD / Math.max(1e-9, duration)).toFixed(1)} m/s</dd>
-            <dt>Alt range</dt><dd>{Math.min(...path.map(q => q.alt)).toFixed(0)}–{Math.max(...path.map(q => q.alt)).toFixed(0)} m</dd>
+            <dt>Avg speed</dt><dd>{fmtSpeed(totalD / Math.max(1e-9, duration))}</dd>
+            <dt>Alt range</dt><dd>{fmtHeight(Math.min(...path.map(q => q.alt)))} – {fmtHeight(Math.max(...path.map(q => q.alt)))}</dd>
           </dl>
           <p className="fp-hint">Double-click: key camera at playhead · drag keys to move · wheel: zoom · Alt/middle-drag: pan · F frame · A all</p>
         </> : <>

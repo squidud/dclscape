@@ -4,7 +4,7 @@ import { useStore } from '../state/store'
 import { RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { formatTimecode } from '../lib/timeline'
-import { canEncodeH264, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
+import { canEncodeH264, formatEta, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
 import { engineSupport } from '../render/nativeExport'
 import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 
@@ -150,7 +150,7 @@ export const ExportDialog: FC = () => {
           <div className="export-progress">
             {preview != null && <img src={preview} alt="" />}
             <div className="bar"><div style={{ width: `${(progress.frame / Math.max(1, progress.total)) * 100}%` }} /></div>
-            <p>{progress.stage} · frame {progress.frame} / {progress.total}{progress.eta > 0 ? ` · ~${Math.ceil(progress.eta / 60)} min left` : ''}</p>
+            <p title={progress.detail}>{progress.line ?? `${progress.stage} · frame ${progress.frame} / ${progress.total}${progress.eta > 0 ? ` · ${formatEta(progress.eta)}` : ''}`}</p>
             <button className="danger" onClick={() => abortRef.current?.abort()}>Cancel</button>
           </div>
         )}

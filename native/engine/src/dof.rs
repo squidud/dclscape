@@ -22,6 +22,8 @@ pub struct DofFrame {
     pub blade_curve: f64,
     pub blade_rotation: f64,
     pub squeeze: f64,
+    /// anamorphic edge bokeh: tilt and bend of off-centre ovals (app DofParams.anaBend)
+    pub ana_bend: f64,
     pub cat_eye: f64,
     pub bokeh_edge: f64,
     pub onion: f64,
@@ -198,7 +200,7 @@ impl Dof {
                 [f(p.blades), f(p.blade_curve), f(p.blade_rotation), f(p.squeeze.max(1.0))],
                 [f(p.cat_eye), f(p.bokeh_edge), f(p.onion), f(p.fringe)],
                 [p.samples.min(511) as f32, 0.0, 0.5, f(self.area_k)],
-                [w, h, ((max_coc / TILE as f32).ceil() + 1.0).min(8.0), 0.0],
+                [w, h, ((max_coc / TILE as f32).ceil() + 1.0).min(8.0), if p.squeeze > 1.0 { f(p.ana_bend) } else { 0.0 }],
                 [self.w.div_ceil(2) as f32, self.h.div_ceil(2) as f32, self.w.div_ceil(4) as f32, self.h.div_ceil(4) as f32],
             ],
         };

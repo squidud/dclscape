@@ -42,6 +42,7 @@ uniform vec3 wbGains;
 uniform float aspect;
 uniform float distortion;
 uniform float mumps;
+uniform float lensFill; // scene rendered this much wider than the frame (lensFill())
 uniform float ca;
 uniform float vignette;
 uniform float lensContrast;
@@ -70,7 +71,7 @@ vec2 distort(vec2 uv, float k) {
   vec2 q = p * (1.0 + k * 0.12 * r2 - k * 0.03 * r2 * r2);
   // anamorphic mumps: vertical stretch growing toward the frame edges
   q.y *= 1.0 + mumps * 0.08 * (p.x * p.x);
-  return q / vec2(aspect, 1.0) + 0.5;
+  return q / lensFill / vec2(aspect, 1.0) + 0.5;
 }
 
 vec3 sanitize(vec3 c) { if (any(isnan(c))) return vec3(0.0); return min(max(c, vec3(0.0)), vec3(60000.0)); }
@@ -136,6 +137,7 @@ const stageB = /* glsl */ `
 uniform sampler2D accumBuffer;
 uniform sampler2D focusBuffer;
 uniform vec4 peakOptics;
+uniform float peakFill;
 uniform vec2 peakSkew;
 uniform float peakScale; // delivery pixels per preview pixel
 uniform vec2 texelSize;
@@ -410,7 +412,7 @@ void main() {
     float r2 = dot(p, p);
     vec2 q = p * (1.0 + peakOptics.y * 0.12 * r2 - peakOptics.y * 0.03 * r2 * r2);
     q.y *= 1.0 + peakOptics.z * 0.08 * p.x * p.x;
-    vec2 uv = q / aspect + 0.5;
+    vec2 uv = q / peakFill / aspect + 0.5;
     vec4 c0 = texture2D(focusBuffer, uv);
     vec4 l = texture2D(focusBuffer, uv - vec2(texelSize.x, 0.0));
     vec4 r = texture2D(focusBuffer, uv + vec2(texelSize.x, 0.0));
@@ -436,6 +438,8 @@ export interface CameraPassParams {
   wbGains: Vector3
   distortion: number
   mumps: number
+  /** the scene was rendered this much wider than the frame (lensFill) */
+  lensFill: number
   ca: number
   vignette: number
   lensContrast: number
@@ -484,7 +488,7 @@ export class CameraPass extends Pass {
     this.tempTarget = new WebGLRenderTarget(1, 1, { type: HalfFloatType, minFilter: LinearFilter, magFilter: LinearFilter, depthBuffer: false })
     this.prevTarget = this.tempTarget.clone()
     this.params = {
-      exposure: 10, wbGains: new Vector3(1, 1, 1), distortion: 0, mumps: 0, ca: 0, vignette: 0, lensContrast: 0, halation: 0,
+      exposure: 10, wbGains: new Vector3(1, 1, 1), distortion: 0, mumps: 0, lensFill: 1, ca: 0, vignette: 0, lensContrast: 0, halation: 0,
       diffBlur: 0, rsSkew: new Vector2(), rain: 0, snow: 0, wind: 0, time: 0,
       mode: 0, curve: 1, transform: 0, gamut: new Matrix3(), grain: 0, sharpen: 0, dynamicRange: 13, raw: false, overlay: 0, medium: 0, fieldParity: -1, fieldLines: 0, codec: { on: false, comp: 0, nr: 0, sharp: 0, c420: false, punch: 0, block: 8 },
     }
@@ -495,7 +499,7 @@ export class CameraPass extends Pass {
       vertexShader,
       fragmentShader: stageB,
       uniforms: {
-        accumBuffer: new Uniform(this.tempTarget.texture), prevBuffer: new Uniform(this.prevTarget.texture), interlace: new Uniform(0), focusBuffer: new Uniform(null), peakOptics: new Uniform(new Vector4()), peakSkew: new Uniform(new Vector2()), peakScale: new Uniform(1), medium: new Uniform(0),
+        accumBuffer: new Uniform(this.tempTarget.texture), prevBuffer: new Uniform(this.prevTarget.texture), interlace: new Uniform(0), focusBuffer: new Uniform(null), peakOptics: new Uniform(new Vector4()), peakFill: new Uniform(1), peakSkew: new Uniform(new Vector2()), peakScale: new Uniform(1), medium: new Uniform(0),
         texelSize: new Uniform(new Vector2()), mode: new Uniform(0), curve: new Uniform(1),
         transform: new Uniform(0), gamut: new Uniform(new Matrix3()), grain: new Uniform(0), grainSize: new Uniform(1), sharpen: new Uniform(0),
         time: new Uniform(0), dynamicRange: new Uniform(13), srgbOut: new Uniform(true), toneMappingExposure: new Uniform(1), rawB: new Uniform(0), overlay: new Uniform(0), codecOn: new Uniform(0), codecComp: new Uniform(0), codecNR: new Uniform(0), codecSharp: new Uniform(0), codec420: new Uniform(0), codecPunch: new Uniform(0), codecBlock: new Uniform(8), exposureRef: new Uniform(1),
@@ -537,6 +541,7 @@ export class CameraPass extends Pass {
     uB.medium.value = p.medium
     uB.peakOptics.value.set(uA.aspect.value, p.distortion, p.mumps, 0.012 / Math.max(0.001, p.exposure))
     uB.peakSkew.value.copy(p.rsSkew)
+    uB.peakFill.value = p.lensFill
     uB.peakScale.value = this.peakOutputWidth / Math.max(1, this.tempTarget.width)
     uB.codecOn.value = p.codec.on ? 1 : 0
     uB.codecComp.value = p.codec.comp

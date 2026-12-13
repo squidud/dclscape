@@ -14,9 +14,16 @@
 
 import { Raycaster, Vector3, type BufferGeometry, type Camera, type Mesh, type Object3D } from 'three'
 import { ecefToGeo, geoToECEF } from '../lib/geo'
-import { overpass, type OsmWay } from '../sim/ground'
+import { overpass, type OsmEl, type OsmWay } from '../sim/ground'
+import { hashedName, readStored, writeStored } from '../lib/osmStore'
 
-export type AnnotationStyle = 'callout' | 'pin' | 'title'
+/**
+ * callout: dot, leader and boxed text. pin: stem up to a box. title: large text over the point.
+ * tag: dot and unboxed text beside it. bracket: corner brackets round the point, text beside.
+ * data: leader into an underline, text above it and the second line below (editorial).
+ * mappin: a map pin marker on the point, boxed text beside it.
+ */
+export type AnnotationStyle = 'callout' | 'pin' | 'title' | 'tag' | 'bracket' | 'data' | 'mappin'
 
 export interface Annotation {
   id: string
@@ -38,7 +45,7 @@ export interface Annotation {
     wire?: Wire
   }
   /** a building: draw its box, or the edges of its 3D model */
-  outline?: 'box' | 'wire'
+  outline?: 'box' | 'wire' | 'simple'
   /** wireframe: only edges whose faces meet at more than this angle (degrees) */
   wireAngle?: number
   /** hidden where something in the scene is in front of it, as if drawn into the space */
@@ -50,10 +57,28 @@ export interface Annotation {
   t1: number | null
   /** fade in / out at t0 / t1 (s): 0 cuts (default 0.25) */
   fade?: number
+  /** text size, x the default */
+  textSize?: number
+  /** label text colour (#rrggbb, default white) and box colour (#rrggbb, default near-black) */
+  textColor?: string
+  boxColor?: string
+  /** where the text sits relative to its usual place, in frame heights (x right, y up) */
+  offset?: [number, number]
   hidden?: boolean
 }
 
-export interface LensWarp { distortion: number; mumps: number }
+/** one-click looks for a label (style, size, colours) */
+export const LABEL_PRESETS: { id: string; name: string; hint: string; look: Partial<Annotation> }[] = [
+  { id: 'clean', name: 'Clean', hint: 'Dot, leader and a dark box', look: { style: 'callout', textSize: 1, textColor: undefined, boxColor: undefined } },
+  { id: 'minimal', name: 'Minimal', hint: 'A dot and plain text beside it', look: { style: 'tag', textSize: 1, textColor: undefined, boxColor: undefined } },
+  { id: 'editorial', name: 'Editorial', hint: 'Leader into an underline, the second line below it', look: { style: 'data', textSize: 1.1, textColor: undefined, boxColor: undefined } },
+  { id: 'target', name: 'Target', hint: 'Corner brackets round the point, in yellow', look: { style: 'bracket', textSize: 1, textColor: '#ffd43b', boxColor: undefined } },
+  { id: 'map', name: 'Map pin', hint: 'A red map pin with a white box', look: { style: 'mappin', textSize: 1, textColor: '#15171c', boxColor: '#ffffff' } },
+  { id: 'headline', name: 'Headline', hint: 'Large title over the place', look: { style: 'title', textSize: 1, textColor: undefined, boxColor: undefined } },
+]
+
+/** the lens model of CameraPass: distortion, mumps, and the overscan the scene was rendered with (lensFill, default 1) */
+export interface LensWarp { distortion: number; mumps: number; fill?: number }
 
 /** an outline's appearance */
 export interface OutlineLook {
@@ -81,6 +106,83 @@ export const outlineLook = (a: Annotation, project?: Partial<OutlineLook>): Outl
 export interface Wire { origin: [number, number, number]; seg: number[] }
 
 /**
+ * The outline of a captured building model: its silhouette, roof edges and setbacks,
+ * with nothing drawn across the faces. The model is sliced by height; the footprint
+ * at each height is the outline (convex hull, simplified) of everything above it, so
+ * a setback shows as the footprint shrinking. Each tier between setbacks is drawn as
+ * a ring at its top, verticals at its corners, and the ground ring under the lowest.
+ * Segments (x0, y0, z0, x1, y1, z1) in the wire's frame (east, north, up from the
+ * base). Cached per wire.
+ */
+const outlineCache = new WeakMap<Wire, number[]>()
+export function outlineWire(wire: Wire): number[] {
+  const hit = outlineCache.get(wire)
+  if (hit != null) return hit
+  const sg = wire.seg
+  const pts: [number, number, number][] = []
+  for (let i = 0; i + 6 < sg.length; i += 7) {
+    if (sg[i + 2] > 1.5) pts.push([sg[i], sg[i + 1], sg[i + 2]])
+    if (sg[i + 5] > 1.5) pts.push([sg[i + 3], sg[i + 4], sg[i + 5]])
+  }
+  const out: number[] = []
+  if (pts.length < 8) { outlineCache.set(wire, out); return out }
+  pts.sort((a, b) => b[2] - a[2]) // top first
+  const top = pts[0][2]
+  const area = (P: XY[]): number => { let a = 0; for (let k = 0; k < P.length; k++) { const p = P[k], q = P[(k + 1) % P.length]; a += p[0] * q[1] - q[0] * p[1] } return Math.abs(a) / 2 }
+  const simplify = (P: XY[]): XY[] => {
+    const A = area(P)
+    const Q = [...P]
+    while (Q.length > 3) {
+      let best = -1, bestA = Infinity
+      for (let k = 0; k < Q.length; k++) {
+        const a = Q[(k + Q.length - 1) % Q.length], b = Q[k], c = Q[(k + 1) % Q.length]
+        const t = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2
+        if (t < bestA) { bestA = t; best = k }
+      }
+      if (bestA > A * 0.012) break
+      Q.splice(best, 1)
+    }
+    return Q
+  }
+  // footprint (hull of everything above) at heights from the top down
+  const N = 72
+  const levels: { z: number; hull: XY[]; a: number }[] = []
+  let n = 0
+  for (let s = 1; s <= N; s++) {
+    const z = top * (1 - s / N)
+    while (n < pts.length && pts[n][2] >= z) n++
+    if (n < 3) continue
+    const H = hull(pts.slice(0, n).map(p => [p[0], p[1]] as XY))
+    if (H.length >= 3) levels.push({ z, hull: H, a: area(H) })
+  }
+  if (levels.length === 0) { outlineCache.set(wire, out); return out }
+  // tiers: a setback is where the footprint jumps (more than 10% wider one slice
+  // down); each tier is drawn with the footprint at its bottom, its widest
+  const tiers: { z0: number; z1: number; hull: XY[] }[] = []
+  let runTop = top
+  for (let k = 1; k < levels.length; k++) {
+    const prev = levels[k - 1]
+    if (levels[k].a > prev.a * 1.1 && runTop - prev.z > top * 0.03) {
+      tiers.push({ z0: prev.z, z1: runTop, hull: prev.hull })
+      runTop = prev.z
+    }
+  }
+  tiers.push({ z0: 0, z1: runTop, hull: levels[levels.length - 1].hull })
+  const seg = (a: XY, za: number, b: XY, zb: number): void => { out.push(a[0], a[1], za, b[0], b[1], zb) }
+  for (const t of tiers) {
+    const P = simplify(t.hull)
+    for (let k = 0; k < P.length; k++) {
+      const a = P[k], b = P[(k + 1) % P.length]
+      seg(a, t.z1, b, t.z1) // roof / setback edge
+      seg(a, t.z0, a, t.z1) // corner
+      if (t.z0 === 0) seg(a, 0, b, 0) // ground
+    }
+  }
+  outlineCache.set(wire, out)
+  return out
+}
+
+/**
  * Distance (m, along the view axis) to what the scene drew at each pixel of
  * the last frame, at reduced resolution: RGBA floats, row 0 at the bottom;
  * the red channel holds it (1e9 for sky). From runtime.readDepth.
@@ -92,16 +194,23 @@ interface Proj { x: number; y: number; u: number; v: number; z: number }
 
 const _p = new Vector3(), _v = new Vector3()
 
+/** where the camera pass samples the rendered scene for output uv (0..1, y up): CameraPass's distort() */
+export function lensSample(u: number, v: number, aspect: number, w: LensWarp): [number, number] {
+  const px = (u - 0.5) * aspect, py = v - 0.5
+  const r2 = px * px + py * py
+  const f = 1 + w.distortion * 0.12 * r2 - w.distortion * 0.03 * r2 * r2
+  const fill = w.fill ?? 1
+  return [px * f / aspect / fill + 0.5, py * f * (1 + w.mumps * 0.08 * px * px) / fill + 0.5]
+}
+
 /** output uv (0..1, y up) whose lens-distorted sample point is `s`: the inverse of CameraPass's distort() */
-function undistort(sx: number, sy: number, aspect: number, w: LensWarp): [number, number] {
-  if (w.distortion === 0 && w.mumps === 0) return [sx, sy]
+export function undistort(sx: number, sy: number, aspect: number, w: LensWarp): [number, number] {
+  const fill = w.fill ?? 1
+  if (w.distortion === 0 && w.mumps === 0) return [(sx - 0.5) * fill + 0.5, (sy - 0.5) * fill + 0.5]
   let ox = sx, oy = sy
   for (let i = 0; i < 8; i++) {
-    const px = (ox - 0.5) * aspect, py = oy - 0.5
-    const r2 = px * px + py * py
-    const f = 1 + w.distortion * 0.12 * r2 - w.distortion * 0.03 * r2 * r2
-    const qx = px * f, qy = py * f * (1 + w.mumps * 0.08 * px * px)
-    const dx = qx / aspect + 0.5 - sx, dy = qy + 0.5 - sy
+    const [qx, qy] = lensSample(ox, oy, aspect, w)
+    const dx = qx - sx, dy = qy - sy
     ox -= dx; oy -= dy
     if (Math.abs(dx) + Math.abs(dy) < 1e-6) break
   }
@@ -307,8 +416,13 @@ function roundRect(ctx: Ctx, x: number, y: number, w: number, h: number, r: numb
 
 const FONT = 'Inter, "Helvetica Neue", Helvetica, Arial, sans-serif'
 
+function hexA(hex: string, alpha: number): string {
+  const n = parseInt(hex.slice(1), 16)
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`
+}
+
 /** text block (main line + optional sub line) in a dark rounded box with its top-left corner at x, y */
-function textBox(ctx: Ctx, x: number, y: number, a: Annotation, s: number, align: 'left' | 'center'): { w: number; h: number } {
+function textBox(ctx: Ctx, x: number, y: number, a: Annotation, s: number, align: 'left' | 'center' | 'right'): { w: number; h: number } {
   const big = s, small = s * 0.72, pad = s * 0.55, gap = s * 0.25
   ctx.font = `600 ${big}px ${FONT}`
   const w1 = ctx.measureText(a.text).width
@@ -316,21 +430,63 @@ function textBox(ctx: Ctx, x: number, y: number, a: Annotation, s: number, align
   const w2 = a.sub !== '' ? ctx.measureText(a.sub).width : 0
   const bw = Math.max(w1, w2) + pad * 2
   const bh = big + (a.sub !== '' ? gap + small : 0) + pad * 1.6
-  const bx = align === 'center' ? x - bw / 2 : x
-  ctx.fillStyle = 'rgba(12, 14, 18, 0.72)'
+  const bx = align === 'center' ? x - bw / 2 : align === 'right' ? x - bw : x
+  ctx.fillStyle = a.boxColor != null ? hexA(a.boxColor, 0.78) : 'rgba(12, 14, 18, 0.72)'
   roundRect(ctx, bx, y, bw, bh, s * 0.35)
   ctx.fill()
   ctx.textBaseline = 'top'
   ctx.textAlign = 'left'
-  ctx.fillStyle = '#ffffff'
+  ctx.fillStyle = a.textColor ?? '#ffffff'
   ctx.font = `600 ${big}px ${FONT}`
   ctx.fillText(a.text, bx + pad, y + pad * 0.8)
   if (a.sub !== '') {
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)'
+    ctx.fillStyle = hexA(a.textColor ?? '#ffffff', 0.72)
     ctx.font = `400 ${small}px ${FONT}`
     ctx.fillText(a.sub, bx + pad, y + pad * 0.8 + big + gap)
   }
   return { w: bw, h: bh }
+}
+
+/** unboxed text with a soft shadow: main line, second line under it; (x, y) = left (or right) end of the main line's middle */
+function plainText(ctx: Ctx, x: number, y: number, a: Annotation, s: number, align: 'left' | 'right'): number {
+  const big = s * 1.05, small = s * 0.74
+  ctx.save()
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.7)'
+  ctx.shadowBlur = s * 0.35
+  ctx.textAlign = align
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = a.textColor ?? '#ffffff'
+  ctx.font = `600 ${big}px ${FONT}`
+  ctx.fillText(a.text, x, y)
+  let w = ctx.measureText(a.text).width
+  if (a.sub !== '') {
+    ctx.textBaseline = 'top'
+    ctx.font = `400 ${small}px ${FONT}`
+    ctx.fillStyle = hexA(a.textColor ?? '#ffffff', 0.8)
+    ctx.fillText(a.sub, x, y + big * 0.6)
+    w = Math.max(w, ctx.measureText(a.sub).width)
+  }
+  ctx.restore()
+  return w
+}
+
+/** a thin white line with a dark line under it, so it reads on any background */
+function leader(ctx: Ctx, h: number, pts: [number, number][]): void {
+  ctx.beginPath()
+  ctx.moveTo(pts[0][0], pts[0][1])
+  for (const q of pts.slice(1)) ctx.lineTo(q[0], q[1])
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)'
+  ctx.lineWidth = Math.max(2, h * 0.004)
+  ctx.stroke()
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'
+  ctx.lineWidth = Math.max(1, h * 0.0018)
+  ctx.stroke()
+}
+
+function dot(ctx: Ctx, x: number, y: number, h: number, color = '#ffffff'): void {
+  ctx.fillStyle = color
+  ctx.beginPath(); ctx.arc(x, y, Math.max(2, h * 0.0045), 0, Math.PI * 2); ctx.fill()
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)'; ctx.lineWidth = Math.max(1, h * 0.0012); ctx.stroke()
 }
 
 /**
@@ -339,7 +495,6 @@ function textBox(ctx: Ctx, x: number, y: number, a: Annotation, s: number, align
  */
 export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, warp: LensWarp, t: number, list: Annotation[], selected?: string | null, depth?: DepthMap | null, lookDefault?: Partial<OutlineLook>): void {
   cam.updateMatrixWorld()
-  const s = h * 0.024
   for (const a of list) {
     const k = annotationFade(a, t)
     if (k <= 0) continue
@@ -351,7 +506,12 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
       const look = outlineLook(a, lookDefault)
       if (look.fill > 0 && (a.outline ?? 'box') === 'box') fillBox(ctx, a.box, cam, w, h, warp, look, dm)
       ctx.beginPath()
-      if (a.outline === 'wire' && wire != null) {
+      if (a.outline === 'simple' && wire != null) {
+        enu(wire.origin[0], wire.origin[1], wire.origin[2])
+        const sg = outlineWire(wire)
+        for (let i = 0; i + 5 < sg.length; i += 6) ecefLine(ctx, local(sg[i], sg[i + 1], sg[i + 2], _a), local(sg[i + 3], sg[i + 4], sg[i + 5], _b), cam, w, h, warp, dm, 1)
+        strokeTwice(ctx, h, a.id === selected, true, look)
+      } else if (a.outline === 'wire' && wire != null) {
         enu(wire.origin[0], wire.origin[1], wire.origin[2])
         const min = a.wireAngle ?? 25, sg = wire.seg
         for (let i = 0; i + 6 < sg.length; i += 7) {
@@ -372,42 +532,109 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
     const p = projectGeo(a.lon, a.lat, a.alt, cam, w, h, warp)
     if (p != null && a.text !== '') {
       const [x, y] = p
+      const ts = Math.max(0.25, a.textSize ?? 1)
+      const s = h * 0.024 * ts
+      // moved text (offset, in frame heights: x right, y up)
+      const dx = (a.offset?.[0] ?? 0) * h, dy = -(a.offset?.[1] ?? 0) * h
+      const moved = dx !== 0 || dy !== 0
+      const bh = s + (a.sub !== '' ? s * 0.25 + s * 0.72 : 0) + s * 0.88
       if (a.style === 'title') {
-        const big = h * 0.06
+        const big = h * 0.06 * ts
+        if (moved) leader(ctx, h, [[x, y], [x + dx, y + dy]])
         ctx.textAlign = 'center'
         ctx.textBaseline = 'bottom'
         ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
         ctx.shadowBlur = big * 0.25
-        ctx.fillStyle = '#ffffff'
+        ctx.fillStyle = a.textColor ?? '#ffffff'
         ctx.font = `700 ${big}px ${FONT}`
-        ctx.fillText(a.text, x, y)
+        ctx.fillText(a.text, x + dx, y + dy)
         if (a.sub !== '') {
           ctx.textBaseline = 'top'
           ctx.font = `400 ${big * 0.42}px ${FONT}`
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.85)'
-          ctx.fillText(a.sub, x, y + big * 0.12)
+          ctx.fillStyle = hexA(a.textColor ?? '#ffffff', 0.85)
+          ctx.fillText(a.sub, x + dx, y + dy + big * 0.12)
         }
       } else if (a.style === 'pin') {
         const stem = h * 0.06
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)'
-        ctx.lineWidth = Math.max(1, h * 0.0018)
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - stem); ctx.stroke()
-        const bh = s + (a.sub !== '' ? s * 0.25 + s * 0.72 : 0) + s * 0.88
-        textBox(ctx, x, y - stem - bh, a, s, 'center')
+        const tx = x + dx, ty = y - stem + dy
+        leader(ctx, h, [[x, y], [tx, ty]])
+        textBox(ctx, tx, ty - bh, a, s, 'center')
+      } else if (a.style === 'tag') {
+        dot(ctx, x, y, h, a.textColor ?? '#ffffff')
+        const left = dx < -h * 0.01
+        const tx = x + dx + (left ? -s * 0.7 : s * 0.7), ty = y + dy
+        if (moved) leader(ctx, h, [[x, y], [x + dx, y + dy]])
+        plainText(ctx, tx, ty, a, s, left ? 'right' : 'left')
+      } else if (a.style === 'bracket') {
+        const r = s * 1.3, arm = r * 0.45
+        ctx.strokeStyle = a.textColor ?? '#ffffff'
+        ctx.lineWidth = Math.max(1.5, h * 0.0024)
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.6)'; ctx.shadowBlur = s * 0.25
+        ctx.beginPath()
+        for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+          ctx.moveTo(x + sx * r, y + sy * (r - arm)); ctx.lineTo(x + sx * r, y + sy * r); ctx.lineTo(x + sx * (r - arm), y + sy * r)
+        }
+        ctx.stroke()
+        ctx.shadowBlur = 0
+        const left = dx < -h * 0.01
+        if (moved) leader(ctx, h, [[x + (left ? -r : r), y], [x + dx + (left ? -r : r), y + dy]])
+        plainText(ctx, x + dx + (left ? -r - s * 0.5 : r + s * 0.5), y + dy, a, s, left ? 'right' : 'left')
+      } else if (a.style === 'data') {
+        // leader up into an underline; main text above the line, second line below
+        const left = dx < -h * 0.01
+        const sg = left ? -1 : 1
+        const ex = x + sg * h * 0.04 + dx, ey = y - h * 0.07 + dy
+        const big = s * 1.05, small = s * 0.74
+        ctx.font = `600 ${big}px ${FONT}`
+        let tw = ctx.measureText(a.text).width
+        if (a.sub !== '') { ctx.font = `400 ${small}px ${FONT}`; tw = Math.max(tw, ctx.measureText(a.sub).width) }
+        const lineEnd = ex + sg * (tw + s * 0.6)
+        leader(ctx, h, [[x, y], [ex, ey], [lineEnd, ey]])
+        ctx.strokeStyle = a.textColor ?? '#ffffff'
+        ctx.lineWidth = Math.max(1, h * 0.0016)
+        ctx.beginPath(); ctx.arc(x, y, Math.max(3, h * 0.006), 0, Math.PI * 2); ctx.stroke()
+        ctx.save()
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.7)'; ctx.shadowBlur = s * 0.3
+        ctx.textAlign = left ? 'right' : 'left'
+        const tx = ex + sg * s * 0.3
+        ctx.fillStyle = a.textColor ?? '#ffffff'
+        ctx.textBaseline = 'bottom'
+        ctx.font = `600 ${big}px ${FONT}`
+        ctx.fillText(a.text, tx, ey - s * 0.25)
+        if (a.sub !== '') {
+          ctx.textBaseline = 'top'
+          ctx.font = `400 ${small}px ${FONT}`
+          ctx.fillStyle = hexA(a.textColor ?? '#ffffff', 0.8)
+          ctx.fillText(a.sub, tx, ey + s * 0.3)
+        }
+        ctx.restore()
+      } else if (a.style === 'mappin') {
+        // a teardrop marker standing on the point
+        const R = s * 0.85, cy = y - R * 2.3
+        ctx.save()
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.45)'; ctx.shadowBlur = R * 0.6; ctx.shadowOffsetY = R * 0.15
+        ctx.fillStyle = '#e8453c'
+        ctx.beginPath()
+        ctx.moveTo(x, y)
+        ctx.bezierCurveTo(x - R * 0.35, cy + R * 1.2, x - R, cy + R * 0.6, x - R, cy)
+        ctx.arc(x, cy, R, Math.PI, 0)
+        ctx.bezierCurveTo(x + R, cy + R * 0.6, x + R * 0.35, cy + R * 1.2, x, y)
+        ctx.closePath(); ctx.fill()
+        ctx.restore()
+        ctx.fillStyle = '#ffffff'
+        ctx.beginPath(); ctx.arc(x, cy, R * 0.38, 0, Math.PI * 2); ctx.fill()
+        const left = dx < -h * 0.01
+        const tx = x + dx + (left ? -R * 1.5 : R * 1.5), ty = cy + dy
+        if (moved) leader(ctx, h, [[x + (left ? -R : R), cy], [tx, ty]])
+        textBox(ctx, tx, ty - bh / 2, a, s, left ? 'right' : 'left')
       } else {
         // callout: a dot on the point, a leader up and to the side, the label at its end
-        const ex = x + h * 0.045, ey = y - h * 0.08
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)'
-        ctx.lineWidth = Math.max(2, h * 0.004)
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(ex, ey); ctx.lineTo(ex + h * 0.02, ey); ctx.stroke()
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'
-        ctx.lineWidth = Math.max(1, h * 0.0018)
-        ctx.stroke()
-        ctx.fillStyle = '#ffffff'
-        ctx.beginPath(); ctx.arc(x, y, Math.max(2, h * 0.0045), 0, Math.PI * 2); ctx.fill()
-        ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)'; ctx.lineWidth = Math.max(1, h * 0.0012); ctx.stroke()
-        const bh = s + (a.sub !== '' ? s * 0.25 + s * 0.72 : 0) + s * 0.88
-        textBox(ctx, ex + h * 0.02, ey - bh / 2, a, s, 'left')
+        const left = dx < -h * 0.045
+        const sg = left ? -1 : 1
+        const ex = x + h * 0.045 + dx, ey = y - h * 0.08 + dy
+        leader(ctx, h, [[x, y], [ex, ey], [ex + sg * h * 0.02, ey]])
+        dot(ctx, x, y, h)
+        textBox(ctx, ex + sg * h * 0.02, ey - bh / 2, a, s, left ? 'right' : 'left')
       }
       if (a.id === selected && a.box == null) {
         ctx.strokeStyle = '#ffd43b'; ctx.lineWidth = Math.max(1, h * 0.002)
@@ -484,8 +711,15 @@ function inPoly(x: number, y: number, poly: XY[]): boolean {
  * nothing). Throws with a readable message if there is no building there.
  */
 export async function buildingBoxAt(lon: number, lat: number, tiles: { group: import('three').Object3D } | null): Promise<Pick<Annotation, 'text' | 'sub' | 'lon' | 'lat' | 'alt' | 'box'>> {
-  const q = `[out:json][timeout:20];(way(around:60,${lat.toFixed(6)},${lon.toFixed(6)})[building];relation(around:60,${lat.toFixed(6)},${lon.toFixed(6)})[building];);out tags geom;`
-  const { elements } = await overpass(q)
+  const q = `[out:json][timeout:20];(way(around:60,${lat.toFixed(5)},${lon.toFixed(5)})[building];relation(around:60,${lat.toFixed(5)},${lon.toFixed(5)})[building];);out tags geom;`
+  // kept for good like every OpenStreetMap answer (lib/osmStore): asking again for
+  // the same building never goes to the servers
+  const storeName = await hashedName('bld', q)
+  let elements = (await readStored<{ elements: OsmEl[] }>(storeName))?.elements
+  if (elements == null) {
+    elements = (await overpass(q)).elements
+    await writeStored(storeName, { saved: Date.now(), elements })
+  }
   const mPerLon = 111320 * Math.cos(lat * Math.PI / 180), mPerLat = 110540
   const toXY = (g: { lon: number; lat: number }): XY => [(g.lon - lon) * mPerLon, (g.lat - lat) * mPerLat]
   const cands: { poly: XY[]; tags: Record<string, string> }[] = []

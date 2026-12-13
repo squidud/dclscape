@@ -16,6 +16,7 @@ import { placeSplatAt } from './LeftPanel'
 import { lifePointerDown } from './lifePlacement'
 import { LifeMarkers } from './LifeMarkers'
 import { groundStatus } from '../render/GroundTraffic'
+import { viewNdc } from '../render/AnnotationLayer'
 
 const raycaster = new Raycaster()
 
@@ -28,7 +29,7 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
   const st0 = getState()
   if (st0.ui.placeSplat && e.button === 0 && runtime.tiles != null) {
     const rect = e.currentTarget.getBoundingClientRect()
-    raycaster.setFromCamera(new Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), runtime.camera ?? runtime.rig!)
+    raycaster.setFromCamera(viewNdc(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), runtime.camera ?? runtime.rig!)
     const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]
     e.stopPropagation(); e.preventDefault()
     runtime.ignoreClickUntil = performance.now() + 800
@@ -39,10 +40,12 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
   const tool = st0.ui.focusPick && e.button === 0 && !e.altKey && !e.ctrlKey
   if ((!e.altKey && !e.ctrlKey && !tool) || runtime.rig == null) return
   const rect = e.currentTarget.getBoundingClientRect()
-  const ndc = new Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1)
+  // the AF point is kept in frame coordinates; picks go through the lens
+  const fr = new Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1)
+  const ndc = viewNdc(fr.x, fr.y)
   if (tool && st0.project.focusMode === 'auto') {
     e.stopPropagation(); e.preventDefault()
-    st0.set(() => ({ afPoint: [Math.max(-0.95, Math.min(0.95, ndc.x)), Math.max(-0.95, Math.min(0.95, ndc.y))] }), false)
+    st0.set(() => ({ afPoint: [Math.max(-0.95, Math.min(0.95, fr.x)), Math.max(-0.95, Math.min(0.95, fr.y))] }), false)
     st0.setUI({ status: 'AF point moved — autofocus now tracks that spot' })
     return
   }
@@ -98,8 +101,10 @@ export const Hud: FC = () => {
         <span>{p.wbAuto ? 'AWB' : `${Math.round(rt.values.kelvin ?? 5600)}K`}</span>
         {p.monitor === 'log' && <span className="log-badge">LOG</span>}
       </div>
+      {/* one row, so a long map credit wraps instead of running under the readout */}
+      <div className="hud-bottom">
       <div className="hud-bl">
-        <span>ALT {(rt.values.alt ?? 0).toFixed(0)} m</span>
+        <span>ALT {fmtHeight(rt.values.alt ?? 0)}</span>
         <span>AGL {fmtHeight(rt.agl)}</span>
         <span className={ui.focusPick ? 'focus-on' : ''}>{p.focusMode === 'auto' ? 'AF' : p.focusMode === 'target' ? 'TRK' : p.focusMode === 'manual' ? 'MF' : '∞'} {fmtDist(rt.autoFocus)}</span>
         <span title="Depth of field: everything between these distances is acceptably sharp">DOF {fmtDist(dof.near)}–{fmtDist(dof.far)}</span>
@@ -109,6 +114,7 @@ export const Hud: FC = () => {
         {ui.autoKey && <span className="autokey">AUTO-KEY</span>}
       </div>
       {(rt.attribution !== '' || rt.osmCredit !== '') && <div className="hud-attr">{[rt.attribution, rt.osmCredit].filter(s => s !== '').join(' · ')}</div>}
+      </div>
       {ui.viewMode !== 'orbit' && !ui.pointerLocked && !ui.playing && <div className="hud-fly-hint">Click to fly · Esc to release</div>}
       {ui.viewMode === 'fpv' && <div className="hud-reticle" />}
       {p.focusMode === 'auto' && !ui.playing && !ui.exporting && <div className={`af-box${ui.focusPick ? ' live' : ''}`} style={{ left: `${(af[0] * 0.5 + 0.5) * 100}%`, top: `${(0.5 - af[1] * 0.5) * 100}%` }} />}

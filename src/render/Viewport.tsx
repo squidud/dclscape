@@ -32,7 +32,9 @@ import { AnnotationOverlay, AnnotationUpdater } from './AnnotationLayer'
 const STAR_PX = 2
 const MAG_M2_LUX = 2.54e-6 * Math.pow(10, 0.8)
 const _bufSize = new Vector2()
+let starPoints: Points | null = null
 const setStarScale = (pts: Points | null): void => {
+  starPoints = pts
   if (pts == null) return
   pts.onBeforeRender = (renderer: WebGLRenderer, _s, camera: Camera) => {
     const rt = renderer.getRenderTarget()
@@ -74,6 +76,11 @@ const SceneContents: FC = () => {
     if (atmoRef.current != null) sunDirection.current.copy(atmoRef.current.sunDirection)
     const tt = atmoRef.current?.textures?.transmittanceTexture
     if (tt != null && atmoRef.current != null) getSunLightColor(tt, camera.position, atmoRef.current.sunDirection, runtime.sunColor)
+    // The stars are scene points that the aerial perspective lights like a
+    // surface, so in daylight they showed as sunlit dots. A real daytime sky
+    // hides every star (only Venus and the Moon show), so draw them only once
+    // the sun is below the horizon.
+    if (starPoints != null) starPoints.visible = runtime.sunElevation < 0
   }, -1.5)
 
   return (

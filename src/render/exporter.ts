@@ -7,6 +7,7 @@
 //    and supersampled anti-aliasing,
 //  - a single encode to Rec.709 display or camera log.
 
+import { getSettings } from '../state/settings'
 import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_VERY_HIGH, canEncodeVideo } from 'mediabunny'
 import { groundStatus } from './GroundTraffic'
 import { Scheduler } from '3d-tiles-renderer/core'
@@ -140,7 +141,7 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
   return {
     write: async (frame, px, ww, hh) => {
       const cp = passRefs.current?.camera.params
-      frames.push({ frame, time: labelTime, labels: trackSample(labels, labelTime, labelCam, w, h, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0 }) })
+      frames.push({ frame, time: labelTime, labels: trackSample(labels, labelTime, labelCam, w, h, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0, fill: runtime.lensFill }) })
       await inner.write(frame, px, ww, hh)
     },
     close: async () => {
@@ -168,7 +169,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
   labelDepthWanted = burnLabels || labelPass ? labels : []
   const drawLabels = (ctx: OffscreenCanvasRenderingContext2D): void => {
     const cp = passRefs.current?.camera.params
-    drawAnnotations(ctx, w, h, labelCam, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0 }, labelTime, labels, null, labelDepth, st.project.outlineLook)
+    drawAnnotations(ctx, w, h, labelCam, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0, fill: runtime.lensFill }, labelTime, labels, null, labelDepth, st.project.outlineLook)
   }
 
   if (opts.still === true) return makeStillSink(opts, w, h, fps, name, credit, burn, fmt, burnLabels ? drawLabels : null)
@@ -361,7 +362,33 @@ async function saveFile(blob: Blob, name: string, directory?: FileSystemDirector
 
 const exportTargets: { accum: WebGLRenderTarget | null; out: WebGLRenderTarget | null } = { accum: null, out: null }
 
-export interface ExportProgress { frame: number; total: number; stage: string; eta: number; preview?: string }
+export interface ExportProgress {
+  frame: number; total: number; stage: string; eta: number; preview?: string
+  /** the whole progress line, when the stage says more than "stage · frame n / total" (native engine) */
+  line?: string
+  /** technical detail, shown on hover */
+  detail?: string
+}
+
+/** the engine's memory limits from Settings (0 = automatic) */
+function engineMemory(): { gpu_budget_mb: number; max_ram_mb: number; ram_budget_mb: number } {
+  const s = getSettings()
+  const ram = Math.max(0, s.renderRamGb ?? 0), gpu = Math.max(0, s.renderGpuGb ?? 0)
+  return {
+    gpu_budget_mb: gpu > 0 ? Math.round(gpu * 1024 * 0.85) : 6000,
+    max_ram_mb: Math.round(ram * 1024),
+    // decoded tiles kept between frames: at most ~40% of a fixed limit
+    ram_budget_mb: ram > 0 ? Math.min(8000, Math.round(ram * 1024 * 0.4)) : 8000,
+  }
+}
+
+/** "~1 h 52 min left", "~9 min left", "under a minute left" */
+export function formatEta(s: number): string {
+  if (!(s > 0)) return ''
+  if (s < 60) return 'under a minute left'
+  const m = Math.ceil(s / 60)
+  return m < 60 ? `~${m} min left` : `~${Math.floor(m / 60)} h ${m % 60} min left`
+}
 
 export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
   if (opts.renderer === 'engine') return runEngineExport(opts, onProgress, signal)
@@ -979,7 +1006,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
     path.push(path[path.length - 1])
     const job = {
       camera: path[0], cameras: path, sub_cameras: cameras, vfov_deg: vfov, width: w, height: h, error_target: opts.tileQuality,
-      frames: total, step: [0, 0, 0], samples: S, shutter: shutterFrac, gpu_budget_mb: 6000, concurrency: 128, out_dir: '',
+      frames: total, step: [0, 0, 0], samples: S, shutter: shutterFrac, ...engineMemory(), concurrency: 128, out_dir: '',
       atmosphere, camera_look: looks, glare_assets: up.glareAssets(), city_maps: cityMaps, stars_file: 'embedded', cloud_assets: 'embedded',
       precip_seeds: precipSeeds, traffic: trafficDir == null ? null : { dir: trafficDir },
       label_depth: labelDepthWanted.length > 0 ? [Math.ceil(w / 2), Math.ceil(h / 2)] : null,
@@ -997,10 +1024,39 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
     const px = new Float32Array(w * h * 4)
     const tr = performance.now()
     exactPixels = true
+    // live render view: the engine writes the frame so far as preview.jpg (at most twice a second)
+    let liveURL: string | null = null, liveAt = 0, liveCaption = ''
+    let pctFrame = -1, pctMax = 0
+    const pollLive = (): void => {
+      if (performance.now() - liveAt < 500) return
+      liveAt = performance.now()
+      void (async () => {
+        const [img, cap] = await Promise.all([fetch(`${base}/out/preview.jpg`), fetch(`${base}/out/preview.jpg.txt`)])
+        if (!img.ok) return
+        if (cap.ok) liveCaption = await cap.text()
+        const url = URL.createObjectURL(await img.blob())
+        if (liveURL != null) URL.revokeObjectURL(liveURL)
+        liveURL = url
+      })().catch(() => {})
+    }
     for (let f = 0; f < total; f++) {
       const blob = await NE.waitForFrame(base, f, signal, s => {
-        const stage = /settle/.test(s) ? 'Streaming tiles' : 'Rendering'
-        onProgress({ frame: f, total, stage: `${stage} (native engine)`, eta: f > 0 ? ((performance.now() - tr) / 1000 / f) * (total - f) : 0 })
+        pollLive()
+        // the engine's status line, e.g. "frame 0 settle: 66s | draw 17654 pending 5151 loading 33 | ..."
+        const settling = /settle/.test(s)
+        const dm = /draw (\d+) pending (\d+)/.exec(s)
+        const eta = f > 0 ? ((performance.now() - tr) / 1000 / f) * (total - f) : 0
+        let line: string
+        if (settling && dm != null) {
+          // never backwards: the engine finds more tiles to fetch as it goes
+          if (f !== pctFrame) { pctFrame = f; pctMax = 0 }
+          pctMax = Math.max(pctMax, Math.min(99, Math.floor(100 * +dm[1] / Math.max(1, +dm[1] + +dm[2]))))
+          const pct = pctMax
+          line = f === 0 ? `Downloading map tiles ${pct}%` : `Loading map detail for frame ${f + 1} / ${total} (${pct}%)`
+        } else if (f === 0) line = 'Preparing frame 1 (the first frame takes longest)'
+        else line = `Rendering frame ${f + 1} / ${total}`
+        if (f > 0 && eta > 0) line += ` · ${formatEta(eta)}`
+        onProgress({ frame: f, total, stage: `${settling ? 'Streaming tiles' : 'Rendering'} (native engine)`, eta, line, detail: liveCaption !== '' ? `${liveCaption}\n${s}` : s, preview: liveURL ?? undefined })
       }, isLog ? 'f16' : 'png')
       if (isLog) {
         // half floats, rows top-down
@@ -1032,7 +1088,8 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       void fetch(`${base}/out/${nm}.${isLog ? 'f16' : 'png'}`, { method: 'DELETE' })
       void fetch(`${base}/out/${nm}.depth`, { method: 'DELETE' })
       const el = (performance.now() - tr) / 1000
-      onProgress({ frame: f + 1, total, stage: 'Rendering (native engine)', eta: (el / (f + 1)) * (total - f - 1), preview: f % 6 === 0 ? previewURL(px, w, h) : undefined })
+      const eta = (el / (f + 1)) * (total - f - 1)
+      onProgress({ frame: f + 1, total, stage: 'Rendering (native engine)', eta, line: `Rendered frame ${f + 1} / ${total}${eta > 0 ? ` · ${formatEta(eta)}` : ''}`, preview: f % 6 === 0 ? previewURL(px, w, h) : undefined })
     }
     running = false
     onProgress({ frame: total, total, stage: 'Finalising', eta: 0 })

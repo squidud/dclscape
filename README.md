@@ -2,13 +2,15 @@
 
 Fly a virtual drone over photoreal 3D cities and landscapes, and render the shot like a real camera.
 
-![DCLScape: London at dusk: the London Eye and Westminster from over the Thames](docs/images/workspace.png)
+![DCLScape: the Chicago Loop at blue hour from over Lake Michigan, windows lighting up](docs/images/workspace.png)
 
 - Real places from Google Photorealistic 3D Tiles, Cesium ion or any 3D Tiles URL.
 - Physical sky, sun, clouds, haze, rain, snow and lightning, set to any date and time.
 - Real camera bodies and lenses: exposure, depth of field, motion blur, lens flare, sensor noise.
-- Keyframed camera moves, flight presets, birds, aircraft and road traffic.
-- Export MP4, PNG or EXR, including camera log formats (S-Log3, LogC3, V-Log, Apple Log, ACEScct) for grading.
+- Keyframed camera moves, flight presets, birds, aircraft, road traffic and trains.
+- Night cities: street lights, lit windows found in each building's own photo, reflective glass towers and live water.
+- Labels and building outlines (box or the building's own wireframe) pinned to the place, burned in or as a separate pass, with 2D track data for compositing.
+- Export MP4, PNG or EXR, including camera log formats (S-Log3, LogC3, V-Log, Apple Log, ACEScct) for grading, rendered by a native GPU engine that ships with the app.
 
 ## Install
 
@@ -26,6 +28,17 @@ You also need a map key. Either:
 
 Paste it under **Source** (left panel) or in **Settings** (gear icon or Ctrl+,). It stays on your computer and is never saved in project files.
 
+### Getting a Cesium ion token
+
+Cesium ion is the easiest option. It's free for personal and non-commercial use and needs no credit card.
+
+1. Sign up at [ion.cesium.com/signup](https://ion.cesium.com/signup).
+2. Open **Asset Depot**, search for **Google Photorealistic 3D Tiles** (asset 2275207) and click **Add to my assets**.
+3. Open **Access Tokens**. Use the **Default Token**, or click **Create token** and keep the default scopes (`assets:read`). Make sure the token can read all assets, or select the Google tiles asset.
+4. Copy the token (a long string starting with `eyJ`) and paste it into DCLScape. A token pasted into the Google key field is recognised, and the source switches to Cesium ion.
+
+Each shot streams many tiles, so keep an eye on your monthly usage under **Usage** in ion.
+
 ## User guide
 
 ### Layout
@@ -40,7 +53,7 @@ Paste it under **Source** (left panel) or in **Settings** (gear icon or Ctrl+,).
 
 Right-click the view to place things, set focus or the subject, key the camera and more.
 
-<img src="docs/images/context-menu.png" alt="Right-click menu over a rainstorm in the Chicago Loop, with raindrops on the lens" width="560">
+<img src="docs/images/context-menu.png" alt="Right-click menu over Lower Manhattan in the rain, seen from the Upper Bay" width="560">
 
 ### Make a shot
 
@@ -69,7 +82,7 @@ Use **Orbit** in the viewport toolbar to look around a subject with the mouse in
 
 **Simulation → Placed Birds & Aircraft:** click **Place flock** or **Place aircraft**, then click in the view. A live preview shows where it will go, its height and distance.
 
-<img src="docs/images/placing.png" alt="Placing an aircraft over the Golden Gate Bridge at golden hour: preview with height and distance" width="720">
+<img src="docs/images/placing.png" alt="A light aircraft placed off Liberty Island at golden hour, marked with its type and height" width="720">
 
 - Scroll to change height. Drag when placing an aircraft to aim it.
 - Shift-click to place several. Esc to stop.
@@ -91,6 +104,19 @@ Use **Orbit** in the viewport toolbar to look around a subject with the mouse in
 | Ctrl+S / Ctrl+Shift+S | Save / Save as |
 | Ctrl+O / Ctrl+N | Open / new project |
 | Ctrl+, | Settings |
+
+### Labels and outlines
+
+Right-click the view: **Add label here** or **Outline this building**. They stay pinned to the place as the camera moves, so they need no tracking in post. Edit them under **Output → Labels & Outlines**:
+
+- Text, second line, style (callout, pin, title), size and colours; when they appear and disappear (type a time or use the playhead) and how long they fade.
+- Outlines as a box or the building's own wireframe, with colour, width, dashes, glow, tinted faces and hiding behind nearer objects.
+- **Apply style to all** gives every label one house style.
+- Export burns them into MP4/PNG/JPEG, writes a transparent PNG pass, and can save **2D track data** (JSON/CSV: each label's position per frame) for Nuke or After Effects.
+
+### Rendering
+
+**Export** renders with the **native engine** by default: a separate GPU program that ships with the app, renders the map at full detail at any size and is much faster than the viewport after the first frame. The first frame downloads the map tiles it needs, so it takes longest. **Settings → Native render engine** sets how much memory and GPU memory a render may use. Choose **Browser** as the renderer if the engine has a problem.
 
 ### Projects
 

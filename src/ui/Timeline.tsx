@@ -314,13 +314,13 @@ export const Timeline: FC = () => {
         <span className="tc">{formatTimecode(ui.time, fps)} / {formatTimecode(duration, fps)}</span>
         <span className="sep" />
         <button onClick={() => jumpToKey(-1)} title="Previous camera key (↓)" aria-label="Previous camera key"><ChevronLeft size={14} /><Diamond size={10} /></button>
-        <button className={`keycam${onCamKey ? ' update' : ''}${onCamKey && runtime.poseOffKey ? ' pending' : ''}`} onClick={keyCameraPose} title={onCamKey ? 'Overwrite the camera key at the playhead with the current view (K)' : 'Key camera pose at playhead (K)'}><Diamond size={11} fill="currentColor" />{onCamKey ? 'Update Key' : 'Key Camera'}{onCamKey && runtime.poseOffKey && <i className="pending-dot" aria-label="view differs from key" />}</button>
+        <button className={`keycam${onCamKey ? ' update' : ''}${onCamKey && runtime.poseOffKey ? ' pending' : ''}`} onClick={keyCameraPose} title={onCamKey ? 'Overwrite the camera key at the playhead with the current view (K)' : 'Key camera pose at playhead (K)'}><Diamond size={11} fill="currentColor" /><span>{onCamKey ? 'Update' : 'Key'}<span className="lbl-long">{onCamKey ? ' Key' : ' Camera'}</span></span>{onCamKey && runtime.poseOffKey && <i className="pending-dot" aria-label="view differs from key" />}</button>
         <button onClick={() => jumpToKey(1)} title="Next camera key (↑)" aria-label="Next camera key"><Diamond size={10} /><ChevronRight size={14} /></button>
-        <button className={ui.autoKey ? 'on rec' : ''} onClick={() => setUI({ autoKey: !ui.autoKey })} title="Auto-key: record changes at the playhead"><Circle size={9} fill="currentColor" /> Auto-key</button>
+        <button className={ui.autoKey ? 'on rec' : ''} onClick={() => setUI({ autoKey: !ui.autoKey })} title="Auto-key: record changes at the playhead"><Circle size={9} fill="currentColor" /> <span>Auto<span className="lbl-long">-key</span></span></button>
         <span className="sep" />
         <button className={ui.timelineView === 'dopesheet' ? 'on' : ''} onClick={() => setUI({ timelineView: 'dopesheet' })}>Dopesheet</button>
         <button className={ui.timelineView === 'curves' ? 'on' : ''} onClick={() => setUI({ timelineView: 'curves' })}>Curves</button>
-        <button className={ui.timelineView === 'path' ? 'on' : ''} onClick={() => setUI({ timelineView: 'path' })}>Flight Path</button>
+        <button className={ui.timelineView === 'path' ? 'on' : ''} onClick={() => setUI({ timelineView: 'path' })}><span>Flight<span className="lbl-long">&nbsp;Path</span></span></button>
         <div className="spacer" />
         {ui.selectedKeys.length > 0 && (
           <>

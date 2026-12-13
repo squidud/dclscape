@@ -1,4 +1,5 @@
-import { Bird, Box, ChevronDown, ChevronRight, Circle, Eye, EyeOff, Move, Plane, Square, Tag, Trash2 } from 'lucide-react'
+import { Bird, Box, ChevronDown, ChevronRight, Circle, Copy, Eye, EyeOff, Move, Plane, Square, Tag, Trash2 } from 'lucide-react'
+import { fmtFocus, fmtHeight } from '../state/settings'
 import { placedLifeMenu, removePlacedLife } from './menus'
 import { useEffect, useState, type FC } from 'react'
 
@@ -20,8 +21,8 @@ import { LensThumb } from './LensModel'
 import { SPECIES, flockSizeRange, type PlacedLife } from '../sim/traffic'
 import { AIRCRAFT_TYPES, cancelPlacing, startPlacing } from './lifePlacement'
 import { groundStatus } from '../render/GroundTraffic'
-import { captureWireframe, removeAnnotation, updateAnnotation } from './annotationActions'
-import { outlineLook, type Annotation, type AnnotationStyle, type OutlineLook } from '../render/annotations'
+import { captureWireframe, duplicateAnnotation, removeAnnotation, updateAnnotation } from './annotationActions'
+import { LABEL_PRESETS, outlineLook, type Annotation, type AnnotationStyle, type OutlineLook } from '../render/annotations'
 
 export function useRuntime(): typeof runtime {
   const [, force] = useState(0)
@@ -188,14 +189,14 @@ const CameraTab: FC = () => {
           { value: 'manual', label: 'MF', title: 'Manual focus distance (keyframeable pulls)' },
           { value: 'infinity', label: '∞' },
         ]} />
-        <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => (v >= 1000 ? `${(v / 1000).toFixed(2)}km` : `${v.toFixed(1)}m`)} hint="Turning the focus ring switches to manual focus. Press F (or the Focus tool) and click the view to focus on a point; Ctrl+click works any time." onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
+        <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => fmtFocus(v)} hint="Turning the focus ring switches to manual focus. Press F (or the Focus tool) and click the view to focus on a point; Ctrl+click works any time." onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
         <div className="btn-row">
           <button className={ui.focusPick ? 'on' : ''} onClick={() => getState().setUI({ focusPick: !ui.focusPick })}>{ui.focusPick ? 'Click the view…' : 'Pick focus (F)'}</button>
           <button onClick={() => focusOnSubject()} title="Pull focus to the target subject">Focus on subject</button>
           {p.focusMode === 'auto' && (p.afPoint[0] !== 0 || p.afPoint[1] !== 0) && <button onClick={() => set(() => ({ afPoint: [0, 0] }), false)}>Centre AF</button>}
         </div>
         <DofBar />
-        <p className="hint">Focused at {rt.autoFocus >= 1000 ? `${(rt.autoFocus / 1000).toFixed(2)} km` : `${rt.autoFocus.toFixed(1)} m`} · HFOV {(rt.fovH * 180 / Math.PI).toFixed(1)}°{rt.sensorCrop ? ' · lens image circle smaller than sensor: cropping' : ''}</p>
+        <p className="hint">Focused at {fmtFocus(rt.autoFocus)} · HFOV {(rt.fovH * 180 / Math.PI).toFixed(1)}°{rt.sensorCrop ? ' · lens image circle smaller than sensor: cropping' : ''}</p>
       </Section>
       <Section title="Camera Position">
         <Segmented value={p.aimMode} onChange={m => {
@@ -207,7 +208,7 @@ const CameraTab: FC = () => {
         }} options={[{ value: 'free', label: 'Free Look' }, { value: 'target', label: 'Look at Target' }]} />
         <ParamRow id="lon" step={0.000001} format={v => v.toFixed(5) + '°'} />
         <ParamRow id="lat" step={0.000001} format={v => v.toFixed(5) + '°'} />
-        <ParamRow id="alt" min={-100} max={9000} step={0.5} format={v => `${v.toFixed(0)} m`} />
+        <ParamRow id="alt" min={-100} max={9000} step={0.5} format={v => fmtHeight(v)} />
         {p.aimMode === 'free' ? (
           <>
             <ParamRow id="heading" min={-180} max={180} step={0.1} />
@@ -217,14 +218,14 @@ const CameraTab: FC = () => {
           <>
             <ParamRow id="tLon" step={0.000001} format={v => v.toFixed(5) + '°'} />
             <ParamRow id="tLat" step={0.000001} format={v => v.toFixed(5) + '°'} />
-            <ParamRow id="tAlt" min={-100} max={9000} step={0.5} format={v => `${v.toFixed(0)} m`} />
+            <ParamRow id="tAlt" min={-100} max={9000} step={0.5} format={v => fmtHeight(v)} />
           </>
         )}
         <ParamRow id="roll" step={0.1} fine={0.08} hint="Drag to trim, hold Shift for smaller steps, or type an exact angle." />
         <div className="btnrow">
           <button className="primary" onClick={keyCameraPose}>◆ Key Camera</button>
         </div>
-        <p className="hint">AGL {rt.agl.toFixed(0)} m</p>
+        <p className="hint">AGL {fmtHeight(rt.agl)}</p>
       </Section>
     </>
   )
@@ -250,7 +251,7 @@ const LensTab: FC = () => {
       <Section title="Quick Adjust">
         <ParamRow id="focal" min={lens.focalMin} max={Math.max(lens.focalMax, lens.focalMin + 0.1)} step={0.1} log format={v => `${v.toFixed(1)}mm`} disabled={lens.focalMax <= lens.focalMin} />
         <ParamRow id="tstop" min={lens.tStopMin} max={Math.max(lens.tStopMax, lens.tStopMin + 0.01)} log step={0.1} format={v => `T${v.toFixed(1)}`} disabled={lens.tStopMax <= lens.tStopMin} hint={lens.tStopMax <= lens.tStopMin ? `Fixed-aperture lens (T${lens.tStopMin})` : undefined} onEdit={takeAperture} />
-        <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => (v >= 1000 ? `${(v / 1000).toFixed(2)}km` : `${v.toFixed(1)}m`)} hint="Turning the focus ring switches to manual focus. Ctrl+click the view to focus on a point." onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
+        <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => fmtFocus(v)} hint="Turning the focus ring switches to manual focus. Ctrl+click the view to focus on a point." onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
       </Section>
       {(lens.tiltMax != null || lens.shiftMax != null) && (
         <Section title="Tilt & Shift">
@@ -271,6 +272,7 @@ const LensTab: FC = () => {
         </Row>
         <Row label="Dirt strength"><Slider value={p.dirtAmount} reset={DEF.dirtAmount} min={0} max={2} onChange={v => set(() => ({ dirtAmount: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>
         {p.dirt === 'raindrops' && <Row label="Drop amount" hint="How many raindrops are on the glass. Heavier rain adds more."><Slider value={p.dropAmount} reset={DEF.dropAmount} min={0} max={1} onChange={v => set(() => ({ dropAmount: v }), false)} format={v => `${Math.round(v * 100)}%`} /></Row>}
+        {p.dirt === 'raindrops' && <Row label="Drop speed" hint="How fast drops land and run down the glass. 1× is real time."><Slider value={p.dropSpeed ?? 1} reset={1} min={0} max={4} onChange={v => set(() => ({ dropSpeed: v }), false)} format={v => v === 0 ? 'Frozen' : `${v.toFixed(2)}×`} /></Row>}
       </Section>
     </>
   )
@@ -474,7 +476,8 @@ const GroundTrafficSection: FC = () => {
 
 // Labels, callouts, titles and building boxes drawn into the render, anchored in the scene
 const STYLES: { value: AnnotationStyle; label: string }[] = [
-  { value: 'callout', label: 'Callout' }, { value: 'pin', label: 'Pin' }, { value: 'title', label: 'Title' },
+  { value: 'callout', label: 'Callout' }, { value: 'tag', label: 'Tag (no box)' }, { value: 'data', label: 'Data callout (underline)' },
+  { value: 'bracket', label: 'Brackets' }, { value: 'pin', label: 'Pin' }, { value: 'mappin', label: 'Map pin' }, { value: 'title', label: 'Title' },
 ]
 const DASHES: { value: OutlineLook['dash']; label: string }[] = [{ value: 'solid', label: 'Solid' }, { value: 'dashed', label: 'Dashed' }, { value: 'dotted', label: 'Dotted' }]
 /** an outline's appearance; "Make default" sets the project's default for every outline without its own */
@@ -495,7 +498,7 @@ const OutlineLookRows: FC<{ a: Annotation }> = ({ a }) => {
     {(a.outline ?? 'box') === 'box' && <Row label="Tint faces" hint="Fill the box's sides and top with the line colour"><Slider value={look.fill} min={0} max={0.8} step={0.01} onChange={v => put({ fill: v }, false)} format={v => `${Math.round(v * 100)}%`} /></Row>}
   </>
 }
-const OUTLINES: { value: 'box' | 'wire'; label: string }[] = [{ value: 'box', label: 'Box' }, { value: 'wire', label: 'Wireframe' }]
+const OUTLINES: { value: 'box' | 'wire' | 'simple'; label: string }[] = [{ value: 'box', label: 'Box' }, { value: 'simple', label: 'Main edges' }, { value: 'wire', label: 'Wireframe' }]
 const LabelsSection: FC = () => {
   const list = useStore(s => s.project.annotations) ?? []
   const burn = useStore(s => s.project.labelsBurn ?? true)
@@ -517,27 +520,41 @@ const LabelsSection: FC = () => {
             <span className="life-badge">{a.kind === 'box' ? <Box size={11} /> : <Tag size={11} />}</span>
             <div className="grow"><input aria-label="Label text" value={a.text} onChange={e => updateAnnotation(a.id, { text: e.target.value }, false)} /></div>
             <button className="icon" title={a.hidden === true ? 'Show' : 'Hide'} onClick={() => updateAnnotation(a.id, { hidden: a.hidden !== true })}>{a.hidden === true ? <EyeOff size={14} /> : <Eye size={14} />}</button>
+            <button className="icon" title="Duplicate" onClick={() => duplicateAnnotation(a.id)}><Copy size={14} /></button>
             <button className="icon" title="Remove" onClick={() => removeAnnotation(a.id)}><Trash2 size={14} /></button>
           </div>
           {open[a.id] !== false && <>
           <Row label="Second line"><input aria-label="Second line" value={a.sub} placeholder="optional" onChange={e => updateAnnotation(a.id, { sub: e.target.value }, false)} /></Row>
-          <Row label="Style"><Segmented value={a.style} onChange={v => updateAnnotation(a.id, { style: v as AnnotationStyle })} options={STYLES} /></Row>
-          {list.length > 1 && <Row label=" " hint="Give every label and outline this one's text style, fade and outline look (house style)"><button onClick={() => { for (const b of list) if (b.id !== a.id) updateAnnotation(b.id, { style: a.style, fade: a.fade, ...(a.look != null && b.box != null ? { look: { ...a.look } } : {}) }) }}>Apply style to all</button></Row>}
+          {a.kind === 'label' && <Row label="Look" hint="One click sets the style, size and colours"><div className="btnrow tight wrap">{LABEL_PRESETS.map(pr => <button key={pr.id} title={pr.hint} onClick={() => updateAnnotation(a.id, pr.look)}>{pr.name}</button>)}</div></Row>}
+          <Row label="Style"><Select value={a.style} onChange={v => updateAnnotation(a.id, { style: v as AnnotationStyle })} options={STYLES} /></Row>
+          <Row label="Move text" hint="Move the text away from its point (the leader follows), in parts of the frame height. Double-click to centre."><div className="btnrow tight grow2">
+            <Slider value={a.offset?.[0] ?? 0} reset={0} min={-0.5} max={0.5} step={0.005} onChange={v => updateAnnotation(a.id, { offset: [v, a.offset?.[1] ?? 0] }, false)} format={v => `↔ ${Math.round(v * 100)}%`} />
+            <Slider value={a.offset?.[1] ?? 0} reset={0} min={-0.5} max={0.5} step={0.005} onChange={v => updateAnnotation(a.id, { offset: [a.offset?.[0] ?? 0, v] }, false)} format={v => `↕ ${Math.round(v * 100)}%`} />
+          </div></Row>
+          <Row label="Text size"><Slider value={a.textSize ?? 1} reset={1} min={0.5} max={3} log step={0.01} onChange={v => updateAnnotation(a.id, { textSize: v }, false)} format={v => `${Math.round(v * 100)}%`} /></Row>
+          <Row label="Text colours" hint="Text, and the box behind it (callout and pin styles)">
+            <div className="btnrow tight">
+              <input type="color" aria-label="Text colour" value={a.textColor ?? '#ffffff'} onChange={e => updateAnnotation(a.id, { textColor: e.target.value }, false)} />
+              <input type="color" aria-label="Box colour" value={a.boxColor ?? '#0c0e12'} onChange={e => updateAnnotation(a.id, { boxColor: e.target.value }, false)} />
+              {(a.textColor != null || a.boxColor != null) && <button onClick={() => updateAnnotation(a.id, { textColor: undefined, boxColor: undefined })}>Reset</button>}
+            </div>
+          </Row>
+          {list.length > 1 && <Row label=" " hint="Give every label and outline this one's text style, size, colours, fade and outline look (house style)"><button onClick={() => { for (const b of list) if (b.id !== a.id) updateAnnotation(b.id, { style: a.style, fade: a.fade, textSize: a.textSize, textColor: a.textColor, boxColor: a.boxColor, ...(a.look != null && b.box != null ? { look: { ...a.look } } : {}) }) }}>Apply style to all</button></Row>}
           <Row label="Shown from">
-            <div className="btnrow tight"><span className="mono">{a.t0 == null ? 'start' : formatTime(a.t0)}</span><button onClick={() => updateAnnotation(a.id, { t0: getState().ui.time })}>Playhead</button>{a.t0 != null && <button onClick={() => updateAnnotation(a.id, { t0: null })}>Clear</button>}</div>
+            <div className="btnrow tight"><TimeField value={a.t0} empty="start" onChange={v => updateAnnotation(a.id, { t0: v })} /><button onClick={() => updateAnnotation(a.id, { t0: getState().ui.time })}>Playhead</button>{a.t0 != null && <button onClick={() => updateAnnotation(a.id, { t0: null })}>Clear</button>}</div>
           </Row>
           <Row label="Until">
-            <div className="btnrow tight"><span className="mono">{a.t1 == null ? 'end' : formatTime(a.t1)}</span><button onClick={() => updateAnnotation(a.id, { t1: getState().ui.time })}>Playhead</button>{a.t1 != null && <button onClick={() => updateAnnotation(a.id, { t1: null })}>Clear</button>}</div>
+            <div className="btnrow tight"><TimeField value={a.t1} empty="end" onChange={v => updateAnnotation(a.id, { t1: v })} /><button onClick={() => updateAnnotation(a.id, { t1: getState().ui.time })}>Playhead</button>{a.t1 != null && <button onClick={() => updateAnnotation(a.id, { t1: null })}>Clear</button>}</div>
           </Row>
-          {a.box != null && <Row label="Outline" hint="Box: a box around the building's footprint. Wireframe: the edges of the building's own 3D model."><Segmented value={a.outline ?? 'box'} onChange={v => { if (v === 'wire' && a.box?.wire == null) void captureWireframe(a.id); else updateAnnotation(a.id, { outline: v as 'box' | 'wire' }) }} options={OUTLINES} /></Row>}
-          {a.box != null && a.outline === 'wire' && <>
+          {a.box != null && <Row label="Outline" hint="Box: a box around the building's footprint. Main edges: the roof lines, setbacks and corners of the building's 3D model. Wireframe: all its sharp edges."><Segmented value={a.outline ?? 'box'} onChange={v => { if (v !== 'box' && a.box?.wire == null) void captureWireframe(a.id, v as 'wire' | 'simple'); else updateAnnotation(a.id, { outline: v as 'box' | 'wire' | 'simple' }) }} options={OUTLINES} /></Row>}
+          {a.box != null && (a.outline === 'wire' || a.outline === 'simple') && <>
             <Row label="Edges" hint="Only edges where the model's faces meet at more than this angle. Lower shows more of the mesh."><Slider value={a.wireAngle ?? 25} min={0} max={80} step={1} onChange={v => updateAnnotation(a.id, { wireAngle: v }, false)} format={v => `> ${Math.round(v)}°`} /></Row>
-            <Row label="Model" hint="Captured from the building's 3D model at full map detail (loaded for the capture, wherever the view is). Recapture if the map changed."><div className="btnrow tight"><span className="mono">{Math.round((a.box.wire?.seg.length ?? 0) / 7).toLocaleString()} edges</span><button onClick={() => void captureWireframe(a.id)}>Recapture</button></div></Row>
+            <Row label="Model" hint="Captured from the building's 3D model at full map detail (loaded for the capture, wherever the view is). Recapture if the map changed."><div className="btnrow tight"><span className="mono">{Math.round((a.box.wire?.seg.length ?? 0) / 7).toLocaleString()} edges</span><button onClick={() => void captureWireframe(a.id, a.outline === 'simple' ? 'simple' : 'wire')}>Recapture</button></div></Row>
           </>}
           {a.box != null && <OutlineLookRows a={a} />}
           {a.box != null && <Row label="Behind objects" hint="Hide the lines wherever something in the scene is in front of them (including the building itself), so the outline looks drawn into the space."><Toggle value={a.occlude ?? false} onChange={b => updateAnnotation(a.id, { occlude: b })} /></Row>}
           <Row label="Fade" hint="Fade in before 'Shown from' and out after 'Until'. 0 cuts."><Slider value={a.fade ?? 0.25} reset={0.25} min={0} max={2} step={0.05} onChange={v => updateAnnotation(a.id, { fade: v }, false)} format={v => (v < 0.01 ? 'Cut' : `${v.toFixed(2)} s`)} /></Row>
-          {a.box != null && (a.outline ?? 'box') === 'box' && <Row label="Box height"><Slider value={a.box.top - a.box.base} min={3} max={600} log onChange={v => updateAnnotation(a.id, { box: { ...a.box!, top: a.box!.base + v }, alt: a.box!.base + v }, false)} format={v => `${Math.round(v)} m`} /></Row>}
+          {a.box != null && (a.outline ?? 'box') === 'box' && <Row label="Box height"><Slider value={a.box.top - a.box.base} min={3} max={600} log onChange={v => updateAnnotation(a.id, { box: { ...a.box!, top: a.box!.base + v }, alt: a.box!.base + v }, false)} format={v => fmtHeight(v)} /></Row>}
           </>}
         </div>
       ))}
@@ -575,7 +592,7 @@ const PlacedLifeSection: FC = () => {
             <button className="icon" title="Remove" onClick={() => remove(l.id)}><Trash2 size={14} /></button>
           </div>
           <Row label="Height">
-            <Slider value={l.height} min={l.kind === 'birds' ? 2 : 30} max={l.kind === 'birds' ? 400 : 13000} log onChange={v => update(l.id, { height: v })} format={v => `${Math.round(v)} m`} />
+            <Slider value={l.height} min={l.kind === 'birds' ? 2 : 30} max={l.kind === 'birds' ? 400 : 13000} log onChange={v => update(l.id, { height: v })} format={v => fmtHeight(v)} />
           </Row>
           {l.kind === 'birds' && (
             <Row label="Flock size">
@@ -596,6 +613,21 @@ const PlacedLifeSection: FC = () => {
       ))}
     </Section>
   )
+}
+
+/** a time typed as m:ss.s or seconds; empty clears it */
+const TimeField: FC<{ value: number | null; empty: string; onChange: (v: number | null) => void }> = ({ value, empty, onChange }) => {
+  const [text, setText] = useState<string | null>(null)
+  const commit = (): void => {
+    if (text == null) return
+    const t = text.trim()
+    setText(null)
+    if (t === '') { onChange(null); return }
+    const m = /^(?:(\d+):)?(\d+(?:\.\d*)?)$/.exec(t)
+    if (m != null) onChange((m[1] != null ? parseInt(m[1]) * 60 : 0) + parseFloat(m[2]))
+  }
+  return <input className="mono" style={{ width: 64 }} aria-label="Time" placeholder={empty} value={text ?? (value == null ? '' : formatTime(value))}
+    onFocus={e => e.currentTarget.select()} onChange={e => setText(e.target.value)} onBlur={commit} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setText(null) }} />
 }
 
 function formatTime(t: number): string {

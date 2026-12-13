@@ -62,6 +62,8 @@ export interface Runtime {
    * camera then has a view offset for that piece and no effects run.
    */
   exportRegion: { x: number; y: number; w: number; h: number } | null
+  /** the camera renders this much wider than the frame for the lens model (lensFill), set by CameraRig */
+  lensFill: number
   /** export in pieces is on for this frame: autofocus moves only when the exporter says so */
   regionExport: boolean
   /** export in pieces: shot time to advance focus by on the next step (Infinity = snap) */
@@ -117,6 +119,7 @@ export const runtime: Runtime = {
   ignoreClickUntil: 0,
   exportClouds: 'high',
   exportRegion: null,
+  lensFill: 1,
   regionExport: false,
   focusAdaptDt: 0,
   splat: { box: null, count: 0, state: 'none', error: '' },

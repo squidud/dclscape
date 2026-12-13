@@ -22,6 +22,7 @@ import { applyPreset, goToLocation } from './LeftPanel'
 import type { Location } from '../lib/locations'
 import { keyCameraPose } from './RightPanel'
 import { addLabelAt, outlineBuildingAt } from './annotationActions'
+import { viewNdc } from '../render/AnnotationLayer'
 
 type Pt = { clientX: number; clientY: number; target?: EventTarget | null; preventDefault?: () => void; stopPropagation?: () => void }
 
@@ -146,7 +147,8 @@ export function noteViewportPointer(e: React.PointerEvent): void { if (e.button 
 
 function ndcOf(el: HTMLElement, x: number, y: number): Vector2 {
   const r = el.getBoundingClientRect()
-  return new Vector2(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1)
+  // through the lens: the camera's NDC of what is drawn under the cursor
+  return viewNdc(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1)
 }
 
 export function viewportMenu(e: React.MouseEvent<HTMLElement>): void {

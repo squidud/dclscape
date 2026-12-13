@@ -1,0 +1,145 @@
+// Scripted, frame-exact screen recordings of the editor for the trailer/demo.
+//
+//   node record.mjs <script.mjs> <outDir> [--show] [--keep-png]
+//
+// Then POST the sandbox project to 127.0.0.1:5301/storage from a page that has it
+// (as for daemon.mjs). Never the user's live project.
+//
+// The app's render loop is stopped and stepped one frame at a time on a fixed clock
+// (as the exporter does), so motion is perfectly even however long each frame takes to
+// capture. A drawn cursor shows where the scripted mouse is (headless Chrome has none).
+// Frames go to <outDir>/frames, then ffmpeg joins them into <outDir>/<name>.mp4
+// (H.264 4:4:4, CRF 8: visually lossless, so the edit can punch in).
+//
+// A script module exports default { name, fps, width, height, scale, duration, setup, steps }:
+//   width x height  CSS pixels of the page; scale = device pixels per CSS pixel
+//                   (1920x1080 at 2 = a 3840x2160 recording)
+//   setup(app)      runs before recording: app.eval(js), app.settle(maxS, extraMs)
+//   steps           [{ at: seconds, ...action }], actions:
+//     move:  target, dur        glide the cursor to target
+//     click: target?, dur?      glide there (if given) and click
+//     drag:  [from, to], dur    press at from, glide to to, release
+//     eval:  'js'               run once at `at`
+//     key:   'Escape'           press a key
+//   target: [x, y] (CSS px) | { text: 'Export' } (a button/tab/label showing that text)
+//           | { sel: 'css selector' } | { slider: 'Row label', frac?: 0..1, dx?: px } (a slider's thumb, or a point on its
+//           track; dx moves on from there: drag sliders like time of day move 100 px an hour)
+//           | { canvas: [fx, fy] } (a point in the viewport, 0..1)
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { screenshot } from './cdp.mjs'
+import { openApp, receiveStorage, settle } from './session.mjs'
+
+const [scriptPath, outDir] = process.argv.slice(2).filter(a => !a.startsWith('--'))
+if (scriptPath == null || outDir == null) { console.error('usage: node record.mjs <script.mjs> <outDir> [--show] [--keep-png]'); process.exit(1) }
+const S = (await import(pathToFileURL(resolve(scriptPath)).href)).default
+const fps = S.fps ?? 30, W = S.width ?? 1920, H = S.height ?? 1080, scale = S.scale ?? 2
+const frames = join(outDir, 'frames')
+rmSync(frames, { recursive: true, force: true }); mkdirSync(frames, { recursive: true })
+
+const storage = await receiveStorage()
+const c = await openApp(storage, { width: W, height: H, scale, headless: !process.argv.includes('--show') })
+const app = { eval: js => c.evaluate(js), settle: (m, e) => settle(c, m, e) }
+await S.setup?.(app)
+
+// the drawn cursor and click ring, above everything, never catching the mouse
+await c.evaluate(`(() => {
+  const d = document.createElement('div'); d.id = '__reccur'
+  d.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none'
+  d.innerHTML = '<div id="__recring" style="position:absolute;left:-18px;top:-18px;width:36px;height:36px;border-radius:50%;border:2px solid rgba(255,255,255,.9);box-shadow:0 0 6px rgba(0,0,0,.5);opacity:0"></div>'
+    + '<svg width="22" height="26" viewBox="0 0 22 26" style="position:absolute;left:-2px;top:-2px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.6))"><path d="M2 2 L2 21 L7 16.5 L10.5 24 L14 22.5 L10.5 15 L17 15 Z" fill="#fff" stroke="#111" stroke-width="1.4" stroke-linejoin="round"/></svg>'
+  document.body.appendChild(d)
+  window.__rec = (x, y, ring) => {
+    d.style.transform = 'translate(' + x + 'px,' + y + 'px)'
+    const r = document.getElementById('__recring')
+    r.style.opacity = ring == null ? 0 : String(1 - ring)
+    r.style.transform = 'scale(' + (ring == null ? 1 : 0.5 + ring) + ')'
+  }
+})()`)
+
+/** where a target is, in CSS pixels */
+async function where(t) {
+  if (Array.isArray(t)) return t
+  return JSON.parse(await c.evaluate(`(() => {
+    const t = ${JSON.stringify(t)}
+    const mid = r => [r.left + r.width / 2, r.top + r.height / 2]
+    const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 }
+    let p = null
+    if (t.canvas) { const r = document.querySelector('.viewport-frame').getBoundingClientRect(); p = [r.left + t.canvas[0] * r.width, r.top + t.canvas[1] * r.height] }
+    else if (t.sel) { const e = [...document.querySelectorAll(t.sel)].find(vis); if (e) p = mid(e.getBoundingClientRect()) }
+    else if (t.slider) {
+      const row = [...document.querySelectorAll('.row')].find(r => vis(r) && r.querySelector('.row-label')?.textContent.trim() === t.slider)
+      const inp = row?.querySelector('input[type=range]')
+      if (inp) { const r = inp.getBoundingClientRect(), f = t.frac ?? parseFloat(inp.value), k = 8; p = [r.left + k + f * (r.width - 2 * k) + (t.dx ?? 0), r.top + r.height / 2] }
+    } else if (t.text) {
+      const all = [...document.querySelectorAll('button, [role=tab], [role=menuitem], label, a, span, b')].filter(vis)
+      const e = all.find(e => e.textContent.trim() === t.text) ?? all.find(e => e.textContent.trim().startsWith(t.text))
+      if (e) p = mid(e.getBoundingClientRect())
+    }
+    return JSON.stringify(p)
+  })()`)) ?? (() => { throw new Error(`target not found: ${JSON.stringify(t)}`) })()
+}
+
+const ease = x => x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2
+const mouse = (type, x, y, buttons = 0) => c.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? (buttons ? 'left' : 'none') : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1 })
+
+let cur = [W / 2, H / 2], down = 0, glide = null, ringAt = null
+const steps = [...S.steps].sort((a, b) => a.at - b.at)
+let next = 0
+const total = Math.round((S.duration ?? (steps.at(-1)?.at ?? 0) + 2) * fps)
+
+await c.evaluate(`window.__dcl.r3f.current.setFrameloop('never')`)
+let clock = await c.evaluate('performance.now()')
+const t0 = Date.now()
+try {
+  for (let f = 0; f < total; f++) {
+    const t = f / fps
+    // start the steps due by now
+    while (next < steps.length && steps[next].at <= t + 1e-9) {
+      const s = steps[next++]
+      if (s.eval != null) await c.evaluate(s.eval)
+      if (s.key != null) for (const type of ['keyDown', 'keyUp']) await c.send('Input.dispatchKeyEvent', { type, key: s.key, code: s.key, windowsVirtualKeyCode: s.key === 'Escape' ? 27 : s.key === 'Enter' ? 13 : 0 })
+      if (s.move != null) glide = { from: cur, to: await where(s.move), t0: t, dur: s.dur ?? 0.8, end: null }
+      if (s.click !== undefined) {
+        const to = s.click === true || s.click == null ? cur : await where(s.click)
+        glide = { from: cur, to, t0: t, dur: s.click === true ? 0 : (s.dur ?? 0.7), end: 'click' }
+      }
+      if (s.drag != null) {
+        const [a, b] = [await where(s.drag[0]), await where(s.drag[1])]
+        cur = a; await mouse('mouseMoved', ...a); await mouse('mousePressed', ...a, 1); down = 1; ringAt = t
+        glide = { from: a, to: b, t0: t, dur: s.dur ?? 1.5, end: 'release' }
+      }
+    }
+    // move the cursor along its glide
+    if (glide != null) {
+      const k = glide.dur > 0 ? Math.min(1, (t - glide.t0) / glide.dur) : 1, e = ease(k)
+      cur = [glide.from[0] + (glide.to[0] - glide.from[0]) * e, glide.from[1] + (glide.to[1] - glide.from[1]) * e]
+      await mouse('mouseMoved', ...cur, down)
+      if (k >= 1) {
+        if (glide.end === 'click') { await mouse('mousePressed', ...cur, 1); await mouse('mouseReleased', ...cur, 0); ringAt = t }
+        if (glide.end === 'release') { await mouse('mouseReleased', ...cur, 0); down = 0 }
+        glide = null
+      }
+    }
+    const ring = ringAt != null && t - ringAt < 0.35 ? (t - ringAt) / 0.35 : null
+    // let React commit what the input did, then draw one frame of the scene on the fixed clock
+    clock += 1000 / fps
+    await c.evaluate(`(async () => { window.__rec(${cur[0]}, ${cur[1]}, ${ring}); await new Promise(r => requestAnimationFrame(() => r())); window.__dcl.runtime.advance(${clock}); await new Promise(r => requestAnimationFrame(() => r())) })()`)
+    writeFileSync(join(frames, `f${String(f).padStart(5, '0')}.png`), await screenshot(c, 'png'))
+    if (f % fps === 0) console.log(`frame ${f} / ${total} · ${((Date.now() - t0) / 1000).toFixed(0)} s`)
+  }
+} finally {
+  try { await c.evaluate(`window.__dcl.r3f.current.setFrameloop('always')`) } catch { /* closed */ }
+  await c.close()
+}
+
+const mp4 = join(outDir, `${S.name ?? 'recording'}.mp4`)
+const ff = spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-framerate', String(fps), '-i', join(frames, 'f%05d.png'), '-c:v', 'libx264', '-preset', 'slow', '-crf', '8', '-pix_fmt', 'yuv444p', '-movflags', '+faststart', mp4], { stdio: 'inherit' })
+if (ff.status !== 0) console.error('ffmpeg failed; the frames are in', frames)
+else {
+  console.log('saved', mp4)
+  if (!process.argv.includes('--keep-png')) rmSync(frames, { recursive: true, force: true })
+}
+process.exit(0)

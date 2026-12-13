@@ -177,6 +177,37 @@ export function hexToRgb(hex: string): [number, number, number] {
   return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]
 }
 
+/** lateral chromatic aberration the camera pass applies for this lens */
+export function lensCa(l: LensSpec): number {
+  return l.chromaticAberration * (1.4 - l.sharpness * 0.6)
+}
+
+/**
+ * Overscan a lens needs (1 = none): how much wider than the frame the scene must be
+ * rendered so the lens model (CameraPass distort(): barrel, anamorphic mumps, and the
+ * colour fringe's radial scale) never samples outside it. Without it the edge pixels
+ * repeat in a smeared strip along the sides. The extra field is rendered, not cropped,
+ * so the focal length and the framing at the centre stay as set.
+ */
+export function lensFill(distortion: number, mumps: number, ca: number, aspect: number): number {
+  if (distortion <= 0 && mumps <= 0 && ca <= 0) return 1
+  const grow = 1 + Math.abs(ca) * 0.004
+  let m = 0
+  const N = 48
+  for (let i = 0; i <= N; i++) {
+    const t = i / N
+    for (const [u, v] of [[t, 0], [t, 1], [0, t], [1, t]]) {
+      const px = (u - 0.5) * aspect, py = v - 0.5
+      const r2 = px * px + py * py
+      const f = 1 + distortion * 0.12 * r2 - distortion * 0.03 * r2 * r2
+      const sx = px * f / aspect, sy = py * f * (1 + mumps * 0.08 * px * px)
+      m = Math.max(m, Math.abs(sx) * grow, Math.abs(sy) * grow)
+    }
+  }
+  // to the last half texel of a 4K frame, as sampleScene() clamps
+  return Math.max(1, m / 0.4995)
+}
+
 /** Image circle of a lens: what sensor size it was designed to cover. */
 export function lensCoverage(l: LensSpec): number {
   if (l.coverage != null) return l.coverage

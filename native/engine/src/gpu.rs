@@ -168,6 +168,7 @@ pub struct CameraFrame {
     pub wb: [f64; 3],
     pub distortion: f64,
     pub mumps: f64,
+    pub lens_fill: f64,
     pub ca: f64,
     pub vignette: f64,
     pub lens_contrast: f64,
@@ -277,6 +278,12 @@ pub struct Gpu {
     depth_pipeline: wgpu::RenderPipeline,
     accum_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
+    preview_pipeline: wgpu::RenderPipeline,
+    /// live render view: where to write it (out_dir/preview.jpg; None = off) and when it was last written
+    pub preview_path: Option<String>,
+    preview_at: Option<std::time::Instant>,
+    /// what the engine is on, for the live view's caption (e.g. "frame 3 · piece 1 / 2")
+    pub preview_label: String,
     /// lights one sub-frame's G-buffer (atmosphere.wgsl) and adds it into the frame
     light_pipeline: wgpu::RenderPipeline,
     light_layout: wgpu::BindGroupLayout,
@@ -406,6 +413,23 @@ var<push_constant> apc: AccumPc;
 @fragment fn fs_final(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
   let c = textureLoad(src, vec2<i32>(floor(p.xy)), 0);
   return vec4<f32>(c.rgb, 1.0);
+}
+// live render view: the accumulation so far, shrunk (offset.x source pixels per pixel, 2x2
+// taps), each pixel divided by the weight it has so far, with a plain highlight roll-off
+@fragment fn fs_preview(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+  let k = apc.offset.x;
+  let d = vec2<i32>(textureDimensions(src)) - 1;
+  var sum = vec4<f32>(0.0);
+  for (var j = 0; j < 2; j++) {
+    for (var i = 0; i < 2; i++) {
+      let q = (floor(p.xy) + (vec2<f32>(f32(i), f32(j)) + 0.5) * 0.5) * k;
+      sum += textureLoad(src, clamp(vec2<i32>(q), vec2<i32>(0), d), 0);
+    }
+  }
+  let a = sum.a * 0.25;
+  if (a <= 1e-6) { return vec4<f32>(0.05, 0.05, 0.06, 1.0); }
+  let c = max(sum.rgb * 0.25 / a, vec3<f32>(0.0)) * apc.weight;
+  return vec4<f32>(c / (1.0 + c), 1.0);
 }
 "#;
 
@@ -544,6 +568,7 @@ impl Gpu {
         };
         let accum_pipeline = full("fs_accum", wgpu::TextureFormat::Rgba16Float, Some(add));
         let final_pipeline = full("fs_final", wgpu::TextureFormat::Rgba8UnormSrgb, None);
+        let preview_pipeline = full("fs_preview", wgpu::TextureFormat::Rgba8UnormSrgb, None);
         let clouds = crate::clouds::Clouds::new(&device, &queue);
         let (light_pipeline, star_pipeline, light_layout, luts, lut_sampler, atmos_buf) = Self::make_light(&device, &queue, add, &clouds.layout_light);
         let shadow_views = [0, 1].map(|_| device.create_texture(&wgpu::TextureDescriptor {
@@ -570,7 +595,7 @@ impl Gpu {
         let view_z = tex2d(width, height, wgpu::TextureFormat::Rgba32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
         let frame_readback = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (padded_row(width * 4) * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         Ok(Gpu {
-            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
+            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, preview_pipeline, preview_path: None, preview_at: None, preview_label: String::new(), light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
             targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, fixed: std::sync::atomic::AtomicU64::new(0), draws: 0, clock: 0, origin: DVec3::ZERO,
         })
     }
@@ -931,7 +956,7 @@ impl Gpu {
             a1: [c.ca as f32, c.vignette as f32, c.lens_contrast as f32, c.halation as f32],
             wb: [c.wb[0] as f32, c.wb[1] as f32, c.wb[2] as f32, c.diff_blur as f32],
             a2: [c.rs_skew[0] as f32, c.rs_skew[1] as f32, 1.0 / w, 1.0 / h],
-            g0: [g[0] as f32, g[1] as f32, g[2] as f32, 0.0],
+            g0: [g[0] as f32, g[1] as f32, g[2] as f32, if c.lens_fill > 0.0 { c.lens_fill as f32 } else { 1.0 }],
             g1: [g[3] as f32, g[4] as f32, g[5] as f32, 0.0],
             g2: [g[6] as f32, g[7] as f32, g[8] as f32, 0.0],
             b0: [c.grain as f32, (w / 2400.0).max(1.0), c.sharpen as f32, c.time as f32],
@@ -1263,6 +1288,7 @@ impl Gpu {
                 rp.draw(0..4, 0..*ns);
             }
             self.queue.submit([enc.finish()]);
+            self.maybe_preview(&format!("sub-frame {} / {}", s + 1, n));
             if id_samples.contains(&s) {
                 let mut last = 0u32;
                 self.read_target(pw, ph, false, |_, row| {
@@ -1387,6 +1413,65 @@ impl Gpu {
 
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
+    }
+
+    /// Live render view: at most twice a second, the frame so far shrunk to 640 px wide, written
+    /// as preview.jpg (via a temporary file) with the stage in preview.txt, for the app to show.
+    /// Costs a small GPU pass and a 1 MB readback.
+    pub fn maybe_preview(&mut self, stage: &str) {
+        let Some(path) = self.preview_path.clone() else { return };
+        if self.preview_at.is_some_and(|t| t.elapsed().as_secs_f64() < 0.5) { return; }
+        self.preview_at = Some(std::time::Instant::now());
+        let pw = 640u32.min(self.width);
+        let ph = ((self.height as f64 * pw as f64 / self.width as f64).round() as u32).max(1);
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("preview"), size: wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+        });
+        let row = padded_row(pw * 4);
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * ph) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let accum_view = self.accum.create_view(&Default::default());
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.one_tex_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&accum_view) }] });
+        let tv = tex.create_view(&Default::default());
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &tv, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
+            rp.set_pipeline(&self.preview_pipeline);
+            rp.set_bind_group(0, &bind, &[]);
+            rp.set_push_constants(wgpu::ShaderStages::FRAGMENT, 0, bytemuck::bytes_of(&AccumPc { offset: [self.width as f32 / pw as f32, 0.0], weight: 1.0, _pad: 0.0 }));
+            rp.draw(0..3, 0..1);
+        }
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(ph) } },
+            wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        self.wait();
+        let mut rgb = Vec::with_capacity((pw * ph * 3) as usize);
+        {
+            let data = slice.get_mapped_range();
+            for y in 0..ph {
+                let o = (y * row) as usize;
+                for px in data[o..o + (pw * 4) as usize].chunks_exact(4) { rgb.extend_from_slice(&px[..3]); }
+            }
+        }
+        buf.unmap();
+        let stage = if self.preview_label.is_empty() { stage.to_string() } else { format!("{} · {stage}", self.preview_label) };
+        // encode and write off the render thread
+        std::thread::spawn(move || {
+            let tmp = format!("{path}.tmp");
+            let ok = std::fs::File::create(&tmp).ok().and_then(|f| {
+                let mut w = std::io::BufWriter::new(f);
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut w, 80).encode(&rgb, pw, ph, image::ExtendedColorType::Rgb8).ok()
+            });
+            if ok.is_some() {
+                let _ = std::fs::rename(&tmp, &path);
+                let _ = std::fs::write(format!("{path}.txt"), stage);
+            }
+        });
     }
 
     pub fn wait(&self) {

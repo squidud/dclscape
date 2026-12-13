@@ -33,6 +33,49 @@ fn save_state(app: tauri::AppHandle, text: String) -> Result<(), String> {
   std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
 }
 
+/// OpenStreetMap data, kept for good: every area downloaded from the public
+/// Overpass servers is stored here (one JSON file per area) and never fetched
+/// again, so the shared servers are asked as rarely as possible.
+fn osm_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+  Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("osm"))
+}
+/// a store name: letters, digits, '_', '-', '.', at most 120 characters, no path parts
+fn osm_name_ok(name: &str) -> bool {
+  !name.is_empty() && name.len() <= 120 && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+}
+
+#[tauri::command]
+fn osm_read(app: tauri::AppHandle, name: String) -> Result<Option<String>, String> {
+  if !osm_name_ok(&name) { return Err("bad name".into()); }
+  match std::fs::read_to_string(osm_dir(&app)?.join(&name)) {
+    Ok(text) => Ok(Some(text)),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(e) => Err(e.to_string()),
+  }
+}
+
+#[tauri::command]
+fn osm_write(app: tauri::AppHandle, name: String, text: String) -> Result<(), String> {
+  if !osm_name_ok(&name) { return Err("bad name".into()); }
+  let dir = osm_dir(&app)?;
+  std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+  let path = dir.join(&name);
+  let tmp = dir.join(format!("{name}.tmp"));
+  std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+  std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn osm_names(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+  let dir = osm_dir(&app)?;
+  let rd = match std::fs::read_dir(&dir) {
+    Ok(r) => r,
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+    Err(e) => return Err(e.to_string()),
+  };
+  Ok(rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| osm_name_ok(n) && !n.ends_with(".tmp")).collect())
+}
+
 /// Write raw bytes to an absolute path chosen by the user in a native dialog.
 /// The body is sent as raw bytes (no JSON) so 4K frames stay fast; the path
 /// travels in a header.
@@ -231,7 +274,7 @@ pub fn run() {
     .manage(capture::CaptureJobs::default())
     .manage(tool_install::ToolInstall::default())
     .manage(engine::Engine::default())
-    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, read_file, load_state, save_state, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::cancel_tool_install, tool_install::has_homebrew, tool_install::install_homebrew, engine::engine_start])
+    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, read_file, load_state, save_state, osm_read, osm_write, osm_names, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::cancel_tool_install, tool_install::has_homebrew, tool_install::install_homebrew, engine::engine_start])
     .setup(|app| {
       capture::init_tools_dir(app.handle());
       #[cfg(windows)]

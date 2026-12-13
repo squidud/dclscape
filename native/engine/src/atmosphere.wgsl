@@ -251,6 +251,66 @@ fn facade_windows(footM: f32, albedo: vec3<f32>) -> vec3<f32> {
   return vec3<f32>(win, resolvable, glassy);
 }
 
+// street-map ENU point -> piece-target pixel (for marching along a wall in the facade photo)
+fn enu_to_px(e: vec3<f32>) -> vec2<f32> {
+  let rel = at.enu0.xyz * e.x + at.enu1.xyz * e.y + at.enu2.xyz * e.z + at.enu_rel.xyz;
+  let c = at.vp * vec4<f32>(rel, 1.0);
+  let n = c.xy / c.w;
+  return vec2<f32>((n.x * 0.5 + 0.5) * at.piece.z, (0.5 - n.y * 0.5) * at.piece.w);
+}
+fn fg_lumf(p: vec2<f32>) -> f32 { return fg_lum(vec2<i32>(floor(p))); }
+// as facadeGlass.ts facadeWindowRect: x inside a window pane, y confidence the photo's windows
+// were measured here, zw that window's centre from this pixel (metres along the wall tangent, up)
+fn facade_window_rect(pE: vec3<f32>, nE: vec3<f32>, lum: f32) -> vec4<f32> {
+  let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
+  let t = vec3<f32>(-nh.y, nh.x, 0.0);
+  let p0 = enu_to_px(pE);
+  let uH = enu_to_px(pE + t * 0.5) - p0;
+  let uV = enu_to_px(pE + vec3<f32>(0.0, 0.0, 0.5)) - p0;
+  let lH = length(uH); let lV = length(uV);
+  var conf = smoothstep(2.0, 3.5, min(lH, lV));
+  if (conf <= 0.0) { return vec4<f32>(0.0); }
+  let base = vec2<f32>(g_px) + 0.5;
+  let eH = uH * 3.2; let eV = uV * 3.2;
+  var s = lum; var s2 = lum * lum;
+  for (var i = 0; i < 8; i++) {
+    let an = f32(i) * 0.78539816;
+    let v = fg_lumf(base + eH * cos(an) + eV * sin(an));
+    s += v; s2 += v * v;
+  }
+  let mean = s / 9.0;
+  let sd = sqrt(max(s2 / 9.0 - mean * mean, 0.0));
+  conf = conf * smoothstep(0.05, 0.14, sd / max(mean, 0.02));
+  if (conf <= 0.0) { return vec4<f32>(0.0); }
+  let kH = max(1.0, lH * 0.25); let kV = max(1.0, lV * 0.25);
+  let sH = uH / lH * kH; let sV = uV / lV * kV;
+  let mH = 0.5 * kH / lH; let mV = 0.5 * kV / lV;
+  let thr = mean * 0.86;
+  var inPane = 1.0 - smoothstep(thr * 0.9, thr, lum);
+  if (inPane < 1.0) {
+    let l = fg_lumf(base - sH) < thr; let r = fg_lumf(base + sH) < thr;
+    let dn = fg_lumf(base - sV) < thr; let up = fg_lumf(base + sV) < thr;
+    if ((l && r) || (dn && up)) { inPane = 1.0; }
+    else if ((l || r || dn || up) && lum < mean * 0.98) { inPane = max(inPane, smoothstep(mean * 0.98, mean * 0.9, lum)); }
+  }
+  if (inPane <= 0.0) { return vec4<f32>(0.0, conf, 0.0, 0.0); }
+  var a = 0.0; var b = 0.0; var c = 0.0; var d = 0.0;
+  var oa = true; var ob = true; var oc = true; var od = true;
+  for (var i = 1; i <= 24; i++) {
+    let f = f32(i);
+    if (oa) { if (fg_lumf(base - sH * f) < thr) { a = f; } else { oa = false; } }
+    if (ob) { if (fg_lumf(base + sH * f) < thr) { b = f; } else { ob = false; } }
+    if (oc) { if (fg_lumf(base - sV * f) < thr) { c = f; } else { oc = false; } }
+    if (od) { if (fg_lumf(base + sV * f) < thr) { d = f; } else { od = false; } }
+  }
+  let w = (a + b + 1.0) * mH; let h = (c + d + 1.0) * mV;
+  let tallOk = h >= 0.6 && h <= 3.4 && !(oc || od) && (c + d + 1.0) * kV >= 3.0;
+  let wideOk = w >= 0.35 && (a + b + 1.0) * kH >= 3.0;
+  let ribbon = oa || ob || w > 6.0;
+  if (!tallOk || !wideOk) { return vec4<f32>(0.0); }
+  return vec4<f32>(inPane, conf, select((b - a) * 0.5 * mH, 0.0, ribbon), (d - c) * 0.5 * mV);
+}
+
 fn to_enu(v: vec3<f32>) -> vec3<f32> { return vec3<f32>(dot(at.enu0.xyz, v), dot(at.enu1.xyz, v), dot(at.enu2.xyz, v)); }
 
 // light added by the city: `rel` the surface point and `ray` the view ray (world,
@@ -315,13 +375,20 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     let floorH = select(mix(2.9, 3.4, r1), mix(3.6, 4.3, r1), office > 0.5);
     let bay = select(mix(1.8, 3.0, r2), mix(1.2, 1.8, r2), office > 0.5);
     let cell = vec2<f32>(along / bay, hAbs / floorH);
-    let ci = floor(cell); let cf = fract(cell);
+    var ci = floor(cell); let cf = fract(cell);
     let cosI = max(abs(dot(nE, -dirE)), 0.25);
     let fw = vec2<f32>(dist * at.c1.w / cosI) / vec2<f32>(bay, floorH);
     let halfWin = select(vec2<f32>(0.22, 0.22), vec2<f32>(0.38, 0.23), office > 0.5);
     let cWin = vec2<f32>(0.5, 0.56);
     let inW = smoothstep(halfWin + fw, halfWin - fw, abs(cf - cWin));
     let win = inW.x * inW.y;
+    // the photo's pane, when measured: lit state and colour from the cell of its centre
+    let fr = facade_window_rect(pE, nE, lumA);
+    if (fr.y > 0.5) {
+      let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
+      let qc = pE.xy + vec2<f32>(-nh.y, nh.x) * fr.z + at.c2.xy;
+      ci = floor(vec2<f32>(select(qc.x, qc.y, abs(nE.x) > abs(nE.y)) / bay, (hAbs + fr.w) / floorH));
+    }
     let rw = hash2(ci + blk * 13.17);
     let act = r4 * r4 * 2.2;
     let occ = clamp(at.c1.x * select(1.0, 0.6, office > 0.5) * act, 0.0, 0.84);
@@ -360,8 +427,7 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     let frac_ = mix(fr0, fr1, lodT);
     let avg = smoothstep(0.3, 0.8, fpx);
     var one = Lw * win * lit * bright;
-    let fwin = facade_windows(dist * at.c1.w / cosI, albedo);
-    one = mix(one, Lw * fwin.x * lit * bright, fwin.y);
+    one = mix(one, Lw * fr.x * lit * bright, fr.y);
     let mean = Lw * (4.0 * halfWin.x * halfWin.y) * frac_ * 0.95;
     let glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA));
     L += mix(one, mean, avg) * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;

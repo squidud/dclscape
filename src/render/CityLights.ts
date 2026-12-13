@@ -57,7 +57,7 @@ import {
   type WebGLRenderer,
 } from 'three'
 import { RADIUS, type Network, type RoadClass } from '../sim/ground'
-import { FACADE_GLSL } from './facadeGlass'
+import { FACADE_GLSL, FACADE_RECT_GLSL } from './facadeGlass'
 
 /** Shared with GroundTraffic: the road network and its ENU frame. */
 export const cityNet: { net: Network | null; enuToWorld: Matrix4; version: number; urban: number; active: boolean } = { net: null, enuToWorld: new Matrix4(), version: 0, urban: 0, active: false }
@@ -327,7 +327,9 @@ export class StreetLightMap {
     quad.frustumCulled = false
     const addScene = new Scene()
     addScene.add(quad)
-    const kinds = [['river', [1, 0, 0]], ['still', [0, 1, 0]], ['harbour', [0, 0, 1]]] as const
+    // the sea (from coastlines) moves like a harbour; its own fill, so where a mapped
+    // harbour area overlaps it the even-odd fill doesn't cancel the two out
+    const kinds = [['river', [1, 0, 0]], ['still', [0, 1, 0]], ['harbour', [0, 0, 1]], ['sea', [0, 0, 1]]] as const
     for (const [kind, k] of kinds) {
       const w = net.water?.[kind]
       if (w == null || w.length === 0) continue
@@ -386,12 +388,12 @@ export class StreetLightMap {
    */
   private buildBridges(renderer: WebGLRenderer, net: Network): void {
     const tris: Float32Array[] = []
-    for (const kind of ['river', 'still', 'harbour'] as const) { const w = net.water?.[kind]; if (w != null && w.length > 0) tris.push(w) }
-    // the water fill is a fan from the map centre: a point is inside where an
-    // odd number of fan triangles (0,0)-a-b contain it
+    for (const kind of ['river', 'still', 'harbour', 'sea'] as const) { const w = net.water?.[kind]; if (w != null && w.length > 0) tris.push(w) }
+    // the water fill is a fan from the map centre: a point is inside one kind's
+    // water where an odd number of its fan triangles (0,0)-a-b contain it
     const onWater = (x: number, y: number): boolean => {
-      let n = 0
       for (const w of tris) {
+        let n = 0
         for (let i = 0; i < w.length; i += 4) {
           const ax = w[i], ay = w[i + 1], bx = w[i + 2], by = w[i + 3]
           const d = ax * by - ay * bx
@@ -399,8 +401,9 @@ export class StreetLightMap {
           const u = (x * by - y * bx) / d, v = (ax * y - ay * x) / d
           if (u >= 0 && v >= 0 && u + v <= 1) n++
         }
+        if ((n & 1) === 1) return true
       }
-      return (n & 1) === 1
+      return false
     }
     const pos: number[] = []
     for (const p of [...net.roads, ...net.rails]) {
@@ -489,8 +492,11 @@ uniform float strength;
 uniform vec3 glowColor;
 uniform vec3 fillColor;
 uniform float pxAngle;      // radians per pixel
+uniform mat4 projMat;
 float fgLum(vec2 p) { return dot(texture(albedoBuffer, p).rgb, vec3(0.2126, 0.7152, 0.0722)); }
+vec2 enuToUv(vec3 p) { vec4 c = projMat * vec4(transpose(viewToEnu) * (p - camEnu), 1.0); return c.xy / c.w * 0.5 + 0.5; }
 ${FACADE_GLSL}
+${FACADE_RECT_GLSL}
 
 float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 
@@ -592,6 +598,14 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     vec2 cWin = vec2(0.5, 0.56);
     vec2 inW = smoothstep(halfWin + fw, halfWin - fw, abs(cf - cWin));
     float win = inW.x * inW.y;
+    // where the facade photo shows its windows, each pane is lit or dark as a whole:
+    // its lit state and colour come from the grid cell its centre falls in
+    vec4 fr = facadeWindowRect(uv, texelSize, pE, nE, lumA);
+    if (fr.y > 0.5) {
+      vec3 nh = normalize(vec3(nE.xy, 0.0) + vec3(1e-5, 0.0, 0.0));
+      vec2 qc = pE.xy + vec2(-nh.y, nh.x) * fr.z + patOff;
+      ci = floor(vec2((abs(nE.x) > abs(nE.y) ? qc.y : qc.x) / bay, (hAbs + fr.w) / floorH));
+    }
     float rw = hash2(ci + blk * 13.17);
     // Buildings differ a lot at night: some are lit up, many are mostly dark
     // (offices after hours, garages, curtains drawn). r4² * 2.2 has mean ~0.73
@@ -661,8 +675,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     vec3 one = Lw * win * lit * bright;
     // where the facade photo shows its windows, light those instead of the
     // drawn grid (which floor / bay is lit still comes from the grid cells)
-    vec3 fwin = facadeWindows(uv, dist * pxAngle / cosI, texelSize, albedo);
-    one = mix(one, Lw * fwin.x * lit * bright, fwin.y);
+    one = mix(one, Lw * fr.x * lit * bright, fr.y);
     vec3 mean = Lw * (4.0 * halfWin.x * halfWin.y) * frac * 0.95;
     // dark glass / glazed facades show more lit interior than pale masonry
     float glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA));
@@ -713,6 +726,7 @@ export class CityLightsEffect extends Effect {
         ['lightMap', new Uniform(null)],
         ['bridgeMap', new Uniform(null)],
         ['projInv', new Uniform(new Matrix4())],
+        ['projMat', new Uniform(new Matrix4())],
         ['viewToEnu', new Uniform(new Matrix3())],
         ['camEnu', new Uniform(new Vector3())],
         ['viewToWorld', new Uniform(new Matrix3())],
@@ -875,6 +889,7 @@ export class CityLightsEffect extends Effect {
     this.set('groundOn', groundOn ? 1 : 0)
     this.set('groundMap', this.groundTex)
     this.u<Matrix4>('projInv').copy(o.camera.projectionMatrixInverse)
+    this.u<Matrix4>('projMat').copy(o.camera.projectionMatrix)
     // projection[5] = 1 / tan(fov/2): one pixel spans 2·tan(fov/2) / height
     this.set('pxAngle', 2 / (o.camera.projectionMatrix.elements[5] * Math.max(1, this.height)))
     if (net != null) {

@@ -251,12 +251,12 @@ export async function lookOf(time: number, up: EngineUploads): Promise<Any> {
   const d = passRefs.current!.dof.params as Any
   const e = runtime.camera!.projectionMatrix.elements
   return {
-    exposure: P.exposure, wbGains: P.wbGains.toArray(), distortion: P.distortion, mumps: P.mumps, ca: P.ca, vignette: P.vignette, lensContrast: P.lensContrast,
+    exposure: P.exposure, wbGains: P.wbGains.toArray(), distortion: P.distortion, mumps: P.mumps, lensFill: P.lensFill, ca: P.ca, vignette: P.vignette, lensContrast: P.lensContrast,
     halation: P.halation, diffBlur: P.diffBlur, rsSkew: P.rsSkew.toArray(), mode: 0, curve: P.curve, transform: P.transform, gamut: Array.from(P.gamut.elements),
     grain: P.grain, sharpen: P.sharpen, dynamicRange: P.dynamicRange, medium: P.medium, time,
     dof: {
       enabled: d.enabled, focalMm: d.focalMm, fNumber: d.fNumber, focusM: d.focusM, sensorWMm: d.sensorWmm, tiltShift: [1 / e[0], 1 / e[5], e[8], e[9]],
-      tilt: d.tilt ?? 0, tiltAxis: d.tiltAxis ?? 0, blades: d.blades, bladeCurve: d.bladeCurve, bladeRotation: d.bladeRotation, squeeze: d.squeeze,
+      tilt: d.tilt ?? 0, tiltAxis: d.tiltAxis ?? 0, blades: d.blades, bladeCurve: d.bladeCurve, bladeRotation: d.bladeRotation, squeeze: d.squeeze, anaBend: d.anaBend ?? 0,
       catEye: d.catEye, bokehEdge: d.bokehEdge, onion: d.onion, edgeSoft: d.edgeSoft, fringe: d.fringe, highlightThreshold: d.highlightThreshold, quality: 384,
     },
     glare: await up.glareOf(),

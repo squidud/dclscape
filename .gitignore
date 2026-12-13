@@ -34,3 +34,6 @@ dist-ssr
 .env
 .env.*
 *.pem
+
+# OpenStreetMap areas the dev server keeps (vite.config.ts osmDevStore)
+/.osm-cache/

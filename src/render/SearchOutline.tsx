@@ -11,6 +11,7 @@ import { Raycaster, Vector3, type Camera } from 'three'
 import { getState, useStore } from '../state/store'
 import { runtime } from '../state/runtime'
 import { geoToECEF } from '../lib/geo'
+import { frameNdc } from './AnnotationLayer'
 
 let svgEl: SVGSVGElement | null = null
 const raycaster = new Raycaster()
@@ -78,7 +79,8 @@ export const SearchOutlineUpdater: FC = () => {
       _c.copy(_p).applyMatrix4(cam.matrixWorldInverse)
       if (_c.z > -0.5) return null // behind the camera
       _p.project(cam)
-      return [(_p.x + 1) * 0.5 * W, (1 - _p.y) * 0.5 * H]
+      const [fx, fy] = frameNdc(_p.x, _p.y)
+      return [(fx + 1) * 0.5 * W, (1 - fy) * 0.5 * H]
     }
     let d = ''
     let prevRing = -1, pen = false

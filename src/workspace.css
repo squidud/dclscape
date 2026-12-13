@@ -57,6 +57,8 @@
 .keybtn { display: inline-flex; align-items: center; color: #47464a; padding: 0 3px; }
 .keybtn.anim { color: #8a6a2a; }
 .keybtn.on { color: var(--key); text-shadow: none; }
+.keybtn.keynav { padding: 0 1px; color: #8a6a2a; }
+.keybtn.keynav:disabled { color: #2e2e31; cursor: default; }
 .toggle .knob { background: var(--bg4); }
 .toggle .knob::after { background: var(--muted); }
 .toggle.on .knob { background: var(--text); }
@@ -108,7 +110,12 @@
 
 /* timeline */
 .timeline { position: relative; overflow: hidden; }
-.transport { min-height: 36px; overflow: auto; scrollbar-width: none; gap: 2px; }
+.transport { min-height: 36px; gap: 2px; flex-wrap: wrap; row-gap: 3px; container-type: inline-size; }
+/* narrow timelines (e.g. a 1600 px window): shorter labels first, then a second row */
+@container (max-width: 1000px) {
+  .transport .tc { margin-left: 4px; padding: 3px 6px; }
+  .transport .lbl-long { display: none; }
+}
 .transport > * { flex-shrink: 0; }
 .transport > .spacer { flex: 1 1 auto; }
 .transport button { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; border-radius: 4px; }

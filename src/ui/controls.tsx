@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Diamond } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Diamond } from 'lucide-react'
 import { useRef, useState, type FC, type ReactNode } from 'react'
 import { DEFAULT_VALUES, beginGesture, getState, useStore } from '../state/store'
 import { PARAM_MAP, evaluateTrack } from '../lib/timeline'
@@ -25,6 +25,29 @@ export const Row: FC<{ label: string; children: ReactNode; hint?: string }> = ({
   </label>
 )
 
+/** the first number in a value's text ("T2.8", "±1.5°", "130%", "1/48" -> 0.0208); null if none */
+function numIn(text: string): number | null {
+  const f = /(-?\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/.exec(text)
+  if (f != null) return +f[1] / +f[2]
+  const m = /-?\d*\.?\d+(?:e-?\d+)?/i.exec(text.replace(',', '.'))
+  return m != null ? +m[0] : null
+}
+
+/**
+ * A typed number as the slider's value. The shown text may scale the value (130% for 1.3,
+ * km for m): when the format is linear over the range, the typed number is read in the same
+ * units as shown; otherwise as the value itself.
+ */
+function typedValue(text: string, min: number, max: number, format?: (v: number) => string): number | null {
+  const n = numIn(text)
+  if (n == null) return null
+  if (format == null) return n
+  const a = numIn(format(min)), b = numIn(format(max)), c = numIn(format((min + max) / 2))
+  if (a == null || b == null || c == null || Math.abs(b - a) < 1e-12) return n
+  const linear = Math.abs(c - (a + b) / 2) <= 1e-3 * Math.max(1, Math.abs(b - a))
+  return linear ? min + (n - a) * (max - min) / (b - a) : n
+}
+
 export const Slider: FC<{
   value: number; min: number; max: number; step?: number; onChange: (v: number) => void
   format?: (v: number) => string; onCommit?: () => void; log?: boolean; disabled?: boolean; fine?: number
@@ -35,6 +58,18 @@ export const Slider: FC<{
   const fromPos = (p: number): number => (log ? min * Math.pow(max / min, p) : min + p * (max - min))
   const pos = Math.max(0, Math.min(1, toPos(value)))
   const drag = useRef<{ x: number; value: number } | null>(null)
+  // double-click the value to type an exact number
+  const [editing, setEditing] = useState(false)
+  const cancelled = useRef(false)
+  const shownText = format != null ? format(value) : value.toFixed(step >= 1 ? 0 : step >= 0.1 ? 1 : 2)
+  const commitTyped = (text: string): void => {
+    setEditing(false)
+    if (cancelled.current) { cancelled.current = false; return }
+    const v = typedValue(text, min, max, format)
+    if (v == null || !Number.isFinite(v)) return
+    beginGesture()
+    onChange(Math.min(max, Math.max(min, v)))
+  }
   const apply = (v: number): void => onChange(Math.min(max, Math.max(min, step > 0 ? Math.round(v / step) * step : v)))
   return (
     <div className="slider" title={reset != null && !disabled ? 'Double-click to reset' : undefined}>
@@ -68,7 +103,18 @@ export const Slider: FC<{
           apply(value + (e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 1) * step)
         }}
       />
-      {fine == null ? <span className="slider-val">{format != null ? format(value) : value.toFixed(step >= 1 ? 0 : step >= 0.1 ? 1 : 2)}</span>
+      {fine == null ? (editing
+        ? <input className="slider-edit" autoFocus defaultValue={String(numIn(shownText) ?? '')} aria-label="Exact value"
+          onFocus={e => e.currentTarget.select()}
+          onClick={e => e.preventDefault()}
+          onBlur={e => commitTyped(e.currentTarget.value)}
+          onKeyDown={e => {
+            e.stopPropagation()
+            if (e.key === 'Enter') e.currentTarget.blur()
+            else if (e.key === 'Escape') { cancelled.current = true; e.currentTarget.blur() }
+          }} />
+        : <span className="slider-val" title={disabled ? undefined : 'Double-click to type a value'}
+          onDoubleClick={e => { if (disabled) return; e.preventDefault(); setEditing(true) }}>{shownText}</span>)
         : <input className="slider-angle" type="number" aria-label="Exact angle in degrees" min={min} max={max} step={step}
           key={Number(value.toFixed(2))} defaultValue={Number(value.toFixed(2))} onBlur={e => {
             const next = e.currentTarget.valueAsNumber
@@ -109,6 +155,10 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
   const setValue = useStore(s => s.setValue)
   const animated = (keys?.length ?? 0) > 0
   const onKey = keys?.find(k => Math.abs(k.t - time) < 1 / 60)
+  // this value's keys either side of the playhead (jump buttons)
+  const prevKey = animated ? keys!.filter(k => k.t < time - 1 / 60).reduce<number | null>((b, k) => b == null || k.t > b ? k.t : b, null) : null
+  const nextKey = animated ? keys!.filter(k => k.t > time + 1 / 60).reduce<number | null>((b, k) => b == null || k.t < b ? k.t : b, null) : null
+  const jump = (t: number | null): void => { if (t != null) getState().setUI({ time: t, playing: false }) }
   const shown = animated ? evaluateTrack(keys, time, def.angle === true) ?? value : value
   // the camera's position and aim have no meaningful default to reset to
   const reset = NO_RESET.has(id) ? undefined : DEFAULT_VALUES[id]
@@ -123,6 +173,8 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
           format={format ?? (v => `${v.toFixed((step ?? def.step) >= 1 ? 0 : (step ?? def.step) >= 0.1 ? 1 : 2)}${def.unit !== '' ? ' ' + def.unit : ''}`)}
           onChange={v => { onEdit?.(); setValue(id, v, false) }}
         />
+        {animated && <button className="keybtn keynav" disabled={prevKey == null} title="Previous keyframe of this value"
+          onClick={e => { e.preventDefault(); jump(prevKey) }}><ChevronLeft size={11} /></button>}
         <button
           className={`keybtn ${onKey != null ? 'on' : animated ? 'anim' : ''}`}
           title={onKey != null ? 'Remove keyframe' : 'Add keyframe at playhead'}
@@ -133,6 +185,8 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
             else st.addKey(id, time, shown)
           }}
         ><Diamond size={10} fill={onKey != null ? 'currentColor' : 'none'} /></button>
+        {animated && <button className="keybtn keynav" disabled={nextKey == null} title="Next keyframe of this value"
+          onClick={e => { e.preventDefault(); jump(nextKey) }}><ChevronRight size={11} /></button>}
       </div>
     </Row>
   )

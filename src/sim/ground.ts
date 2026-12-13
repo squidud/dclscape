@@ -12,6 +12,8 @@
 // come from them, not from real schedules.
 
 import { hash } from './traffic'
+import { seaEdges, type CoastWay } from '../lib/coastSea'
+import { readStored, storedNames, writeStored } from '../lib/osmStore'
 
 export const R_EARTH = 6378137
 const DEG = Math.PI / 180
@@ -93,7 +95,8 @@ export interface Network {
    * or orientation. The photographed water isn't always blue (the Thames is
    * brown), so colour alone can't find it.
    */
-  water: { river: Float32Array; still: Float32Array; harbour: Float32Array }
+  /** sea: filled in from OSM coastlines (lib/coastSea), which map the sea only as lines */
+  water: { river: Float32Array; still: Float32Array; harbour: Float32Array; sea?: Float32Array }
   /** the sea is near (an OSM coastline): open water that isn't mapped as an area is ocean, not a big lake */
   coast: boolean
 }
@@ -443,8 +446,39 @@ function restServer(url: string, ms: number | null): void {
   else restUntil.set(url, Date.now() + ms)
   try { localStorage.setItem(REST_KEY, JSON.stringify(Object.fromEntries(restUntil))) } catch { /* storage unavailable */ }
 }
-// (overpass-api.de lifted one within days: try it again daily, last)
-const BANNED_REST = 86400000
+// a server that banned this connection is left alone for a week
+const BANNED_REST = 7 * 86400000
+
+// Request budget, kept across restarts (the servers ban connections that ask
+// too often): one request at a time, at least REQUEST_GAP apart, at most
+// DAILY_MAX in any 24 hours. Areas already stored never count: they are not asked for.
+const LOG_KEY = 'dclscape-osm-log'
+const REQUEST_GAP = 10000
+const DAILY_MAX = 60
+function requestLog(): number[] {
+  try { return (JSON.parse(localStorage.getItem(LOG_KEY) ?? '[]') as number[]).filter(t => t > Date.now() - 86400000) } catch { return [] }
+}
+function logRequest(): void {
+  const log = requestLog()
+  log.push(Date.now())
+  try { localStorage.setItem(LOG_KEY, JSON.stringify(log)) } catch { /* storage unavailable */ }
+}
+let queue: Promise<unknown> = Promise.resolve()
+const sleep = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
+  const t = setTimeout(resolve, ms)
+  signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')) }, { once: true })
+})
+/** wait for this request's turn under the budget; throws once today's budget is spent */
+async function requestSlot(signal?: AbortSignal): Promise<void> {
+  const log = requestLog()
+  if (log.length >= DAILY_MAX) {
+    const wait = log[0] + 86400000 - Date.now()
+    throw new BudgetError(`Paused OpenStreetMap downloads: ${log.length} requests in the last 24 hours (the servers ban connections that ask more). Areas already loaded still work.`, 'rate', wait)
+  }
+  const last = log[log.length - 1] ?? 0
+  if (Date.now() - last < REQUEST_GAP) await sleep(REQUEST_GAP - (Date.now() - last), signal)
+  logRequest()
+}
 
 export type OsmErrorKind = 'busy' | 'rate' | 'offline' | 'other'
 /** A failed OpenStreetMap request: what went wrong and how long the servers asked us to wait. */
@@ -453,6 +487,8 @@ export class OsmError extends Error {
   readonly retryAfterMs: number
   constructor(message: string, kind: OsmErrorKind, retryAfterMs: number) { super(message); this.kind = kind; this.retryAfterMs = retryAfterMs }
 }
+/** today's request budget is spent (not the server's fault: no server is rested for it) */
+class BudgetError extends OsmError {}
 
 function retryAfter(res: Response): number {
   const h = res.headers.get('retry-after')
@@ -463,68 +499,121 @@ function retryAfter(res: Response): number {
   return Number.isFinite(at) ? Math.max(0, at - Date.now()) : 0
 }
 
-const CACHE_TTL = 7 * 86400000
-/** a cached area this close to a new centre covers it well enough: reuse it instead of downloading */
-const CACHE_REUSE_M = 1000
-// v3: with water areas (older entries have none and are downloaded again)
-const cacheUrl = (lon0: number, lat0: number): string => `https://osm-cache.dclscape.local/v3?lon=${lon0.toFixed(5)}&lat=${lat0.toFixed(5)}`
+/** a stored area this close to a new centre covers it well enough: reuse it instead of downloading (the 1.3 km at which GroundTraffic moves to a new area) */
+const CACHE_REUSE_M = 1300
 
 export const RADIUS = { major: 2600, minor: 1000, rail: 4000, water: 2600 }
+/** half size (m) of the square the sea is filled in from coastlines: the street map's (CityLights MAP_HALF) */
+const SEA_HALF = 3000
 
-export async function fetchNetwork(lon0: number, lat0: number, seed: number, signal?: AbortSignal): Promise<Network> {
-  // bounding boxes are much cheaper for Overpass than around: filters
-  const bb = (r: number): string => {
-    const dLat = r / R_EARTH / DEG, dLon = r / (R_EARTH * Math.cos(lat0 * DEG)) / DEG
-    return `${(lat0 - dLat).toFixed(5)},${(lon0 - dLon).toFixed(5)},${(lat0 + dLat).toFixed(5)},${(lon0 + dLon).toFixed(5)}`
-  }
-  const q = `[out:json][timeout:90];
-(
+/**
+ * The parts of an area's OpenStreetMap download. An area is stored with the
+ * layers it holds; when a new version needs another layer, only that layer is
+ * fetched for the stored areas (never the whole area again).
+ */
+const LAYERS: { id: string; query: (bb: (r: number) => string) => string }[] = [
+  { id: 'roads', query: bb => `(
   way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link)$"](${bb(RADIUS.major)});
   way["highway"~"^(residential|unclassified|living_street)$"](${bb(RADIUS.minor)});
   way["railway"~"^(rail|subway|light_rail|tram|narrow_gauge)$"](${bb(RADIUS.rail)});
   node["railway"~"^(station|halt|stop|tram_stop)$"](${bb(RADIUS.rail)});
 );
-out body geom qt;
-(
+out body geom qt;` },
+  { id: 'water', query: bb => `(
   relation["natural"="water"]["water"~"^(river|canal|harbour|dock|basin|reservoir|oxbow|lagoon|pond|reflecting_pool|moat)$"](${bb(RADIUS.water)});
   way["natural"="water"](${bb(RADIUS.water)});
   way["waterway"="riverbank"](${bb(RADIUS.water)});
   way["landuse"~"^(reservoir|basin)$"](${bb(RADIUS.water)});
 );
-out body geom qt;
-way["natural"="coastline"](${bb(RADIUS.water + 4000)});
-out tags 1;`
-  // Cached locally for a week, keyed by the area's centre: the public Overpass
-  // servers are shared and overloaded. Any cached area within CACHE_REUSE_M is
-  // reused (anchored at its own centre), so small camera moves never download again.
-  const store = typeof caches !== 'undefined' ? await caches.open('dclscape-osm').catch(() => null) : null
-  if (store != null) {
-    let best: { req: Request; d: number; lon: number; lat: number } | null = null
-    for (const req of await store.keys().catch(() => [] as readonly Request[])) {
-      const u = new URL(req.url)
-      let lon: number, lat: number
-      // older entries have no water areas: download those again
-      if (!u.pathname.endsWith('/v3')) { void store.delete(req); continue }
-      lon = Number(u.searchParams.get('lon')); lat = Number(u.searchParams.get('lat'))
-      const d = Math.hypot((lon - lon0) * DEG * R_EARTH * Math.cos(lat0 * DEG), (lat - lat0) * DEG * R_EARTH)
-      if (d < CACHE_REUSE_M && (best == null || d < best.d)) best = { req, d, lon, lat }
-    }
-    const cached = best != null ? await store.match(best.req) : undefined
-    if (best != null && cached != null) {
-      if (Date.now() - Number(cached.headers.get('x-saved') ?? 0) < CACHE_TTL) {
-        const json = await cached.json() as { elements: OsmEl[] }
-        return buildNetwork(json.elements, best.lon, best.lat, seed)
-      }
-      void store.delete(best.req)
-    }
+out body geom qt;` },
+  { id: 'seaNear', query: bb => `way["natural"="coastline"](${bb(RADIUS.water + 4000)});
+out tags 1;` },
+  { id: 'coast', query: bb => `way["natural"="coastline"](${bb(SEA_HALF + 300)});
+out body geom qt;` },
+]
+
+/** a stored area: everything downloaded around (lon, lat) */
+export interface StoredArea { v: 1; lon: number; lat: number; layers: string[]; saved: number; elements: OsmEl[] }
+export const areaName = (lon: number, lat: number): string => `area_${lat.toFixed(5)}_${lon.toFixed(5)}.json`
+const AREA_RE = /^area_(-?\d+\.\d+)_(-?\d+\.\d+)\.json$/
+
+/** stored areas whose centre is within `m` metres of lon, lat, nearest first */
+export async function storedAreasNear(lon: number, lat: number, m: number): Promise<{ name: string; lon: number; lat: number; d: number }[]> {
+  const out: { name: string; lon: number; lat: number; d: number }[] = []
+  for (const name of await storedNames()) {
+    const mm = AREA_RE.exec(name)
+    if (mm == null) continue
+    const la = Number(mm[1]), lo = Number(mm[2])
+    const d = Math.hypot((lo - lon) * DEG * R_EARTH * Math.cos(lat * DEG), (la - lat) * DEG * R_EARTH)
+    if (d < m) out.push({ name, lon: lo, lat: la, d })
   }
-  const { elements, text } = await overpass(q, signal)
-  await store?.put(cacheUrl(lon0, lat0), new Response(text, { headers: { 'content-type': 'application/json', 'x-saved': String(Date.now()) } })).catch(() => {})
-  return buildNetwork(elements, lon0, lat0, seed)
+  return out.sort((a, b) => a.d - b.d)
+}
+
+/** Areas the browser cache held before the permanent store (v4 = every current layer): moved over once. */
+let migrated: Promise<void> | null = null
+function migrateOldCache(): Promise<void> {
+  migrated ??= (async () => {
+    if (typeof caches === 'undefined' || !(await caches.has('dclscape-osm').catch(() => false))) return
+    const old = await caches.open('dclscape-osm')
+    const have = await storedNames()
+    for (const req of await old.keys()) {
+      const u = new URL(req.url)
+      if (!u.pathname.endsWith('/v4')) continue
+      const lon = Number(u.searchParams.get('lon')), lat = Number(u.searchParams.get('lat'))
+      if (have.has(areaName(lon, lat))) continue
+      const res = await old.match(req)
+      if (res == null) continue
+      try {
+        const json = await res.json() as { elements: OsmEl[] }
+        await writeStored(areaName(lon, lat), { v: 1, lon, lat, layers: LAYERS.map(l => l.id), saved: Number(res.headers.get('x-saved') ?? Date.now()), elements: json.elements } satisfies StoredArea)
+      } catch { /* unreadable entry: skip */ }
+    }
+  })().catch(() => {})
+  return migrated
+}
+
+/**
+ * Roads, railways, water and coast around lon0, lat0. Every download is kept for
+ * good (lib/osmStore): any stored area within CACHE_REUSE_M is used (anchored at its
+ * own centre), so an area is downloaded once, ever. A stored area missing a layer
+ * this version needs gets only that layer; if that fails it is used as it is.
+ */
+export async function fetchNetwork(lon0: number, lat0: number, seed: number, signal?: AbortSignal): Promise<Network> {
+  await migrateOldCache()
+  const near = (await storedAreasNear(lon0, lat0, CACHE_REUSE_M))[0]
+  const stored = near != null ? await readStored<StoredArea>(near.name) : null
+  const lon = stored?.lon ?? lon0, lat = stored?.lat ?? lat0
+  const missing = LAYERS.filter(l => !(stored?.layers ?? []).includes(l.id))
+  if (stored != null && missing.length === 0) return buildNetwork(stored.elements, lon, lat, seed)
+  // bounding boxes are much cheaper for Overpass than around: filters
+  const bb = (r: number): string => {
+    const dLat = r / R_EARTH / DEG, dLon = r / (R_EARTH * Math.cos(lat * DEG)) / DEG
+    return `${(lat - dLat).toFixed(5)},${(lon - dLon).toFixed(5)},${(lat + dLat).toFixed(5)},${(lon + dLon).toFixed(5)}`
+  }
+  const q = `[out:json][timeout:90];\n${missing.map(l => l.query(bb)).join('\n')}`
+  let elements: OsmEl[]
+  try {
+    elements = (await overpass(q, signal)).elements
+  } catch (e) {
+    // an area we already have still works without the newer layers
+    if (stored != null && (e as Error).name !== 'AbortError') return buildNetwork(stored.elements, lon, lat, seed)
+    throw e
+  }
+  const area: StoredArea = { v: 1, lon, lat, layers: [...(stored?.layers ?? []), ...missing.map(l => l.id)], saved: Date.now(), elements: [...(stored?.elements ?? []), ...elements] }
+  await writeStored(areaName(lon, lat), area)
+  return buildNetwork(area.elements, lon, lat, seed)
 }
 
 /** Run an Overpass query on the public servers, busy or resting ones last. */
-export async function overpass(q: string, signal?: AbortSignal): Promise<{ elements: OsmEl[]; text: string }> {
+export function overpass(q: string, signal?: AbortSignal): Promise<{ elements: OsmEl[]; text: string }> {
+  // one at a time, in order
+  const run = queue.catch(() => {}).then(() => overpassNow(q, signal))
+  queue = run
+  return run
+}
+
+async function overpassNow(q: string, signal?: AbortSignal): Promise<{ elements: OsmEl[]; text: string }> {
   // Servers that recently said they were busy go last (or are skipped while resting).
   const now = Date.now()
   const order = [...ENDPOINTS].sort((a, b) => (restUntil.get(a) ?? 0) - (restUntil.get(b) ?? 0))
@@ -533,6 +622,7 @@ export async function overpass(q: string, signal?: AbortSignal): Promise<{ eleme
     const rest = restUntil.get(url) ?? 0
     if (rest > now) { lastErr ??= new OsmError('OpenStreetMap servers are overloaded', 'busy', rest - now); continue }
     try {
+      await requestSlot(signal)
       let res: Response
       try {
         res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal })
@@ -557,7 +647,7 @@ export async function overpass(q: string, signal?: AbortSignal): Promise<{ eleme
       if (restUntil.has(url)) restServer(url, null)
       return { elements: json.elements, text }
     } catch (e) {
-      if ((e as Error).name === 'AbortError') throw e
+      if ((e as Error).name === 'AbortError' || e instanceof BudgetError) throw e
       const err = e instanceof OsmError ? e : new OsmError((e as Error).message ?? String(e), 'other', 0)
       // a busy or limiting server rests at least 2 minutes (or as long as it asked)
       if (err.kind === 'busy' || err.kind === 'rate') restServer(url, Math.max(120000, err.retryAfterMs))
@@ -615,8 +705,13 @@ function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: number): N
   }
   const els: (OsmWay | OsmNode)[] = []
   let coast = false
+  const coastWays: CoastWay[] = []
   for (const e of all) {
-    if (e.tags?.natural === 'coastline') { coast = true; continue }
+    if (e.tags?.natural === 'coastline') {
+      coast = true
+      if (e.type === 'way' && e.nodes != null && e.geometry != null && e.geometry.every(g => g != null)) coastWays.push({ nodes: e.nodes, pts: e.geometry.map(g => toXY(g.lon, g.lat)) })
+      continue
+    }
     if (e.type === 'relation') {
       if (isWater(e.tags ?? {})) for (const m of e.members ?? []) if (m.type === 'way' && (m.role === 'outer' || m.role === 'inner' || m.role === '')) addLine(m.geometry, waterKind(e.tags ?? {}))
     } else if (e.type === 'way' && isWater(e.tags ?? {}) && e.tags?.highway == null && e.tags?.railway == null) {
@@ -884,7 +979,7 @@ function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: number): N
   harmoniseDirections(rails, firm)
   linkRails(rails)
 
-  return { lon0, lat0, roads, rails, leftHand, americas, stats: { roadKm, railKm, stations: nStations }, water: { river: new Float32Array(water.river), still: new Float32Array(water.still), harbour: new Float32Array(water.harbour) }, coast }
+  return { lon0, lat0, roads, rails, leftHand, americas, stats: { roadKm, railKm, stations: nStations }, water: { river: new Float32Array(water.river), still: new Float32Array(water.still), harbour: new Float32Array(water.harbour), sea: new Float32Array(seaEdges(coastWays, SEA_HALF)) }, coast }
 }
 
 // --- rail junctions --------------------------------------------------------------------

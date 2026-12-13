@@ -9,11 +9,12 @@
 // - Clicking the sky puts the item out along that line of sight, at that height.
 // - Shift keeps the mode on to place several. Esc cancels.
 
-import { Raycaster, Vector2, Vector3 } from 'three'
+import { Raycaster, Vector3 } from 'three'
 import { getState } from '../state/store'
 import { runtime } from '../state/runtime'
 import { ecefToGeo, enu, geoToECEF, offsetGeo, readPose } from '../lib/geo'
 import { SPECIES, type PlacedLife } from '../sim/traffic'
+import { viewNdc } from '../render/AnnotationLayer'
 
 export type LifeKind = 'birds' | 'aircraft'
 
@@ -122,7 +123,7 @@ function rayFrom(el: HTMLElement, clientX: number, clientY: number): boolean {
   const cam = runtime.camera ?? runtime.rig
   if (cam == null) return false
   const rect = el.getBoundingClientRect()
-  _rc.setFromCamera(new Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1), cam)
+  _rc.setFromCamera(viewNdc(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1), cam)
   _rc.far = Infinity
   return true
 }

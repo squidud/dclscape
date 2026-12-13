@@ -239,6 +239,8 @@ pub struct CameraJob {
     pub wb_gains: [f64; 3],
     #[serde(default)] pub distortion: f64,
     #[serde(default)] pub mumps: f64,
+    /// the scene is rendered this much wider than the frame for the lens model (app lensFill)
+    #[serde(default = "one")] pub lens_fill: f64,
     #[serde(default)] pub ca: f64,
     #[serde(default)] pub vignette: f64,
     #[serde(default)] pub lens_contrast: f64,
@@ -334,6 +336,7 @@ pub struct DofJob {
     pub blade_curve: f64,
     pub blade_rotation: f64,
     #[serde(default = "one")] pub squeeze: f64,
+    #[serde(default)] pub ana_bend: f64,
     #[serde(default)] pub cat_eye: f64,
     #[serde(default)] pub bokeh_edge: f64,
     #[serde(default)] pub onion: f64,
@@ -1094,6 +1097,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     let (rd_tx, rd_rx) = unbounded();
     let ch = Chans { dl_tx, dl_rx, rd_tx, rd_rx };
     let mut gpu = if job.index_only { None } else { Some(Gpu::new(job.width, job.height, job.gpu_budget_mb << 20)?) };
+    if let Some(g) = gpu.as_mut() { g.preview_path = Some(format!("{}/preview.jpg", job.out_dir)); }
     if let (Some(g), Some(a)) = (gpu.as_mut(), job.glare_assets.as_ref()) {
         let read = |f: &AssetFile| std::fs::read(&f.file).map_err(|e| anyhow::anyhow!("glare asset {}: {e}", f.file));
         let mut psfs = Vec::new();
@@ -1459,6 +1463,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             }
             let t = Instant::now();
             let ids = [0, vps.len() - 1];
+            g.preview_label = format!("frame {} · piece {} / {}", f + 1, i + 1, pieces.len());
             let seen = g.render_piece(&p, &draw, &vps, &positions, &atmos, &ids);
             g.wait();
             tm.render += t.elapsed().as_secs_f64();
@@ -1501,14 +1506,14 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         let look = job.camera_look.as_ref().filter(|v| !v.is_empty()).map(|v| {
             let c = &v[(f as usize).min(v.len() - 1)];
             gpu::CameraFrame {
-                exposure: c.exposure, wb: c.wb_gains, distortion: c.distortion, mumps: c.mumps, ca: c.ca, vignette: c.vignette,
+                exposure: c.exposure, wb: c.wb_gains, distortion: c.distortion, mumps: c.mumps, lens_fill: c.lens_fill, ca: c.ca, vignette: c.vignette,
                 lens_contrast: c.lens_contrast, halation: c.halation, diff_blur: c.diff_blur, rs_skew: c.rs_skew, mode: c.mode,
                 curve: c.curve, transform: c.transform, gamut: c.gamut, grain: c.grain, sharpen: c.sharpen,
                 dynamic_range: c.dynamic_range, medium: c.medium, time: c.time,
                 dof: c.dof.as_ref().filter(|d| d.enabled).map(|d| crate::dof::DofFrame {
                     focal_mm: d.focal_mm, f_number: d.f_number, focus_m: d.focus_m, sensor_w_mm: d.sensor_w_mm, tilt_shift: d.tilt_shift,
                     tilt: d.tilt, tilt_axis: d.tilt_axis, blades: d.blades, blade_curve: d.blade_curve, blade_rotation: d.blade_rotation,
-                    squeeze: d.squeeze, cat_eye: d.cat_eye, bokeh_edge: d.bokeh_edge, onion: d.onion, edge_soft: d.edge_soft,
+                    squeeze: d.squeeze, ana_bend: d.ana_bend, cat_eye: d.cat_eye, bokeh_edge: d.bokeh_edge, onion: d.onion, edge_soft: d.edge_soft,
                     fringe: d.fringe, highlight_threshold: d.highlight_threshold, samples: d.quality,
                 }),
                 glare: c.glare.as_ref().map(glare_frame),

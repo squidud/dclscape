@@ -122,6 +122,10 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .mono { font-family: var(--mono); }
 .btnrow { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; align-items: center; }
 .btnrow.tight { margin: 0; }
+.btnrow.grow2 { flex-wrap: nowrap; width: 100%; }
+.btnrow.grow2 > .slider { flex: 1; min-width: 0; }
+.btnrow.grow2 .slider-val { min-width: 44px; }
+.btnrow.tight.wrap button { padding: 2px 7px; }
 
 .slider { display: flex; align-items: center; gap: 6px; }
 .slider input[type=range] { flex: 1; -webkit-appearance: none; appearance: none; padding: 0; border: 0; background: transparent; height: 18px; cursor: ew-resize; box-shadow: none; }
@@ -130,6 +134,8 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .slider input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
 .slider input[type=range]:focus { box-shadow: none; }
 .slider-val { font-family: var(--mono); font-size: 10.5px; min-width: 60px; text-align: right; color: var(--text-2); }
+.slider-val { cursor: text; }
+.slider-edit { font-family: var(--mono); font-size: 10.5px; width: 60px; min-width: 60px; text-align: right; padding: 1px 3px; }
 .param { display: flex; align-items: center; gap: 4px; }
 .param .slider { flex: 1; }
 .param.disabled { opacity: .45; pointer-events: none; }
@@ -404,6 +410,10 @@ input, select { background: var(--bg0); }
 @keyframes hud-load-in { from { opacity: 0; transform: translateY(-4px); } }
 .hud-tl span:last-child, .hud-tr span:last-child, .hud-bl span:last-child { margin-right: 0; }
 .hud-attr { padding: 2px 6px; border-radius: 3px; background: rgba(0, 0, 0, .45); }
+.hud-bottom { position: absolute; left: 14px; right: 8px; bottom: 14px; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.hud-bottom .hud-bl, .hud-bottom .hud-attr { position: static; }
+.hud-bottom .hud-bl { flex: none; }
+.hud-bottom .hud-attr { flex: 0 1 auto; min-width: 140px; max-width: none; }
 
 .modal-bg { background: rgba(4, 4, 5, .62); backdrop-filter: blur(6px); }
 .modal, .hud-empty {

@@ -19,7 +19,7 @@ struct CamU {
   wb: vec4<f32>,
   // xy rolling-shutter skew, zw texel size
   a2: vec4<f32>,
-  // gamut matrix columns (mat3)
+  // gamut matrix columns (mat3); g0.w: lens overscan (the scene is rendered this much wider)
   g0: vec4<f32>,
   g1: vec4<f32>,
   g2: vec4<f32>,
@@ -56,7 +56,7 @@ fn distort(uv: vec2<f32>, k: f32) -> vec2<f32> {
   let r2 = dot(p, p);
   var q = p * (1.0 + k * 0.12 * r2 - k * 0.03 * r2 * r2);
   q.y *= 1.0 + cu.a0.w * 0.08 * (p.x * p.x);
-  return q / vec2<f32>(aspect, 1.0) + 0.5;
+  return q / cu.g0.w / vec2<f32>(aspect, 1.0) + 0.5;
 }
 fn sanitize(c: vec3<f32>) -> vec3<f32> {
   if (any(c != c)) { return vec3<f32>(0.0); }

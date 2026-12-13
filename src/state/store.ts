@@ -104,6 +104,8 @@ export interface Project {
   dirtAmount: number
   /** Raindrops lens dirt: how many drops are on the glass, 0..1 */
   dropAmount: number
+  /** raindrops on the lens: how fast they land and run (1 = real time) */
+  dropSpeed?: number
   glare: number // diffraction glare strength multiplier
   /** artificial light at night (street lights, windows, sky glow): 0 off, 1 physical */
   cityLights?: number
@@ -182,9 +184,10 @@ export const defaultProject = (): Project => ({
   monitor: 'display',
   logFormat: 'slog3',
   bloom: 0.5,
-  dirt: 'light',
+  dirt: 'clean',
   dirtAmount: 0.5,
   dropAmount: 0.5,
+  dropSpeed: 1,
   glare: 1,
   cityLights: 1,
   grain: 0.5,

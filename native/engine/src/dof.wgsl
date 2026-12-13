@@ -18,7 +18,7 @@ struct DofU {
   s5: vec4<f32>,
   // sampleCount, spin x, spin y, areaK
   s6: vec4<f32>,
-  // full W, H, dilate radius, -
+  // full W, H, dilate radius, anamorphic edge-bokeh bend
   s7: vec4<f32>,
   // half W, H, quarter W, H
   s8: vec4<f32>,
@@ -60,6 +60,37 @@ fn irisRadius(theta: f32) -> f32 {
 }
 fn stretch(v: vec2<f32>) -> vec2<f32> { let sq = u.s4.w; return v * vec2<f32>(1.0 / sqrt(sq), sqrt(sq)); }
 fn unstretch(p: vec2<f32>) -> vec2<f32> { let sq = u.s4.w; return p * vec2<f32>(sqrt(sq), 1.0 / sqrt(sq)); }
+// anamorphic edge bokeh (app DofPass anaWarp / anaUnwarp): s7.w = bend amount
+fn ana_frame(uv: vec2<f32>) -> vec4<f32> {
+  // x, y: radial unit; z: r² (0 centre, 1 corner); w: rotation angle
+  let aspect = u.s3.z;
+  let p = (uv - 0.5) * vec2<f32>(aspect, 1.0);
+  let rl = max(length(p), 1e-4);
+  let r2 = rl * rl / (0.25 * (aspect * aspect + 1.0));
+  return vec4<f32>(p / rl, r2, u.s7.w * r2 * 0.4 * sin(2.0 * atan2(p.y, p.x)));
+}
+fn anaWarp(o: vec2<f32>, size: f32, uv: vec2<f32>) -> vec2<f32> {
+  let b = u.s7.w;
+  if (b <= 0.0 || length((uv - 0.5)) < 1e-5) { return o; }
+  let f = ana_frame(uv);
+  let n = f.xy; let t = vec2<f32>(-n.y, n.x);
+  let ot = dot(o, t) / size;
+  let on = dot(o, n) / size - b * f.z * 0.22 * ot * ot;
+  let w = (t * ot + n * on) * size;
+  let ca = cos(f.w); let sa = sin(f.w);
+  return vec2<f32>(ca * w.x - sa * w.y, sa * w.x + ca * w.y);
+}
+fn anaUnwarp(w: vec2<f32>, size: f32, uv: vec2<f32>) -> vec2<f32> {
+  let b = u.s7.w;
+  if (b <= 0.0 || length((uv - 0.5)) < 1e-5) { return w; }
+  let f = ana_frame(uv);
+  let ca = cos(-f.w); let sa = sin(-f.w);
+  let v = vec2<f32>(ca * w.x - sa * w.y, sa * w.x + ca * w.y);
+  let n = f.xy; let t = vec2<f32>(-n.y, n.x);
+  let ot = dot(v, t) / size;
+  let on = dot(v, n) / size + b * f.z * 0.22 * ot * ot;
+  return (t * ot + n * on) * size;
+}
 fn catOffset(uv: vec2<f32>) -> vec2<f32> { return (uv - 0.5) * vec2<f32>(u.s3.z, 1.0) * u.s5.x * 1.4; }
 
 fn excessOf(c: vec3<f32>, coc: f32) -> vec3<f32> {
@@ -184,7 +215,7 @@ fn gather(pos: vec4<f32>, near: bool) -> vec4<f32> {
     let theta = fi * GOLDEN + u.s6.y;
     let unit = vec2<f32>(cos(theta), sin(theta)) * r * irisRadius(theta + select(0.0, PI, near));
     if (length(unit * select(1.0, -1.0, near) + cat) > 1.0) { continue; }
-    let o = stretch(unit) * R;
+    let o = anaWarp(stretch(unit) * R, R, vUv);
     let s = lin(tex_a, vUv - o * texel());
     var c = select(s.a, -s.a, near);
     if (holeFill) {
@@ -247,7 +278,8 @@ struct SpriteOut {
   let outSize = u.s7.xy;
   let centerUv = (vec2<f32>(f32(tx), f32(ty_gl)) + 0.5) / u.s8.zw;
   let sq = u.s4.w;
-  let half_ = c * vec2<f32>(1.0 / sqrt(sq), sqrt(sq)) + 1.5;
+  var half_ = c * vec2<f32>(1.0 / sqrt(sq), sqrt(sq)) + 1.5;
+  if (u.s7.w > 0.0) { half_ = vec2<f32>(c * sqrt(sq) * (1.0 + 0.3 * u.s7.w)) + 1.5; }
   // two triangles over the quad
   var corners = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
   let corner = corners[vi];
@@ -262,7 +294,7 @@ struct SpriteOut {
 
 @fragment fn fs_sprite(in: SpriteOut) -> @location(0) vec4<f32> {
   let c = abs(in.coc);
-  let q = unstretch(in.local) / c * select(1.0, -1.0, in.coc < 0.0);
+  let q = unstretch(anaUnwarp(in.local, c, in.center_uv)) / c * select(1.0, -1.0, in.coc < 0.0);
   let theta = atan2(q.y, q.x);
   let rr = length(q);
   let edgeAA = 1.0 / c;

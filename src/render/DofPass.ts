@@ -61,6 +61,38 @@ float irisRadius(float theta) {
 /** anamorphic: the desqueezed bokeh is an upright oval, same area as the circle */
 vec2 stretch(vec2 u) { return u * vec2(1.0 / sqrt(squeeze), sqrt(squeeze)); }
 vec2 unstretch(vec2 p) { return p * vec2(sqrt(squeeze), 1.0 / sqrt(squeeze)); }
+/** anamorphic edge bokeh: off centre the oval tilts toward the arc around the
+    frame centre and bends into a lemon / crescent along it; none at the centre or
+    the middles of the edges, most in the corners. Rotation + shear: area kept.
+    o: offset in px, size: the bokeh's radius in px, uv: where in the frame. */
+uniform float anaBend;
+vec2 anaWarp(vec2 o, float size, vec2 uv) {
+  if (anaBend <= 0.0) return o;
+  vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+  float rl = length(p);
+  if (rl < 1e-4) return o;
+  float r2 = rl * rl / (0.25 * (aspect * aspect + 1.0));
+  vec2 n = p / rl, t = vec2(-n.y, n.x);
+  float ot = dot(o, t) / size, on = dot(o, n) / size;
+  on -= anaBend * r2 * 0.22 * ot * ot;
+  vec2 w = (t * ot + n * on) * size;
+  float a = anaBend * r2 * 0.4 * sin(2.0 * atan(p.y, p.x));
+  float ca = cos(a), sa = sin(a);
+  return vec2(ca * w.x - sa * w.y, sa * w.x + ca * w.y);
+}
+vec2 anaUnwarp(vec2 w, float size, vec2 uv) {
+  if (anaBend <= 0.0) return w;
+  vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+  float rl = length(p);
+  if (rl < 1e-4) return w;
+  float r2 = rl * rl / (0.25 * (aspect * aspect + 1.0));
+  float a = -anaBend * r2 * 0.4 * sin(2.0 * atan(p.y, p.x));
+  float ca = cos(a), sa = sin(a);
+  vec2 v = vec2(ca * w.x - sa * w.y, sa * w.x + ca * w.y);
+  vec2 n = p / rl, t = vec2(-n.y, n.x);
+  float ot = dot(v, t) / size, on = dot(v, n) / size + anaBend * r2 * 0.22 * ot * ot;
+  return (t * ot + n * on) * size;
+}
 /** cat-eye: the iris image is clipped by the rear element's image, which
     slides outward with field position */
 vec2 catOffset(vec2 uv) { return (uv - 0.5) * vec2(aspect, 1.0) * catEye * 1.4; }
@@ -235,7 +267,7 @@ void main() {
     vec2 unit = vec2(cos(theta), sin(theta)) * r * irisRadius(theta + (near > 0.5 ? PI : 0.0));
     // a source at p − o lights us if o lies inside ITS bokeh shape
     if (length(unit * (near > 0.5 ? -1.0 : 1.0) + cat) > 1.0) continue;
-    vec2 o = stretch(unit) * R;
+    vec2 o = anaWarp(stretch(unit) * R, R, vUv);
     vec4 s = texture(halfBuffer, vUv - o * texel);
     float c = near > 0.5 ? -s.a : s.a;
     if (holeFill) {
@@ -304,6 +336,7 @@ uniform vec2 excessSize;
 uniform vec2 outSize;
 uniform float areaK;      // area of the unit iris / π
 uniform float squeezeU;
+uniform float anaBendU;
 uniform float catEyeU;
 uniform float aspectU;
 out vec3 vEnergy;
@@ -319,7 +352,8 @@ void main() {
   if (lum < 1e-4 || c < 2.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec2 centerUv = (vec2(tc) + 0.5) / excessSize;
   // quad over the bokeh's bounding box (oval + cat-eye margin)
-  vec2 half_ = c * vec2(1.0 / sqrt(squeezeU), sqrt(squeezeU)) + 1.5;
+  // a tilted, bent oval needs the long axis's reach both ways
+  vec2 half_ = (anaBendU > 0.0 ? vec2(c * sqrt(squeezeU) * (1.0 + 0.3 * anaBendU)) : c * vec2(1.0 / sqrt(squeezeU), sqrt(squeezeU))) + 1.5;
   vec2 corner = position.xy; // -1..1
   vec2 px = centerUv * outSize + corner * half_;
   gl_Position = vec4(px / outSize * 2.0 - 1.0, 0.0, 1.0);
@@ -347,7 +381,7 @@ ${fragOut}
 void main() {
   float c = abs(vCoc);
   // in front of focus the blur is an inverted image of the pupil
-  vec2 q = unstretch(vLocal) / c * (vCoc < 0.0 ? -1.0 : 1.0);
+  vec2 q = unstretch(anaUnwarp(vLocal, c, vCenterUv)) / c * (vCoc < 0.0 ? -1.0 : 1.0);
   float theta = atan(q.y, q.x);
   float rr = length(q);
   float edgeAA = 1.0 / c;
@@ -388,6 +422,8 @@ export interface DofParams {
   /** iris rotation, radians */
   bladeRotation: number
   squeeze: number
+  /** anamorphic edge bokeh: how much off-centre ovals tilt and bend (0 = upright everywhere) */
+  anaBend?: number
   catEye: number
   bokehEdge: number
   onion: number
@@ -410,7 +446,7 @@ const mat = (fragmentShader: string, uniforms: Record<string, Uniform>): ShaderM
   new ShaderMaterial({ glslVersion: GLSL3, vertexShader, fragmentShader, uniforms, depthWrite: false, depthTest: false })
 
 const apertureUniforms = (): Record<string, Uniform> => ({
-  blades: new Uniform(9), bladeCurve: new Uniform(0.8), bladeRotation: new Uniform(0.3), squeeze: new Uniform(1),
+  blades: new Uniform(9), bladeCurve: new Uniform(0.8), bladeRotation: new Uniform(0.3), squeeze: new Uniform(1), anaBend: new Uniform(0),
   catEye: new Uniform(0.3), aspect: new Uniform(1.77),
 })
 
@@ -512,7 +548,7 @@ void main() {
       uniforms: {
         excessBuffer: new Uniform(this.excessTarget.texture), excessSize: new Uniform(new Vector2(1, 1)), outSize: new Uniform(new Vector2(1, 1)),
         cocBuffer: new Uniform(this.cocTarget.texture), nearBuffer: new Uniform(this.nearTarget.texture),
-        areaK: new Uniform(1), squeezeU: new Uniform(1), catEyeU: new Uniform(0), aspectU: new Uniform(1.77),
+        areaK: new Uniform(1), squeezeU: new Uniform(1), anaBendU: new Uniform(0), catEyeU: new Uniform(0), aspectU: new Uniform(1.77),
         bokehEdge: new Uniform(0.2), onion: new Uniform(0), fringe: new Uniform(0.2), ...apertureUniforms(),
       },
       depthTest: false, depthWrite: false, transparent: true,
@@ -593,6 +629,7 @@ void main() {
       u.bladeCurve.value = p.bladeCurve
       u.bladeRotation.value = p.bladeRotation
       u.squeeze.value = Math.max(1, p.squeeze)
+      u.anaBend.value = p.squeeze > 1 ? p.anaBend ?? 0 : 0
       u.catEye.value = p.catEye
       u.bokehEdge.value = p.bokehEdge
       u.onion.value = p.onion
@@ -606,6 +643,7 @@ void main() {
     const su = this.spriteMat.uniforms
     su.areaK.value = this.areaK
     su.squeezeU.value = Math.max(1, p.squeeze)
+    su.anaBendU.value = p.squeeze > 1 ? p.anaBend ?? 0 : 0
     su.fringe.value = p.fringe
 
     this.draw(renderer, this.cocMat, this.cocTarget)

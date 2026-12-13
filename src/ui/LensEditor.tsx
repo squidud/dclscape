@@ -220,6 +220,9 @@ export const LensEditor: FC = () => {
               <Section title="Identity">
                 <Row label="Name"><input value={spec.name} onChange={e => update({ name: e.target.value })} /></Row>
                 <Row label="Type"><Select value={spec.kind} onChange={k => update({ kind: k as LensSpec['kind'], squeeze: k === 'anamorphic' ? Math.max(1.33, spec.squeeze) : 1 })} options={[{ value: 'spherical', label: 'Spherical' }, { value: 'anamorphic', label: 'Anamorphic' }, { value: 'fisheye', label: 'Fisheye' }]} /></Row>
+                <Row label="Tilt-shift" hint="Lets this lens tilt the plane of focus and shift the frame (Lens tab: Lens Tilt and Lens Shift)"><Toggle value={spec.tiltMax != null || spec.shiftMax != null} onChange={b => update(b ? { tiltMax: 8, shiftMax: 12 } : { tiltMax: undefined, shiftMax: undefined })} /></Row>
+                {spec.tiltMax != null && <Row label="Max tilt"><Slider value={spec.tiltMax} min={1} max={15} step={0.5} onChange={v => update({ tiltMax: v })} format={v => `±${v.toFixed(1)}°`} /></Row>}
+                {spec.shiftMax != null && <Row label="Max shift"><Slider value={spec.shiftMax} min={1} max={20} step={0.5} onChange={v => update({ shiftMax: v })} format={v => `±${v.toFixed(1)} mm`} /></Row>}
               </Section>
               {NUM_FIELDS.map(g => (
                 <Section key={g.group} title={g.group} collapsed={g.group === 'Character'}>

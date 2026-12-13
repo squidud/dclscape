@@ -90,7 +90,7 @@ async function withDetailAround<T>(box: NonNullable<Annotation['box']>, use: (se
 // a wireframe with fewer edges than this came from a coarse tile (a box-like block), not the building's model
 const COARSE_EDGES = 150
 
-export async function captureWireframe(id: string): Promise<void> {
+export async function captureWireframe(id: string, outline: 'wire' | 'simple' = 'wire'): Promise<void> {
   const a = list().find(x => x.id === id)
   if (a?.box == null) return
   if (runtime.tiles == null) { getState().setUI({ annotationStatus: 'The 3D map is not loaded.' }); return }
@@ -109,7 +109,7 @@ export async function captureWireframe(id: string): Promise<void> {
     const settled = got.settled
     const wire = got.wire == null || (before != null && before.seg.length > got.wire.seg.length) ? before : got.wire
     if (wire == null) throw new Error('No 3D model loaded for this building yet. Move the view closer to it and try again.')
-    updateAnnotation(id, { box: { ...now.box, wire }, outline: 'wire' })
+    updateAnnotation(id, { box: { ...now.box, wire }, outline })
     const n = wire.seg.length / 7
     getState().setUI({ annotationStatus: n < COARSE_EDGES
       ? `Only ${n} edges: the map has little detail here${settled ? '' : ' (it was still loading)'}. Try Recapture, or move the view closer first.`
@@ -126,4 +126,15 @@ export function updateAnnotation(id: string, patch: Partial<Annotation>, history
 export function removeAnnotation(id: string): void {
   getState().set(p => ({ annotations: (p.annotations ?? []).filter(a => a.id !== id) }))
   if (getState().ui.selectedAnnotation === id) getState().setUI({ selectedAnnotation: null })
+}
+
+/** a copy of an annotation just after it in the list, with "copy" on its text */
+export function duplicateAnnotation(id: string): void {
+  getState().set(p => {
+    const list = p.annotations ?? []
+    const i = list.findIndex(a => a.id === id)
+    if (i < 0) return {}
+    const copy = { ...structuredClone(list[i]), id: crypto.randomUUID(), text: `${list[i].text} copy` }
+    return { annotations: [...list.slice(0, i + 1), copy, ...list.slice(i + 1)] }
+  })
 }

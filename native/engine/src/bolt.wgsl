@@ -63,9 +63,9 @@ fn rn(p: vec2<f32>) -> f32 {
 }
 
 const BOLT_COLOR: vec3<f32> = vec3<f32>(0.82, 0.86, 1.0);
-// the app draws the channels into a half-float target before scaling them by cdUnits, so the
-// summed core clips at the largest half float (65504): kept (bolt target + fs_comp), so the
-// engine matches the app's look
+// the channels are scaled to frame units (cdUnits x pre-exposure) as they are drawn: the core
+// is millions of cd/m², past the largest half float, so the bolt target would clip it
+// (the app did until 0.7.1); the frame's own limit applies after the add
 const HALF_MAX: f32 = 65504.0;
 @group(0) @binding(2) var bolt_tex: texture_2d<f32>;
 
@@ -86,10 +86,10 @@ const HALF_MAX: f32 = 65504.0;
     let time = u.res.z;
     let rip = rn(q + vec2<f32>(time * 0.7, time * 2.3)) * 0.65 + rn(q * 2.3 + vec2<f32>(-time * 1.1, time * 3.1)) * 0.35;
     let glit = smoothstep(0.55, 0.72, rip) * 3.0;
-    return vec4<f32>(min(BOLT_COLOR * i.bright * wm * glit * (core * 1.2 + glow * 0.8), vec3<f32>(HALF_MAX)), 0.0);
+    return vec4<f32>(min(BOLT_COLOR * i.bright * u.res.w * wm * glit * (core * 1.2 + glow * 0.8), vec3<f32>(HALF_MAX)), 0.0);
   }
   if (i.depth > t.r) { discard; }
-  return vec4<f32>(min(BOLT_COLOR * i.bright * (core * 6.0 + glow * 0.6), vec3<f32>(HALF_MAX)), 0.0);
+  return vec4<f32>(min(BOLT_COLOR * i.bright * u.res.w * (core * 6.0 + glow * 0.6), vec3<f32>(HALF_MAX)), 0.0);
 }
 
 @vertex fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -97,10 +97,10 @@ const HALF_MAX: f32 = 65504.0;
   let y = f32(i & 2u) * 2.0 - 1.0;
   return vec4<f32>(x, y, 0.0, 1.0);
 }
-// added into the frame: the clipped bolt target x cdUnits x pre-exposure
+// added into the frame (the bolt target is already in frame units)
 @fragment fn fs_comp(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
   let b = textureLoad(bolt_tex, vec2<i32>(floor(p.xy)), 0).rgb;
   var c = min(b, vec3<f32>(HALF_MAX));
   if (any(c != c)) { c = vec3<f32>(0.0); }
-  return vec4<f32>(c * u.res.w, 0.0);
+  return vec4<f32>(c, 0.0);
 }

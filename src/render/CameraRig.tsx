@@ -18,13 +18,14 @@ import { notifyRuntime, runtime } from '../state/runtime'
 import { applyLookAt, applyPose, ecefToGeo, geoToECEF, readPose, enu } from '../lib/geo'
 import { evaluateAll, newKeyId, sortKeys, type Keyframe, type Tracks } from '../lib/timeline'
 import { getBody } from '../lib/bodies'
-import { getLens, lensCoverage } from '../lib/lenses'
+import { getLens, lensCa, lensCoverage, lensFill } from '../lib/lenses'
 import { computeExposure, fieldOfView } from '../lib/exposure'
 import { RESOLUTIONS } from '../lib/bodies'
 import { getRig } from '../sim/rigs'
 import { sampleRigMotion, STILL, type PathKinematics } from '../sim/disturbance'
 import { addMouse, flight, hasInput, keys, readInput, setSpeedMode, simplify, type FlightSample } from '../sim/flight'
 import { groundAlt, PRESET_CLEARANCE } from './terrain'
+import { viewNdc } from './AnnotationLayer'
 
 const POSE_PARAMS = ['lon', 'lat', 'alt', 'heading', 'pitch', 'roll', 'tLon', 'tLat', 'tAlt']
 const DEG = Math.PI / 180
@@ -323,20 +324,21 @@ export const CameraRig: FC = () => {
       if (runtime.regionExport) {
         // export in pieces: the depth buffer holds one piece at a time, so
         // focus on the tiles under the AF point while their piece is loaded
-        const af = project.afPoint ?? [0, 0]
-        if (runtime.exportRegion != null && runtime.tiles != null && regionSees(_afP.set(af[0], af[1], 0.5).unproject(rig))) {
-          raycaster.setFromCamera(new Vector2(af[0], af[1]), rig)
+        const af = viewNdc(...(project.afPoint ?? [0, 0]) as [number, number])
+        if (runtime.exportRegion != null && runtime.tiles != null && regionSees(_afP.set(af.x, af.y, 0.5).unproject(rig))) {
+          raycaster.setFromCamera(af, rig)
           const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]
           runtime.centerDepth = hit != null ? hit.distance : 1e5
         }
       } else if (runtime.frameCounter % 6 === 0) {
-        const af = project.afPoint ?? [0, 0]
+        // the AF point is in frame coordinates: through the lens to the camera's
+        const af = viewNdc(...(project.afPoint ?? [0, 0]) as [number, number])
         // the rendered depth sees birds, aircraft, vehicles and splats too;
         // the tile raycast is the fallback before the first frame
-        const picked = runtime.pickDistance(af[0], af[1])
+        const picked = runtime.pickDistance(af.x, af.y)
         if (picked != null) runtime.centerDepth = Math.min(1e5, picked)
         else if (runtime.tiles != null) {
-          raycaster.setFromCamera(new Vector2(af[0], af[1]), rig)
+          raycaster.setFromCamera(af, rig)
           const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]
           runtime.centerDepth = hit != null ? hit.distance : 1e5
         }
@@ -391,7 +393,12 @@ export const CameraRig: FC = () => {
     }
     runtime.shake = s
 
-    camera.fov = fov.v / DEG
+    // overscan for the lens model: the scene is rendered a little wider than the
+    // frame so the distortion never samples outside it (CameraPass maps it back);
+    // the frame itself keeps the set focal length
+    const fill = lensFill(lens.distortion, lens.mumps, lensCa(lens), aspect)
+    runtime.lensFill = fill
+    camera.fov = 2 * Math.atan(Math.tan(fov.v / 2) * fill) / DEG
     camera.aspect = aspect
     if (ctrl != null) {
       ctrl.adjustCamera(camera)
@@ -412,8 +419,8 @@ export const CameraRig: FC = () => {
     if (shiftMm !== 0) {
       const rot = (v.tsRotate ?? 0) * DEG
       const halfH = focal * Math.tan(fov.v / 2), halfW = halfH * aspect
-      camera.projectionMatrix.elements[8] += Math.sin(rot) * shiftMm / halfW * viewSX
-      camera.projectionMatrix.elements[9] += Math.cos(rot) * shiftMm / halfH * viewSY
+      camera.projectionMatrix.elements[8] += Math.sin(rot) * shiftMm / halfW * viewSX / fill
+      camera.projectionMatrix.elements[9] += Math.cos(rot) * shiftMm / halfH * viewSY / fill
       camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
     }
     // sub-pixel jitter for supersampled export
