@@ -1065,7 +1065,10 @@ pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
     // everything the job held is dropped by now: hand it back to the OS
     crate::mem::release();
     if let Err(e) = &r {
-        log(&status, format!("ERROR: {e}"));
+        // one line: the server reads the job's last line, and a multi-line message (a server's JSON reply)
+        // would leave only its tail there, so a clean error looked like a crash
+        let one = format!("{e:#}").split_whitespace().collect::<Vec<_>>().join(" ");
+        log(&status, format!("ERROR: {}", if one.len() > 600 { format!("{}…", &one[..one.floor_char_boundary(600)]) } else { one }));
     }
     *LOG_FILE.lock() = None;
     r

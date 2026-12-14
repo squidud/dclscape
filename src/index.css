@@ -305,6 +305,10 @@ svg.curves .cmarquee { fill: rgba(122,168,255,.1); stroke: var(--accent2); }
 .format span { color: var(--muted); font-size: 11px; }
 .export-progress { padding: 18px; display: flex; flex-direction: column; gap: 12px; align-items: center; }
 .export-progress img { width: 100%; border-radius: 6px; border: 1px solid var(--line); }
+.export-progress .export-live { width: 100%; border-radius: 6px; border: 1px solid var(--line); background: #000; }
+/* engine export, preparing frames: the viewport's canvas sits over the dialog's live box (one picture, no copies) */
+body.export-live-on .viewport-frame canvas { position: fixed !important; left: var(--live-x) !important; top: var(--live-y) !important;
+  width: var(--live-w) !important; height: var(--live-h) !important; z-index: 101; border-radius: 6px; pointer-events: none; }
 .export-progress .bar { width: 100%; height: 6px; background: var(--bg0); border-radius: 3px; overflow: hidden; }
 .export-progress .bar div { height: 100%; background: var(--accent); transition: width .2s; }
 

@@ -68,7 +68,7 @@ fn job_child() -> i32 {
 }
 
 /// start a job process, feed it the request and follow its log lines into `status`
-fn run_child(body: String, status: engine::Status, slot: Arc<Mutex<Option<std::process::Child>>>) {
+fn run_child(body: String, status: engine::Status, slot: Arc<Mutex<Option<std::process::Child>>>, dir: std::path::PathBuf, stop_pending: Arc<Mutex<bool>>) {
     use std::io::{BufRead, Write};
     use std::process::{Command, Stdio};
     let exe = match std::env::current_exe() {
@@ -92,8 +92,15 @@ fn run_child(body: String, status: engine::Status, slot: Arc<Mutex<Option<std::p
     }
     drop(body);
     let stdout = child.stdout.take();
-    // kept where /cancel can reach it
-    *slot.lock() = Some(child);
+    // kept where /cancel can reach it; a stop that came while it was starting applies now
+    {
+        let mut sl = slot.lock();
+        if *stop_pending.lock() {
+            let _ = child.kill();
+            append_log(&dir, "STOP applied: it was requested while the job was starting");
+        }
+        *sl = Some(child);
+    }
     // the DONE line is followed by the per-frame summary: keep all of it in the status
     let mut done: Option<String> = None;
     if let Some(out) = stdout {
@@ -113,6 +120,11 @@ fn run_child(body: String, status: engine::Status, slot: Arc<Mutex<Option<std::p
         }
     }
     let code = match slot.lock().take() { Some(mut c) => c.wait(), None => Err(std::io::Error::other("cancelled")) };
+    // in the job's own log too, so a render that was cut off says how (kept with the last few runs' logs)
+    match &code {
+        Ok(c) => append_log(&dir, &format!("job process ended: {c}")),
+        Err(e) => append_log(&dir, &format!("job process ended: unknown ({e})")),
+    }
     if code.is_err() && !status.lock().starts_with("DONE in") {
         *status.lock() = "ERROR: cancelled".into();
         return;
@@ -183,6 +195,8 @@ fn main() {
     let status: engine::Status = Arc::new(Mutex::new("idle".into()));
     let busy = Arc::new(Mutex::new(false));
     let child: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
+    // a stop that came while a job was starting (before its process was attached)
+    let stop_pending: Arc<Mutex<bool>> = Arc::new(Mutex::new(false));
     // where the running (or last) job writes its frames, and where the app's uploads go
     let out_dir: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
     let up_dir = std::env::temp_dir().join(format!("dcl-engine-up-{port}"));
@@ -211,6 +225,17 @@ fn main() {
                 tiny_http::Response::from_string("ok")
             }
             (tiny_http::Method::Post, "/cancel") => {
+                // the app says why (the user cancelled, or which error ended the export on its side)
+                let mut why = String::new();
+                let _ = req.as_reader().take(2000).read_to_string(&mut why);
+                let why = if why.trim().is_empty() { "no reason given".to_string() } else { why.trim().replace(['\n', '\r'], " ") };
+                let running = child.lock().is_some();
+                // a job accepted but whose process is not attached yet: stop it as soon as it is
+                if !running && *busy.lock() { *stop_pending.lock() = true; }
+                if let Some(d) = out_dir.lock().clone() {
+                    append_log(&d, &format!("STOP requested by the app{}: {why}", if running { "" } else { " (no job running)" }));
+                }
+                println!("stop requested by the app: {why}");
                 if let Some(c) = child.lock().as_mut() { let _ = c.kill(); }
                 tiny_http::Response::from_string("ok")
             }
@@ -256,16 +281,20 @@ fn main() {
                         let given = v["job"]["out_dir"].as_str().unwrap_or("").to_string();
                         let dir = if given.is_empty() {
                             let d = std::env::temp_dir().join(format!("dcl-engine-out-{port}"));
-                            let _ = std::fs::remove_dir_all(&d);
+                            rotate_out(&d);
                             v["job"]["out_dir"] = serde_json::Value::String(d.to_string_lossy().replace('\\', "/"));
                             body = v.to_string();
                             d
                         } else { std::path::PathBuf::from(given) };
+                        let run_dir = dir.clone();
                         *out_dir.lock() = Some(dir);
                         *busy.lock() = true;
-                        let (st, b, c) = (status.clone(), busy.clone(), child.clone());
+                        // before answering: the app polls /status at once and must not read the last run's ERROR
+                        *status.lock() = "starting".into();
+                        *stop_pending.lock() = false;
+                        let (st, b, c, sp) = (status.clone(), busy.clone(), child.clone(), stop_pending.clone());
                         std::thread::spawn(move || {
-                            run_child(body, st, c);
+                            run_child(body, st, c, run_dir, sp);
                             *b.lock() = false;
                         });
                         tiny_http::Response::from_string("started")
@@ -286,6 +315,33 @@ fn main() {
 
 use std::io::Read;
 
+/// a line in a job's engine.log from the server process (the job process writes the rest)
+fn append_log(dir: &std::path::Path, line: &str) {
+    use std::io::Write;
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = std::fs::File::options().create(true).append(true).open(dir.join("engine.log")) {
+        let _ = writeln!(f, "[engine server, unix time {secs}] {line}");
+    }
+}
+
+/// Before a new job: keep the last two runs' logs (out-1 the latest, out-2 the one before) instead of
+/// deleting them, so a render that stopped can still be read after the next one starts. Their frame
+/// files are dropped (they can be hundreds of MB); engine.log, job.json and the last preview stay.
+fn rotate_out(d: &std::path::Path) {
+    let old = |k: u32| std::path::PathBuf::from(format!("{}-{k}", d.to_string_lossy()));
+    let _ = std::fs::remove_dir_all(old(2));
+    let _ = std::fs::rename(old(1), old(2));
+    if d.exists() && std::fs::rename(d, old(1)).is_err() {
+        // a file still open somewhere: fall back to clearing it as before
+        let _ = std::fs::remove_dir_all(d);
+    }
+    if let Ok(rd) = std::fs::read_dir(old(1)) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with("frame_") { let _ = std::fs::remove_file(e.path()); }
+        }
+    }
+}
+
 /// %XX in a URL path segment
 fn urlencoding_decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -299,4 +355,30 @@ fn urlencoding_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rotate_keeps_two_runs_logs_without_frames() {
+        let base = std::env::temp_dir().join(format!("dcl-rotate-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let d = base.join("out");
+        for run in 1..=3 {
+            super::rotate_out(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("engine.log"), format!("run {run}")).unwrap();
+            std::fs::write(d.join("frame_0000.png"), b"x").unwrap();
+            super::append_log(&d, "job process ended: exit code: 1");
+        }
+        super::rotate_out(&d);
+        let read = |k: u32| std::fs::read_to_string(base.join(format!("out-{k}")).join("engine.log")).unwrap();
+        assert!(!d.exists());
+        assert!(read(1).starts_with("run 3") && read(1).contains("job process ended"));
+        assert!(read(2).starts_with("run 2"));
+        assert!(!base.join("out-3").exists());
+        assert!(!base.join("out-1").join("frame_0000.png").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

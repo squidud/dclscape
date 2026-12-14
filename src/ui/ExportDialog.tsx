@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type FC } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FC } from 'react'
 
 import { useStore } from '../state/store'
 import { RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { formatTimecode } from '../lib/timeline'
-import { canEncodeH264, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
+import { canEncodeH264, estimateEngine, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
 import { ffmpegAvailable, installFfmpeg, isTauri } from '../lib/native'
 import { engineSupport } from '../render/nativeExport'
 import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
@@ -170,6 +170,12 @@ export const ExportDialog: FC = () => {
               <Row label="Wait for full detail"><Toggle value={waitTiles} onChange={setWaitTiles} /></Row>
               <Row label="Clouds" hint="Ultra marches finer close to the camera and sharpens cloud shadows; it costs several times the render time and rarely shows in aerials"><Segmented value={cloudQ} onChange={v => setCloudQ(v as 'high' | 'ultra')} options={[{ value: 'high', label: 'As preview' }, { value: 'ultra', label: 'Ultra' }]} /></Row>
             </Section>
+            {useEngine && (() => {
+              const e = estimateEngine(res.w, res.h, samples, QUALITY[quality].tileQuality, cloudQ, still ? 1 : frames)
+              return <p className="hint">{e != null
+                ? `Estimated render time: ${formatDuration(e.total)} (from your past native-engine renders; the map download for frame 1 varies with the place and view).`
+                : 'Render time estimate: shown after your first native-engine render on this computer.'}</p>
+            })()}
             {error != null && <p className="hint warn">{error}</p>}
             {done && <p className="ok">{still ? 'Still saved.' : 'Export complete.'}</p>}
             <div className="btnrow">
@@ -179,8 +185,8 @@ export const ExportDialog: FC = () => {
           </div>
         ) : (
           <div className="export-progress">
-            {preview != null && <img src={preview} alt="" />}
-            {preview != null && progress.previewNote != null && <p className="hint">{progress.previewNote}</p>}
+            {progress.live === true ? <LiveSlot aspect={res.w / res.h} /> : preview != null && <img src={preview} alt="" />}
+            {(progress.live === true || preview != null) && progress.previewNote != null && <p className="hint">{progress.previewNote}</p>}
             <div className="bar"><div style={{ width: `${(progress.frame / Math.max(1, progress.total)) * 100}%` }} /></div>
             <p title={progress.detail}>{progress.line ?? `${progress.stage} · frame ${progress.frame} / ${progress.total}${progress.eta > 0 ? ` · ${formatEta(progress.eta)}` : ''}`}</p>
             <button className="danger" onClick={() => abortRef.current?.abort()}>Cancel</button>
@@ -192,3 +198,32 @@ export const ExportDialog: FC = () => {
 }
 
 type ProjectExportSettings = Omit<ExportOptions, 'directory' | 'outputName'>
+
+/**
+ * Where the viewport shows while an engine export prepares its frames: the app's own canvas (which is
+ * drawing the frames being recorded) is placed over this box, so there is one live picture and no copies.
+ */
+const LiveSlot: FC<{ aspect: number }> = ({ aspect }) => {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (el == null) return
+    const root = document.documentElement
+    const place = (): void => {
+      const r = el.getBoundingClientRect()
+      root.style.setProperty('--live-x', `${r.left}px`); root.style.setProperty('--live-y', `${r.top}px`)
+      root.style.setProperty('--live-w', `${r.width}px`); root.style.setProperty('--live-h', `${r.height}px`)
+    }
+    place()
+    document.body.classList.add('export-live-on')
+    const ro = new ResizeObserver(place)
+    ro.observe(el)
+    window.addEventListener('resize', place)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', place)
+      document.body.classList.remove('export-live-on')
+    }
+  }, [])
+  return <div className="export-live" ref={ref} style={{ aspectRatio: String(aspect) }} />
+}

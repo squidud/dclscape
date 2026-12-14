@@ -416,6 +416,8 @@ const exportTargets: { accum: WebGLRenderTarget | null; out: WebGLRenderTarget |
 
 export interface ExportProgress {
   frame: number; total: number; stage: string; eta: number; preview?: string; previewNote?: string
+  /** the viewport is drawing the frames being recorded: show it in the dialog */
+  live?: boolean
   /** the whole progress line, when the stage says more than "stage · frame n / total" (native engine) */
   line?: string
   /** technical detail, shown on hover */
@@ -440,6 +442,42 @@ export function formatEta(s: number): string {
   if (s < 60) return 'under a minute left'
   const m = Math.ceil(s / 60)
   return m < 60 ? `~${m} min left` : `~${Math.floor(m / 60)} h ${m % 60} min left`
+}
+
+/** a duration as "~12 min" / "~1 h 5 min" */
+export function formatDuration(s: number): string {
+  if (!(s > 0)) return ''
+  if (s < 60) return 'under a minute'
+  const m = Math.ceil(s / 60)
+  return m < 60 ? `~${m} min` : `~${Math.floor(m / 60)} h ${m % 60} min`
+}
+
+/**
+ * Timings of finished native-engine renders (kept on this computer), so a render can be estimated before
+ * it starts: preparing (the app stepping through the shot) per frame, the map download for frame 1, and
+ * the engine's time per later frame. Per-frame times scale with pixels x samples.
+ */
+interface EngineTiming { at: number; px: number; samples: number; quality: number; clouds: string; prepPerFrame: number; settle: number; perFrame: number }
+const TIMES_KEY = 'dclEngineTimes'
+function engineTimes(): EngineTiming[] {
+  try { const v = JSON.parse(localStorage.getItem(TIMES_KEY) ?? '[]'); return Array.isArray(v) ? v : [] } catch { return [] }
+}
+function saveEngineTiming(t: EngineTiming): void {
+  try { localStorage.setItem(TIMES_KEY, JSON.stringify([t, ...engineTimes()].slice(0, 20))) } catch { /* storage full or off */ }
+}
+export interface EngineEstimate { prepPerFrame: number; settle: number; perFrame: number; total: number }
+/** an estimate from the most alike past render (same map detail and clouds if there is one); null without history */
+export function estimateEngine(w: number, h: number, samples: number, quality: number, clouds: string, frames: number): EngineEstimate | null {
+  const all = engineTimes()
+  const same = all.filter(t => t.quality === quality && t.clouds === clouds)
+  const t = same[0] ?? all.find(x => x.quality === quality) ?? all[0]
+  if (t == null) return null
+  const S = Math.max(1, samples)
+  const perFrame = t.perFrame * (w * h * S) / Math.max(1, t.px * t.samples)
+  // preparing steps the viewport once per sub-frame plus a few warm-up steps
+  const prepPerFrame = t.prepPerFrame * (S + 4) / (t.samples + 4)
+  const settle = t.settle
+  return { prepPerFrame, settle, perFrame, total: prepPerFrame * frames + settle + perFrame * Math.max(0, frames - 1) }
 }
 
 export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
@@ -919,19 +957,6 @@ function splitsFor(ratio: number): number {
   return Math.min(4, Math.max(2, Math.ceil(Math.sqrt(ratio * 1.3))))
 }
 
-/** small JPEG of what a canvas shows now (null if it can't be read) */
-let prepCanvas: HTMLCanvasElement | null = null
-function canvasPreview(src: HTMLCanvasElement | undefined): string | undefined {
-  if (src == null || src.width === 0 || src.height === 0) return undefined
-  const pw = 320, ph = Math.max(1, Math.round(src.height * pw / src.width))
-  prepCanvas ??= document.createElement('canvas')
-  if (prepCanvas.width !== pw || prepCanvas.height !== ph) { prepCanvas.width = pw; prepCanvas.height = ph }
-  try {
-    prepCanvas.getContext('2d')!.drawImage(src, 0, 0, pw, ph)
-    return prepCanvas.toDataURL('image/jpeg', 0.7)
-  } catch { return undefined }
-}
-
 let previewCanvas: OffscreenCanvas | null = null
 let previewObjectUrl: string | null = null
 function previewURL(px: Float32Array, w: number, h: number): string {
@@ -987,6 +1012,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   const sink = await makeSink(opts, w, h, fps, name, credit)
   const isLog = opts.format === 'mp4-log' || opts.format === 'mov-log' || opts.format === 'png16-log' || opts.format === 'exr'
   const S = Math.max(1, opts.motionSamples)
+  const est = estimateEngine(w, h, S, opts.tileQuality, opts.cloudQuality ?? 'high', total)
 
   // record at a small size with the same shape (the view, lens and exposure match the export)
   const rw = Math.max(320, Math.round(w / 4)), rh = Math.max(180, Math.round(rw * h / w))
@@ -1002,9 +1028,12 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   const cam = passes.camera
   let clock = performance.now()
   const step = (dtMs: number): void => { clock += dtMs; runtime.advance!(clock) }
+  // while frames are prepared the dialog shows the viewport itself (ExportDialog's live slot)
+  const prepNote = 'Recording the move at preview quality. The full render follows.'
   const t0 = performance.now()
   let running = false
   const up = new NE.EngineUploads(base)
+  let stopWhy = 'the export ended in the app'
   try {
     await fetch(`${base}/clear`, { method: 'POST' })
     const cameras: number[][][] = []
@@ -1054,19 +1083,18 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       }
       looks.push(look)
       const subCams: number[][] = []
-      let prep: string | undefined
       for (let s = 0; s < S; s++) {
         runtime.exportTime = subs[s]
         step(1000 / fps / S)
-        // the move as it is recorded, at viewport quality: copied in the same task as the draw,
-        // before the (non-preserved) drawing buffer is cleared
-        if (s === 0 && f % 6 === 0) prep = canvasPreview(runtime.gl?.domElement)
         subCams.push(NE.cameraInTiles(runtime.camera as PerspectiveCamera))
         trafficDir = (await up.traffic(f, s)) ?? trafficDir
       }
       cameras.push(subCams)
       const el = (performance.now() - t0) / 1000
-      onProgress({ frame: f + 1, total, stage: 'Preparing frames', eta: (el / (f + 1)) * (total - f - 1), preview: prep, previewNote: 'Recording the move at preview quality. The full render follows.' })
+      const prepEta = (el / (f + 1)) * (total - f - 1)
+      const left = est == null ? 0 : prepEta + est.settle + est.perFrame * Math.max(0, total - 1)
+      const totalNote = left > 0 ? ` · total ${formatDuration(left)} left` : ''
+      onProgress({ frame: f + 1, total, stage: 'Preparing frames', eta: prepEta, line: `Preparing frames · frame ${f + 1} / ${total}${prepEta > 0 ? ` · ${formatEta(prepEta)} in this step` : ''}${totalNote}`, previewNote: prepNote, live: true })
     }
     const cityMaps = await up.cityMaps()
     const precipSeeds = await up.precipSeeds()
@@ -1092,6 +1120,8 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!
     const px = new Float32Array(w * h * 4)
     const tr = performance.now()
+    const prepSecs = (tr - t0) / 1000
+    let tFirst = 0 // when frame 1 (and its map download) was done
     exactPixels = true
     // live render view: the engine writes the frame so far as preview.jpg (at most twice a second)
     let liveURL: string | null = null, liveAt = 0, liveCaption = ''
@@ -1114,7 +1144,9 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
         // the engine's status line, e.g. "frame 0 settle: 66s | draw 17654 pending 5151 loading 33 | ..."
         const settling = /settle/.test(s)
         const dm = /draw (\d+) pending (\d+)/.exec(s)
-        const eta = f > 0 ? ((performance.now() - tr) / 1000 / f) * (total - f) : 0
+        // after frame 1: the measured time per frame; before: the estimate from past renders
+        const perF = f > 1 ? (performance.now() - tFirst) / 1000 / (f - 1) : est?.perFrame ?? 0
+        const eta = f > 0 ? perF * (total - f) : est != null ? Math.max(0, est.settle - (performance.now() - tr) / 1000) + est.perFrame * Math.max(0, total - 1) : 0
         let line: string
         if (settling && dm != null) {
           // never backwards: the engine finds more tiles to fetch as it goes
@@ -1124,7 +1156,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
           line = f === 0 ? `Downloading map tiles ${pct}%` : `Loading map detail for frame ${f + 1} / ${total} (${pct}%)`
         } else if (f === 0) line = 'Preparing frame 1 (the first frame takes longest)'
         else line = `Rendering frame ${f + 1} / ${total}`
-        if (f > 0 && eta > 0) line += ` · ${formatEta(eta)}`
+        if (eta > 0) line += f > 0 ? ` · ${formatEta(eta)}` : ` · total ${formatDuration(eta)} left`
         onProgress({ frame: f, total, stage: `${settling ? 'Streaming tiles' : 'Rendering'} (native engine)`, eta, line, detail: liveCaption !== '' ? `${liveCaption}\n${s}` : s, preview: liveURL ?? undefined })
       }, isLog ? 'f16' : 'png')
       if (isLog) {
@@ -1156,16 +1188,30 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       const nm = `frame_${String(f).padStart(4, '0')}`
       void fetch(`${base}/out/${nm}.${isLog ? 'f16' : 'png'}`, { method: 'DELETE' })
       void fetch(`${base}/out/${nm}.depth`, { method: 'DELETE' })
-      const el = (performance.now() - tr) / 1000
-      const eta = (el / (f + 1)) * (total - f - 1)
+      if (f === 0) tFirst = performance.now()
+      const perF = f > 0 ? (performance.now() - tFirst) / 1000 / f : est?.perFrame ?? 0
+      const eta = perF * (total - f - 1)
       onProgress({ frame: f + 1, total, stage: 'Rendering (native engine)', eta, line: `Rendered frame ${f + 1} / ${total}${eta > 0 ? ` · ${formatEta(eta)}` : ''}`, preview: f % 6 === 0 ? previewURL(px, w, h) : undefined })
     }
     running = false
+    if (tFirst > 0) {
+      const now = performance.now()
+      saveEngineTiming({
+        at: Date.now(), px: w * h, samples: S, quality: opts.tileQuality, clouds: opts.cloudQuality ?? 'high',
+        prepPerFrame: prepSecs / total, settle: (tFirst - tr) / 1000,
+        // a still has no later frames: keep the last known per-frame time
+        perFrame: total > 1 ? (now - tFirst) / 1000 / (total - 1) : est?.perFrame ?? (tFirst - tr) / 1000,
+      })
+    }
     onProgress({ frame: total, total, stage: 'Finalising', eta: 0 })
     await sink.close()
+  } catch (e) {
+    // why the export ended early: sent with the stop request, so the engine's log says who stopped it
+    stopWhy = signal.aborted ? 'the user cancelled the export' : `the export failed in the app: ${String((e as Error)?.message ?? e)}`
+    throw e
   } finally {
     exactPixels = false
-    if (running) void fetch(`${base}/cancel`, { method: 'POST' }).catch(() => {})
+    if (running) void fetch(`${base}/cancel`, { method: 'POST', body: stopWhy }).catch(() => {})
     Scheduler.setXRSession(null as unknown as XRSession)
     frames.close()
     cam.params.fieldParity = -1
