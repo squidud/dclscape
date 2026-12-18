@@ -1256,6 +1256,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                     albedo_scale: a.albedo_scale,
                     unlit: false,
                     pre_exposure: a.pre_exposure,
+                    glass_reflections: a.water.as_ref().is_some_and(|w| w.glass > 0.0),
                     city: a.city.as_ref().filter(|c| c.enu_to_tiles.len() == 16).map(|c| {
                         let m = DMat4::from_cols_slice(&c.enu_to_tiles);
                         gpu::CityFrame {
@@ -1307,7 +1308,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             if !v.is_empty() { bolts = Some((v, lj.time, lj.cd_units * atmos.pre_exposure)); }
         }
         let water_u = match &job.atmosphere {
-            Some(v) if !v.is_empty() => v[(f as usize).min(v.len() - 1)].water.as_ref().filter(|w| w.strength > 0.0)
+            Some(v) if !v.is_empty() => v[(f as usize).min(v.len() - 1)].water.as_ref().filter(|w| w.strength > 0.0 || w.glass > 0.0)
                 .map(|w| water_uniforms(w, subs.last().unwrap(), g.origin(), &atmos, vfov, job.width, job.height)),
             _ => None,
         };

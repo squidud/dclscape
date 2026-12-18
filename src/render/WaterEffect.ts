@@ -18,7 +18,7 @@ import {
   type WebGLRenderer,
 } from 'three'
 import { enu, geoToECEF } from '../lib/geo'
-import { FACADE_GLSL } from './facadeGlass'
+import { FACADE_RECT_GLSL } from './facadeGlass'
 
 const maskFrag = /* glsl */ `
 #include <packing>
@@ -305,7 +305,56 @@ bool traceHit(vec3 p0, vec3 R, float dist, out vec3 col) {
 
 vec3 unlitAt(vec2 p) { vec3 a = texture(waterMask, p).gba; return a * a; }
 float fgLum(vec2 p) { return dot(unlitAt(p), vec3(0.2126, 0.7152, 0.0722)); }
-${FACADE_GLSL}
+${FACADE_RECT_GLSL}
+
+vec2 facadeUv(vec3 p) {
+  vec4 c = proj * vec4(p, 1.0);
+  return c.xy / c.w * 0.5 + 0.5;
+}
+
+// Match atmosphere.wgsl. Check the wall plane before taking photo samples so a
+// nearby roof, building corner or skyline cannot seed the glass classification.
+float facadeReflectionMask(vec2 uv, vec3 p, vec3 n, vec3 up, vec3 albedo) {
+  vec2 uH = facadeUv(p + cross(up, n) * 0.5) - uv;
+  vec2 uV = facadeUv(p + up * 0.5) - uv;
+  float rs = max(1.0, 1.0 / (texelSize.y * 720.0));
+  float lH = length(uH / texelSize), lV = length(uV / texelSize);
+  vec2 h = uH * (clamp(lH * 2.4, 1.5 * rs, 12.0 * rs) / max(lH, 1e-4));
+  vec2 v = uV * (clamp(lV * 2.4, 1.5 * rs, 12.0 * rs) / max(lV, 1e-4));
+  const vec3 luma = vec3(0.2126, 0.7152, 0.0722);
+  float lum = dot(albedo, luma);
+  vec3 colorSum = albedo;
+  float lumSqSum = lum * lum;
+  float support = 0.0, visible = 0.0;
+  for (int i = 0; i < 4; i++) {
+    vec2 probe = uv + (i < 2 ? h : v) * (i % 2 == 0 ? -1.0 : 1.0);
+    if (any(lessThanEqual(probe, vec2(0.0))) || any(greaterThanEqual(probe, vec2(1.0)))) continue;
+    visible += 1.0;
+    float d = readDepth(probe);
+    if (d >= 0.9999999) continue;
+    float planeGap = abs(dot(viewAt(probe, d) - p, n));
+    float w = 1.0 - smoothstep(0.25, 0.75, planeGap);
+    vec3 a = unlitAt(probe);
+    float l = dot(a, luma);
+    support += w;
+    colorSum += w * a;
+    lumSqSum += w * l * l;
+  }
+  float wall = smoothstep(0.45, 0.95, support / max(visible, 2.0));
+  if (wall <= 0.0) return 0.0;
+
+  vec3 meanColor = colorSum / (1.0 + support);
+  float mean = dot(meanColor, luma);
+  float contrast = sqrt(max(lumSqSum / (1.0 + support) - mean * mean, 0.0)) / max(mean, 0.02);
+  float blue = (meanColor.b - meanColor.r) / max(meanColor.b, 0.02);
+  // Distant curtain walls get a quiet, continuous reflection when their photo
+  // is dark, cool and even. Once the individual windows resolve, use their edges.
+  float closeUp = smoothstep(2.0, 3.5, min(lH, lV) / rs);
+  float curtain = 0.48 * smoothstep(0.02, 0.18, blue) * (1.0 - smoothstep(0.13, 0.34, mean));
+  curtain *= (1.0 - smoothstep(0.06, 0.21, contrast)) * (1.0 - smoothstep(0.025, 0.09, lum - mean));
+  vec4 pane = facadeWindowRect(uv, texelSize, uH, uV, rs, true);
+  return wall * max(curtain * mix(1.0, 0.35, closeUp), 0.9 * pane.x * smoothstep(0.0, 0.65, pane.y));
+}
 
 // Is there a building here? As the city lights decide it for the night windows (CityLights.ts):
 // inside the mapped area only along streets, beyond it in proportion to how urban the area is.
@@ -348,10 +397,9 @@ vec3 glassFacade(vec3 inputColor, vec2 uv, float depth) {
   if (cosV < 0.02) return inputColor;
   vec3 albedo = unlitAt(uv);
   if (albedo.g > albedo.r * 1.12 && albedo.g > albedo.b) return inputColor; // trees
-  vec3 fw = facadeWindows(uv, dist * pxAngle / max(cosV, 0.25), texelSize, albedo);
-  float g = mix(fw.z * 0.6, fw.x * 0.9, fw.y) * vert;
-  if (g < 0.01) return inputColor;
-  g *= builtUpAt(viewPos);
+  float built = builtUpAt(viewPos);
+  if (built < 0.01) return inputColor;
+  float g = facadeReflectionMask(uv, viewPos, n, upV, albedo) * built * vert;
   if (g < 0.01) return inputColor;
   float F = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
   float Fr = glassK <= 1.0 ? F * glassK : mix(F, 1.0, glassK - 1.0);

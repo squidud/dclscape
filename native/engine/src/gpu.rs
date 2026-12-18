@@ -95,6 +95,7 @@ pub struct AtmosFrame {
     /// the app's pre-exposure gain (runtime.preExposure)
     pub pre_exposure: f64,
     pub city: CityFrame,
+    pub glass_reflections: bool,
     /// rows of the star catalogue -> tileset-frame rotation; None = no stars
     pub stars: Option<[DVec3; 3]>,
     /// radiance of a magnitude -2 star per covered pixel, and the point size in pixels
@@ -1106,7 +1107,7 @@ impl Gpu {
             c0: [c.k as f32, c.urban as f32, c.urban_far as f32, c.street_on as f32],
             c1: [c.occupancy as f32, c.beta as f32, c.sky_glow as f32, c.px_angle as f32],
             c2: [c.pat_off[0] as f32, c.pat_off[1] as f32, c.minor_radius as f32, c.map_half as f32],
-            c3: [c.ground_z as f32, if c.ground_on { 1.0 } else { 0.0 }, c.frame_h as f32, 0.0],
+            c3: [c.ground_z as f32, if c.ground_on { 1.0 } else { 0.0 }, c.frame_h as f32, u8::from(a.glass_reflections) as f32],
             glow: [c.glow[0] as f32, c.glow[1] as f32, c.glow[2] as f32, 0.0],
             fill: [c.fill[0] as f32, c.fill[1] as f32, c.fill[2] as f32, 0.0],
             vp: rel.as_mat4().to_cols_array(),

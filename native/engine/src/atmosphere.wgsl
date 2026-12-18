@@ -237,26 +237,6 @@ fn fg_lum(p: vec2<i32>) -> f32 {
   let d = vec2<i32>(textureDimensions(g_albedo));
   return dot(textureLoad(g_albedo, clamp(p, vec2<i32>(0), d - 1), 0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
-// as facadeGlass.ts: x window here, y the facade resolves windows, z the facade is glass
-fn facade_windows(footM: f32, albedo: vec3<f32>) -> vec3<f32> {
-  let lum = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
-  let rPx = clamp(1.6 / max(footM, 1e-3), 1.5, 10.0);
-  var s = lum; var s2 = lum * lum;
-  for (var i = 0; i < 8; i++) {
-    let a = f32(i) * 0.78539816;
-    let v = fg_lum(g_px + vec2<i32>(round(vec2<f32>(cos(a), -sin(a)) * rPx)));
-    s += v; s2 += v * v;
-  }
-  let mean = s / 9.0;
-  let sd = sqrt(max(s2 / 9.0 - mean * mean, 0.0));
-  let rel = (mean - lum) / max(mean, 0.02);
-  let win = smoothstep(0.04, 0.2, rel);
-  let resolvable = smoothstep(0.05, 0.14, sd / max(mean, 0.02)) * (1.0 - smoothstep(0.45, 0.9, footM));
-  let blue = (albedo.b - albedo.r) / max(albedo.b, 0.02);
-  let glassy = (1.0 - smoothstep(0.16, 0.42, mean)) * (0.55 + 0.45 * smoothstep(-0.05, 0.15, blue));
-  return vec3<f32>(win, resolvable, glassy);
-}
-
 // street-map ENU point -> piece-target pixel (for marching along a wall in the facade photo)
 fn enu_to_px(e: vec3<f32>) -> vec2<f32> {
   let rel = at.enu0.xyz * e.x + at.enu1.xyz * e.y + at.enu2.xyz * e.z + at.enu_rel.xyz;
@@ -282,13 +262,7 @@ fn fg_lumv(p: vec2<f32>, v: f32) -> f32 {
 }
 // as facadeGlass.ts: measured as if the frame were 720 px tall (rs = height / 720, at
 // least 1), so a 4K render measures the facades the viewport does, as the viewport sees them
-fn facade_window_rect(pE: vec3<f32>, nE: vec3<f32>, lumPx: f32) -> vec4<f32> {
-  let rs = max(1.0, at.c3.z / 720.0);
-  let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
-  let t = vec3<f32>(-nh.y, nh.x, 0.0);
-  let p0 = enu_to_px(pE);
-  let uH = enu_to_px(pE + t * 0.5) - p0;
-  let uV = enu_to_px(pE + vec3<f32>(0.0, 0.0, 0.5)) - p0;
+fn facade_window_rect(uH: vec2<f32>, uV: vec2<f32>, rs: f32, reflection: bool) -> vec4<f32> {
   let lH = length(uH); let lV = length(uV);
   var conf = smoothstep(2.0, 3.5, min(lH, lV) / rs);
   if (conf <= 0.0) { return vec4<f32>(0.0); }
@@ -314,8 +288,8 @@ fn facade_window_rect(pE: vec3<f32>, nE: vec3<f32>, lumPx: f32) -> vec4<f32> {
   if (inPane < 1.0) {
     let l = fg_lumv(base - sH, v) < thr; let r = fg_lumv(base + sH, v) < thr;
     let dn = fg_lumv(base - sV, v) < thr; let up = fg_lumv(base + sV, v) < thr;
-    if ((l && r) || (dn && up)) { inPane = 1.0; }
-    else if ((l || r || dn || up) && lum < mean * 0.98) { inPane = max(inPane, smoothstep(mean * 0.98, mean * 0.9, lum)); }
+    if (select((l && r) || (dn && up), l && r && dn && up, reflection)) { inPane = 1.0; }
+    else if (!reflection && (l || r || dn || up) && lum < mean * 0.98) { inPane = max(inPane, 1.0 - smoothstep(mean * 0.9, mean * 0.98, lum)); }
   }
   if (inPane <= 0.0) { return vec4<f32>(0.0, conf, 0.0, 0.0); }
   var a = 0.0; var b = 0.0; var c = 0.0; var d = 0.0;
@@ -326,6 +300,7 @@ fn facade_window_rect(pE: vec3<f32>, nE: vec3<f32>, lumPx: f32) -> vec4<f32> {
     if (ob) { if (fg_lumv(base + sH * f, v) < thr) { b = f; } else { ob = false; } }
     if (oc) { if (fg_lumv(base - sV * f, v) < thr) { c = f; } else { oc = false; } }
     if (od) { if (fg_lumv(base + sV * f, v) < thr) { d = f; } else { od = false; } }
+    if (!(oa || ob || oc || od)) { break; }
   }
   let w = (a + b + 1.0) * mH; let h = (c + d + 1.0) * mV;
   let tallOk = h >= 0.6 && h <= 3.4 && !(oc || od) && (c + d + 1.0) * kV >= 3.0 * rs;
@@ -428,9 +403,12 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     let inW = smoothstep(halfWin + fw, halfWin - fw, abs(cf - cWin));
     let win = inW.x * inW.y;
     // the photo's pane, when measured: lit state and colour from the cell of its centre
-    let fr = facade_window_rect(pE, nE, lumA);
+    let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
+    let p0 = enu_to_px(pE);
+    let uH = enu_to_px(pE + vec3<f32>(-nh.y, nh.x, 0.0) * 0.5) - p0;
+    let uV = enu_to_px(pE + vec3<f32>(0.0, 0.0, 0.5)) - p0;
+    let fr = facade_window_rect(uH, uV, max(1.0, at.c3.z / 720.0), false);
     if (fr.y > 0.5) {
-      let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
       let qc = pE.xy + vec2<f32>(-nh.y, nh.x) * fr.z + at.c2.xy;
       ci = floor(vec2<f32>(select(qc.x, qc.y, abs(nE.x) > abs(nE.y)) / bay, (hAbs + fr.w) / floorH));
     }
@@ -845,6 +823,53 @@ fn rel_at(px: vec2<i32>) -> vec4<f32> {
   let w = at.inv_vp * vec4<f32>(ndc, d, 1.0);
   return vec4<f32>(w.xyz / w.w, 1.0);
 }
+
+// Match WaterEffect.ts: use only nearby points on the same wall for the photo's
+// background statistics. The pane detector uses the projected wall axes as well.
+fn facade_reflection_mask(rel: vec3<f32>, pE: vec3<f32>, nh: vec3<f32>, albedo: vec3<f32>) -> f32 {
+  let p0 = enu_to_px(pE);
+  let uH = enu_to_px(pE + vec3<f32>(-nh.y, nh.x, 0.0) * 0.5) - p0;
+  let uV = enu_to_px(pE + vec3<f32>(0.0, 0.0, 0.5)) - p0;
+  let rs = max(1.0, at.c3.z / 720.0);
+  let lH = length(uH); let lV = length(uV);
+  let h = uH * (clamp(lH * 2.4, 1.5 * rs, 12.0 * rs) / max(lH, 1e-4));
+  let v = uV * (clamp(lV * 2.4, 1.5 * rs, 12.0 * rs) / max(lV, 1e-4));
+  let base = vec2<f32>(g_px) + 0.5;
+  let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+  let lum = dot(albedo, luma);
+  var color_sum = albedo;
+  var lum_sq_sum = lum * lum;
+  var support = 0.0;
+  var visible = 0.0;
+  for (var i = 0; i < 4; i++) {
+    let probe = base + select(v, h, i < 2) * select(1.0, -1.0, i % 2 == 0);
+    if (any(probe <= vec2<f32>(0.0)) || any(probe >= at.piece.zw)) { continue; }
+    visible += 1.0;
+    let px = vec2<i32>(floor(probe));
+    let sample_rel = rel_at(px);
+    if (sample_rel.w < 0.5) { continue; }
+    let gap = abs(dot(to_enu(sample_rel.xyz - rel), nh));
+    let w = 1.0 - smoothstep(0.25, 0.75, gap);
+    let a = textureLoad(g_albedo, px, 0).rgb;
+    let l = dot(a, luma);
+    support += w;
+    color_sum += w * a;
+    lum_sq_sum += w * l * l;
+  }
+  let wall = smoothstep(0.45, 0.95, support / max(visible, 2.0));
+  if (wall <= 0.0) { return 0.0; }
+
+  let mean_color = color_sum / (1.0 + support);
+  let mean = dot(mean_color, luma);
+  let contrast = sqrt(max(lum_sq_sum / (1.0 + support) - mean * mean, 0.0)) / max(mean, 0.02);
+  let blue = (mean_color.b - mean_color.r) / max(mean_color.b, 0.02);
+  let close_up = smoothstep(2.0, 3.5, min(lH, lV) / rs);
+  var curtain = 0.48 * smoothstep(0.02, 0.18, blue) * (1.0 - smoothstep(0.13, 0.34, mean));
+  curtain *= (1.0 - smoothstep(0.06, 0.21, contrast)) * (1.0 - smoothstep(0.025, 0.09, lum - mean));
+  let pane = facade_window_rect(uH, uV, rs, true);
+  return wall * max(curtain * mix(1.0, 0.35, close_up), 0.9 * pane.x * smoothstep(0.0, 0.65, pane.y));
+}
+
 fn water_at(px: vec2<i32>, up: vec3<f32>) -> f32 {
   let nn = textureLoad(g_normal, px, 0);
   if (nn.w <= 0.5 || all(nn.xyz == vec3<f32>(0.0))) { return 0.0; }
@@ -942,7 +967,7 @@ struct LightOut {
     let nn = textureLoad(g_normal, px, 0);
     // finished radiance from the app's forward-lit traffic (its lighting mask: no lighting, no snow)
     let prelit = nn.w > 1.5;
-    if (nn.w > 0.5 && !prelit && at.misc.w <= 0.5) {
+    if (at.c3.w > 0.0 && nn.w > 0.5 && !prelit && at.misc.w <= 0.5) {
       let nE = normalize(to_enu(nn.xyz));
       let vert = 1.0 - smoothstep(0.15, 0.3, abs(nE.z));
       let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-6, 0.0, 0.0));
@@ -950,10 +975,9 @@ struct LightOut {
       let cosV = dot(nh, -dirE);
       let leafy = photo.g > photo.r * 1.12 && photo.g > photo.b;
       if (vert > 0.01 && cosV > 0.02 && !leafy) {
-        let dist = length(rel - at.cam_rel.xyz);
-        let fw = facade_windows(dist * at.c1.w / max(cosV, 0.25), photo);
-        glass_w = mix(fw.z * 0.6, fw.x * 0.9, fw.y) * vert;
-        if (glass_w > 0.01) { glass_w *= built_up_at(to_enu(rel - at.enu_rel.xyz)); }
+        let pE = to_enu(rel - at.enu_rel.xyz);
+        let built = built_up_at(pE);
+        if (built > 0.01) { glass_w = facade_reflection_mask(rel, pE, nh, photo) * built * vert; }
         glass_az = atan2(nh.y, nh.x);
       }
     }
