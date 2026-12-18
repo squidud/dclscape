@@ -215,7 +215,8 @@ void main() {
   for (int j = 0; j < 36; j++) for (int i = 0; i < 64; i++) {
     vec2 uv = vec2((float(i) + 0.5) / 64.0, (float(j) + 0.5) / 36.0);
     vec3 c = min(texture2D(inputBuffer, uv).rgb, vec3(64.0));
-    if (any(isnan(c))) c = vec3(0.0);
+    // NaN by its bits: Windows' shader compiler may drop isnan() (warning X3577)
+    if (any(greaterThan(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f800000u)))) c = vec3(0.0);
     all += c;
     if (uv.y > 0.5 && texture2D(depthBuffer, uv).r >= 0.99999) { acc += c; n += 1.0; }
   }
@@ -363,10 +364,12 @@ void main() {
   vec3 skyS = skyDome();
   vec3 aroundS = texture2D(envTex, vec2(0.75, 0.5)).rgb;
   vec3 flakeL = 0.85 * (0.5 * skyS + 0.5 * min(aroundS, skyS));
-  // The veil a whole snowfall makes is lit by the entire sky above it, many
-  // times over (light scatters flake to flake): it tends to the brightness of
-  // the sky near the horizon, brighter than any one flake.
-  if (snowSigma > 0.0) col = snowVolume(col, 0.9 * skyS);
+  // The veil a whole snowfall makes is lit by the grey snow cloud above it, as
+  // rain's is: mostly neutral, at 0.7 of the dome (flakes are whiter than
+  // drops: rain's is 0.6). It was 0.9 of the dome, and looking down the dome is
+  // estimated as 3x the ground, so the veil came out ~2.7x the ground it hides
+  // and washed the frame out to white (user 2026-12-14, as rain did before 0.5.9).
+  if (snowSigma > 0.0) col = snowVolume(col, mix(vec3(dot(skyS, vec3(0.2126, 0.7152, 0.0722))), skyS, 0.35) * 0.7);
   if (rainVol > 0.0) {
     vec3 skyC = skyDome();
     // big drops scatter neutrally (Mie) and are lit by the grey cloud base, not the blue sky
@@ -414,6 +417,13 @@ export interface PrecipParams {
   focusDist: number
   cocK: number
   agl: number // camera height above ground (m)
+  snowVis?: number // Snow visibility: scales how far you see through the falling snow (1 = as weather reports grade it)
+  snowFlakes?: number // Snow flakes: scales how many flakes are drawn near the camera (1 = their real density)
+}
+
+/** how far you see through falling snow (m), at a snowfall amount and the Snow visibility scale */
+export function snowVisibilityM(amount: number, scale = 1): number {
+  return 12000 * Math.pow(30, -amount) * Math.max(0.05, scale)
 }
 
 export class PrecipPass extends Pass {
@@ -518,10 +528,14 @@ export class PrecipPass extends Pass {
     // ≤ 400 m (1). Extinction 3.912 / visibility; flakes (mean
     // diameter 3–7 mm, exponential spectrum so <D²> = 2 D̄², extinction
     // efficiency 2) give the number of flakes per m³ that blocks that much.
-    const snowVis = 12000 * Math.pow(30, -amount)
-    const snowSigma = snow ? 3.912 / snowVis : 0
+    // The Snow visibility control scales the haze (the volume) and Snow flakes
+    // the flakes drawn one by one, apart (user 2026-12-14: snow washed the frame
+    // out). Same in native/engine/src/precip.rs.
+    const snowVisBase = snowVisibilityM(amount, 1)
+    const snowSigmaBase = snow ? 3.912 / snowVisBase : 0
+    const snowSigma = snow ? 3.912 / snowVisibilityM(amount, p.snowVis ?? 1) : 0
     const flakeD = 0.003 + 0.004 * amount
-    const flakesPerM3 = snowSigma / (Math.PI * flakeD * flakeD)
+    const flakesPerM3 = snowSigmaBase / (Math.PI * flakeD * flakeD) * Math.max(0, p.snowFlakes ?? 1)
     // drop-size spectrum shifts larger with intensity (drizzle ~1 mm, downpour 3–5 mm)
     u.dropSize.value = snow ? flakeD : 0.0012 + 0.0018 * amount
     u.isSnow.value = snow ? 1 : 0

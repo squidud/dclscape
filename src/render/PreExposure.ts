@@ -20,7 +20,8 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   // glint (Inf, or NaN from Inf·0) would otherwise smear across the frame in
   // the blur, glare and metering passes.
   vec3 c = inputColor.rgb * gain;
-  if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);
+  // NaN/Inf by their bits: Windows' shader compiler may drop isnan()/isinf() (warning X3577)
+  if (any(greaterThanEqual(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f800000u)))) c = vec3(0.0);
   outputColor = vec4(min(c, vec3(30000.0)), inputColor.a);
 }
 `

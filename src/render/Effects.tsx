@@ -5,7 +5,7 @@ import type { CloudsEffect } from '@takram/three-clouds'
 import { Clouds } from '@takram/three-clouds/r3f'
 import { EffectMaterial, EffectPass, NormalPass, type EffectComposer as EffectComposerImpl } from 'postprocessing'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FC, type RefObject } from 'react'
-import { FloatType, HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Uniform, Vector3, Vector4, type PerspectiveCamera, type WebGLRenderTarget } from 'three'
+import { FloatType, HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Uniform, Vector3, Vector4, type PerspectiveCamera, type Texture, type WebGLRenderTarget } from 'three'
 
 import { CameraPass } from './CameraPass'
 import { DofPass } from './DofPass'
@@ -247,6 +247,9 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
           waterMap: cityLights.map.waterMap.texture,
           viewToEnu: cityLights.uniforms.get('viewToEnu')!.value as Matrix3, camEnu: cityLights.uniforms.get('camEnu')!.value as Vector3,
           mapRect: cityLights.uniforms.get('mapRect')!.value as Vector4, ocean: cityNet.net?.coast === true,
+          lightMap: cityLights.uniforms.get('lightMap')!.value as Texture | null, groundMap: cityLights.uniforms.get('groundMap')!.value as Texture | null,
+          bridgeMap: cityLights.uniforms.get('bridgeMap')!.value as Texture | null,
+          minorRadius: cityLights.uniforms.get('minorRadius')!.value as number, urbanFar: cityLights.uniforms.get('urbanFar')!.value as number,
         },
       })
     }
@@ -522,6 +525,8 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       if (!runtime.exportMode) ps.clock += stepDt
       pp.rain = debugView ? 0 : v.rain ?? 0
       pp.snow = debugView ? 0 : v.snow ?? 0
+      pp.snowVis = v.snowVis ?? 1
+      pp.snowFlakes = v.snowFlakes ?? 1
       const windMs = (1.5 + (v.wind ?? 0.3) * 12.5) * (pp.snow > pp.rain ? 1 : 0.7)
       pp.wind.set(windMs, windMs * 0.25, 0)
       pp.camVel.copy(ps.vel)

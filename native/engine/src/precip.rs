@@ -30,6 +30,10 @@ pub struct PrecipJob {
     pub coc_k: f64,
     /// camera height above ground (m)
     pub agl: f64,
+    /// Snow visibility scale (0 from an older app: 1)
+    pub snow_vis: f64,
+    /// Snow flakes scale (0 from an older app: 1; the app sends 0 only with flakes off, as 1e-6)
+    pub snow_flakes: f64,
 }
 
 #[repr(C)]
@@ -168,10 +172,13 @@ impl Precip {
         let snow = p.snow > p.rain;
         let amount = p.rain.max(p.snow);
         let fall = if snow { 1.0 } else { 6.5 };
-        let snow_vis = 12000.0 * 30f64.powf(-amount);
-        let snow_sigma = if snow { 3.912 / snow_vis } else { 0.0 };
+        // as PrecipPass.ts: the haze by the Snow visibility scale, the flakes by the Snow flakes scale
+        let vis_k = if p.snow_vis > 0.0 { p.snow_vis.max(0.05) } else { 1.0 };
+        let flakes_k = if p.snow_flakes > 0.0 { p.snow_flakes } else { 1.0 };
+        let snow_vis_base = 12000.0 * 30f64.powf(-amount);
+        let snow_sigma = if snow { 3.912 / (snow_vis_base * vis_k) } else { 0.0 };
         let flake_d = 0.003 + 0.004 * amount;
-        let flakes_per_m3 = snow_sigma / (std::f64::consts::PI * flake_d * flake_d);
+        let flakes_per_m3 = if snow { 3.912 / snow_vis_base } else { 0.0 } / (std::f64::consts::PI * flake_d * flake_d) * flakes_k;
         // the camera's GL projection (three PerspectiveCamera; near/far only reach clip z)
         let (n, fr) = (1.0f64, 1.0e7f64);
         let tv = (vfov * 0.5).tan();

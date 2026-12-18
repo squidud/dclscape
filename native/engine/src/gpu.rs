@@ -1724,3 +1724,21 @@ pub fn vram_test() -> anyhow::Result<()> {
     q("5. made 1 GB again", keep.iter().map(size).sum());
     Ok(())
 }
+
+#[cfg(test)]
+mod shader_tests {
+    /// the shaders parse and validate (they are otherwise only checked when a render loads them)
+    fn check(name: &str, src: &str) {
+        use wgpu::naga;
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&m)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+    #[test]
+    fn atmosphere_and_precip_shaders_validate() {
+        check("atmosphere", &format!("{}\n{}\n{}\n{}", super::ATMOS_SHADER, crate::clouds::COMMON, crate::clouds::GROUND, crate::clouds::LIGHT));
+        check("precip", include_str!("precip.wgsl"));
+        check("water", &format!("{}\n{}\n{}", include_str!("water.wgsl"), crate::clouds::COMMON, crate::clouds::GROUND));
+    }
+}

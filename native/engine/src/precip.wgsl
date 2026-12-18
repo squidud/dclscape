@@ -287,7 +287,8 @@ fn snow_volume(col: vec3<f32>, env: vec3<f32>, uv: vec2<f32>, fc: vec2<f32>) -> 
   let skyS = sky_dome();
   let aroundS = textureLoad(env_tex, vec2<i32>(1, 0), 0).rgb;
   let flakeL = 0.85 * (0.5 * skyS + 0.5 * min(aroundS, skyS));
-  if (u.flags.w > 0.0) { col = snow_volume(col, 0.9 * skyS, uv, fc); }
+  // the snow veil is lit by the grey snow cloud, as rain's (0.7 of the dome; rain 0.6), as PrecipPass.ts
+  if (u.flags.w > 0.0) { col = snow_volume(col, mix(vec3<f32>(dot(skyS, vec3<f32>(0.2126, 0.7152, 0.0722))), skyS, 0.35) * 0.7, uv, fc); }
   if (u.flags.z > 0.0) {
     let skyC = sky_dome();
     let envR = mix(vec3<f32>(dot(skyC, vec3<f32>(0.2126, 0.7152, 0.0722))), skyC, 0.35) * 0.6;

@@ -171,6 +171,12 @@ uniform mat3 viewToEnuM;
 uniform vec3 camEnuM;
 uniform vec4 mapRectM;  // z: half size, w: has map
 uniform float ocean;    // 1: the sea is near, so unmapped open water is ocean
+// the city lights' street map in the same frame: where there are buildings (as the night windows decide it)
+uniform sampler2D lightMapM;  // a: built up along the mapped streets
+uniform sampler2D groundMapM; // g: local urban density
+uniform sampler2D bridgeMapM; // r: bridges over water
+uniform float minorRadiusM;   // m: residential streets are mapped within this radius
+uniform float urbanFarM;      // urban density beyond the mapped area
 uniform sampler2D normalBuffer; // view-space normals (glass facades)
 uniform float glassK;   // building glass reflectivity: 0 none, 1 physical, 2 mirror
 
@@ -301,6 +307,28 @@ vec3 unlitAt(vec2 p) { vec3 a = texture(waterMask, p).gba; return a * a; }
 float fgLum(vec2 p) { return dot(unlitAt(p), vec3(0.2126, 0.7152, 0.0722)); }
 ${FACADE_GLSL}
 
+// Is there a building here? As the city lights decide it for the night windows (CityLights.ts):
+// inside the mapped area only along streets, beyond it in proportion to how urban the area is.
+// Without it every steep, dark-patched rock face (Monument Valley's buttes, canyon walls,
+// cliffs) was taken for glass and reflected the sky (user 2026-12-14).
+float builtUpAt(vec3 viewPos) {
+  // no street map yet (loading, or the map service is down): glass as before, rather than none in cities
+  if (mapRectM.w < 0.5) return 1.0;
+  vec3 pM = camEnuM + viewToEnuM * viewPos;
+  vec2 mu = pM.xy / (2.0 * mapRectM.z) + 0.5;
+  bool inMap = mu.x > 0.0 && mu.x < 1.0 && mu.y > 0.0 && mu.y < 1.0;
+  float uEdge = texture(groundMapM, clamp(mu, vec2(0.5 - 0.36), vec2(0.5 + 0.36))).g;
+  float uLoc = inMap && length(pM.xy) < 2200.0 ? uEdge : max(uEdge, urbanFarM);
+  float built = 0.0, mapped = 0.0;
+  if (inMap) {
+    built = clamp(texture(lightMapM, mu).a, 0.0, 1.0);
+    mapped = 1.0 - smoothstep(minorRadiusM * 0.85, minorRadiusM, length(pM.xy));
+  }
+  float b = mix(smoothstep(0.12, 0.4, uLoc), built, mapped);
+  if (inMap) b *= 1.0 - texture(bridgeMapM, mu).r;
+  return b;
+}
+
 // Glass on building facades: the windows found in the facade photo (or the
 // whole facade, for a glass curtain wall seen from afar) reflect the city and
 // the sky by Fresnel, like the water does, and catch the sun.
@@ -322,6 +350,8 @@ vec3 glassFacade(vec3 inputColor, vec2 uv, float depth) {
   if (albedo.g > albedo.r * 1.12 && albedo.g > albedo.b) return inputColor; // trees
   vec3 fw = facadeWindows(uv, dist * pxAngle / max(cosV, 0.25), texelSize, albedo);
   float g = mix(fw.z * 0.6, fw.x * 0.9, fw.y) * vert;
+  if (g < 0.01) return inputColor;
+  g *= builtUpAt(viewPos);
   if (g < 0.01) return inputColor;
   float F = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
   float Fr = glassK <= 1.0 ? F * glassK : mix(F, 1.0, glassK - 1.0);
@@ -611,6 +641,11 @@ export class WaterEffect extends Effect {
         ['camEnuM', new Uniform(new Vector3())],
         ['mapRectM', new Uniform(new Vector4())],
         ['ocean', new Uniform(0)],
+        ['lightMapM', new Uniform(null)],
+        ['groundMapM', new Uniform(null)],
+        ['bridgeMapM', new Uniform(null)],
+        ['minorRadiusM', new Uniform(1000)],
+        ['urbanFarM', new Uniform(0)],
         ['normalBuffer', new Uniform(null)],
         ['glassK', new Uniform(1)],
         ['cloudShadow', new Uniform(null)],
@@ -638,7 +673,11 @@ export class WaterEffect extends Effect {
     sunWorld: Vector3; sunE: { r: number; g: number; b: number }
     shadow: { [k: string]: Uniform } | null
     /** mapped water by kind, in the street map frame (uniform values shared with the city lights) */
-    map?: { waterMap: Texture; viewToEnu: Matrix3; camEnu: Vector3; mapRect: Vector4; ocean: boolean }
+    map?: {
+      waterMap: Texture; viewToEnu: Matrix3; camEnu: Vector3; mapRect: Vector4; ocean: boolean
+      /** where there are buildings, as the city lights have it (glass only goes there) */
+      lightMap?: Texture | null; groundMap?: Texture | null; bridgeMap?: Texture | null; minorRadius?: number; urbanFar?: number
+    }
     /** the clouds' shadow maps and frame as the aerial perspective has them (null: no clouds) */
     clouds?: CloudShadowSource | null
   }): void {
@@ -650,6 +689,11 @@ export class WaterEffect extends Effect {
       this.u<Vector3>('camEnuM').copy(o.map.camEnu)
       this.u<Vector4>('mapRectM').copy(o.map.mapRect)
       this.set('ocean', o.map.ocean ? 1 : 0)
+      this.set('lightMapM', o.map.lightMap ?? null)
+      this.set('groundMapM', o.map.groundMap ?? null)
+      this.set('bridgeMapM', o.map.bridgeMap ?? null)
+      this.set('minorRadiusM', o.map.minorRadius ?? 1000)
+      this.set('urbanFarM', o.map.urbanFar ?? 0)
     } else this.u<Vector4>('mapRectM').set(0, 0, 1, 0)
     this.set('waterMask', o.mask)
     this.u<Matrix4>('proj').copy(cam.projectionMatrix)

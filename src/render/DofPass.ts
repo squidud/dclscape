@@ -116,7 +116,8 @@ uniform float edgeSoft;
 uniform float aspect;
 in vec2 vUv;
 ${fragOut}
-vec3 sanitize(vec3 c) { if (any(isnan(c)) || any(isinf(c))) return vec3(0.0); return clamp(c, vec3(0.0), vec3(60000.0)); }
+// NaN by its bits: Windows' shader compiler may drop isnan() as 'never true' (warning X3577)
+vec3 sanitize(vec3 c) { if (any(greaterThanEqual(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f800000u)))) return vec3(0.0); return clamp(c, vec3(0.0), vec3(60000.0)); }
 void main() {
   vec3 c = sanitize(texture(inputBuffer, vUv).rgb);
   float d = texture(depthBuffer, vUv).r;

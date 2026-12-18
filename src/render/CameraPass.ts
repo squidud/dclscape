@@ -74,7 +74,8 @@ vec2 distort(vec2 uv, float k) {
   return q / lensFill / vec2(aspect, 1.0) + 0.5;
 }
 
-vec3 sanitize(vec3 c) { if (any(isnan(c))) return vec3(0.0); return min(max(c, vec3(0.0)), vec3(60000.0)); }
+// NaN by its bits: Windows' shader compiler may drop isnan() as 'never true' (warning X3577)
+vec3 sanitize(vec3 c) { if (any(greaterThan(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f800000u)))) return vec3(0.0); return min(max(c, vec3(0.0)), vec3(60000.0)); }
 vec3 sampleScene(vec2 uv) {
   return sanitize(texture2D(inputBuffer, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb);
 }

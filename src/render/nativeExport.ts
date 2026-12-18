@@ -141,7 +141,9 @@ function precipOf(): Any {
   const p = pr.params
   if (!(p.rain > 0) && !(p.snow > 0)) return null
   const a = (v: Any): Num3 => [v.x, v.y, v.z]
-  return { rain: p.rain, snow: p.snow, wind: a(p.wind), camVel: a(p.camVel), camLocal: a(p.camLocal), enuBasis: Array.from(p.enuBasis.elements), shutter: p.shutter, time: p.time, focusDist: p.focusDist, cocK: p.cocK, agl: p.agl }
+  return { rain: p.rain, snow: p.snow, wind: a(p.wind), camVel: a(p.camVel), camLocal: a(p.camLocal), enuBasis: Array.from(p.enuBasis.elements), shutter: p.shutter, time: p.time, focusDist: p.focusDist, cocK: p.cocK, agl: p.agl,
+    // 0 reads as 'not sent' (1) in the engine: flakes off goes as a tiny amount
+    snowVis: p.snowVis ?? 1, snowFlakes: Math.max(1e-6, p.snowFlakes ?? 1) }
 }
 
 /** the frame's lighting (AtmosJob) */

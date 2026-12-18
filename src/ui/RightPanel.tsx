@@ -21,6 +21,7 @@ import { LensThumb } from './LensModel'
 import { SPECIES, flockSizeRange, type PlacedLife } from '../sim/traffic'
 import { AIRCRAFT_TYPES, cancelPlacing, startPlacing } from './lifePlacement'
 import { groundStatus } from '../render/GroundTraffic'
+import { snowVisibilityM } from '../render/PrecipPass'
 import { captureWireframe, duplicateAnnotation, removeAnnotation, updateAnnotation } from './annotationActions'
 import { LABEL_PRESETS, outlineLook, type Annotation, type AnnotationStyle, type OutlineLook } from '../render/annotations'
 
@@ -366,6 +367,8 @@ const EnvironmentTab: FC = () => {
         <ParamRow id="fog" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <ParamRow id="rain" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <ParamRow id="snow" step={0.01} format={v => `${Math.round(v * 100)}%`} />
+        <ParamRow id="snowVis" log step={0.01} format={v => { const m = snowVisibilityM(rt.values?.snow ?? p.values.snow ?? 0, v); return `${m >= 1000 ? `${(m / 1000).toFixed(m < 10000 ? 1 : 0)} km` : `${Math.round(m / 10) * 10} m`}${v <= 1.01 && v >= 0.99 ? ' · natural' : ''}` }} disabled={(p.values.snow ?? 0) <= 0 && !(rt.values?.snow > 0)} hint="How far you can see through the falling snow, at the current snowfall. 1x is how weather reports grade snow (heavy snow: about 400 m). Higher thins the haze the snow puts over the frame; the flakes near the camera stay as they are" />
+        <ParamRow id="snowFlakes" step={0.01} format={v => v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : `${v.toFixed(2)}×`} disabled={(p.values.snow ?? 0) <= 0 && !(rt.values?.snow > 0)} hint="How many snowflakes are drawn near the camera. 1x is their real number for the snowfall; the haze is set by Snow visibility" />
         <ParamRow id="snowCover" step={0.01} format={v => v === 0 ? 'None' : v < 0.25 ? `Dusting · ${Math.round(v * 100)}%` : v < 0.6 ? `Covered · ${Math.round(v * 100)}%` : `Deep · ${Math.round(v * 100)}%`} />
         <ParamRow id="lightning" step={0.01} format={v => v === 0 ? 'Off' : `${Math.round(v * 100)}% · ~${Math.max(1, Math.round(60 * Math.pow(v, 1.5) * 0.5))}/min`} />
         <ParamRow id="wind" step={0.01} format={v => `${Math.round(v * 100)}%`} />

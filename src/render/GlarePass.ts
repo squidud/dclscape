@@ -52,7 +52,8 @@ const downFrag = /* glsl */ `
 uniform sampler2D inputBuffer;
 uniform vec2 texel;
 uniform float exposure;
-vec3 sanitize(vec3 c) { if (any(isnan(c))) return vec3(0.0); return min(max(c, vec3(0.0)), vec3(60000.0)); }
+// NaN by its bits: Windows' shader compiler may drop isnan() as 'never true' (warning X3577)
+vec3 sanitize(vec3 c) { if (any(greaterThan(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f800000u)))) return vec3(0.0); return min(max(c, vec3(0.0)), vec3(60000.0)); }
 varying vec2 vUv;
 void main() {
   // 4 bilinear taps = 4x4 box: stable, no fireflies
@@ -429,7 +430,8 @@ float irisR(float t) {
   float d = cos(3.14159265 / dirtBlades) / cos(mod(t, seg) - seg * 0.5);
   return mix(d, 1.0, dirtBladeCurve);
 }
-vec3 sanitize(vec3 c) { if (any(isnan(c))) return vec3(0.0); return min(max(c, vec3(0.0)), vec3(60000.0)); }
+// NaN by its bits: Windows' shader compiler may drop isnan() as 'never true' (warning X3577)
+vec3 sanitize(vec3 c) { if (any(greaterThan(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f800000u)))) return vec3(0.0); return min(max(c, vec3(0.0)), vec3(60000.0)); }
 varying vec2 vUv;
 void main() {
   vec3 col = sanitize(texture2D(inputBuffer, vUv).rgb);

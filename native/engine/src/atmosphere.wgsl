@@ -334,6 +334,27 @@ fn to_enu(v: vec3<f32>) -> vec3<f32> { return vec3<f32>(dot(at.enu0.xyz, v), dot
 // light added by the city: `rel` the surface point and `ray` the view ray (world,
 // frame-relative); `base` the lit colour (the app reads it as albedo); `nw` the world
 // normal (zero = none). sky = true: horizon glow only.
+// Is there a building at this point (ENU, the street map's frame)? As city_light decides it for
+// the night windows: inside the mapped area only along streets, beyond it by how urban the area
+// is. Glass uses it too, so rock faces (Monument Valley, canyon walls) are not taken for glass.
+fn built_up_at(pE: vec3<f32>) -> f32 {
+  let hasMap = at.enu_rel.w > 0.5;
+  if (!hasMap) { return 1.0; } // no street map: glass as before (the night windows need the map anyway)
+  let mUv = pE.xy / (2.0 * at.c2.w) + 0.5;
+  let inMap = mUv.x > 0.0 && mUv.x < 1.0 && mUv.y > 0.0 && mUv.y < 1.0;
+  let uEdge = ground_at(clamp(mUv, vec2<f32>(0.5 - 0.36), vec2<f32>(0.5 + 0.36))).g;
+  let uLoc = select(max(uEdge, at.c0.z), uEdge, inMap && length(pE.xy) < 2200.0);
+  var mapped = 0.0;
+  var built = 0.0;
+  if (inMap) {
+    built = clamp(textureSampleLevel(light_map, lut_smp, mUv, 0.0).a, 0.0, 1.0);
+    mapped = 1.0 - smoothstep(at.c2.z * 0.85, at.c2.z, length(pE.xy));
+  }
+  var b = mix(smoothstep(0.12, 0.4, uLoc), built, mapped);
+  if (inMap) { b *= 1.0 - textureSampleLevel(bridge_map, lut_smp, mUv, 0.0).r; }
+  return b;
+}
+
 fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sky: bool) -> vec3<f32> {
   let k = at.c0.x;
   let urban = at.c0.y;
@@ -926,6 +947,7 @@ struct LightOut {
         let dist = length(rel - at.cam_rel.xyz);
         let fw = facade_windows(dist * at.c1.w / max(cosV, 0.25), photo);
         glass_w = mix(fw.z * 0.6, fw.x * 0.9, fw.y) * vert;
+        if (glass_w > 0.01) { glass_w *= built_up_at(to_enu(rel - at.enu_rel.xyz)); }
         glass_az = atan2(nh.y, nh.x);
       }
     }

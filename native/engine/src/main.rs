@@ -348,8 +348,9 @@ fn urlencoding_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() + 0 && i + 2 <= b.len() - 1 {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) { out.push(v); i += 3; continue; }
+        // the two hex digits as bytes: slicing the str there panicked when a multi-byte character followed the %
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) { out.push(v); i += 3; continue; }
         }
         out.push(b[i]);
         i += 1;
@@ -359,6 +360,16 @@ fn urlencoding_decode(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn url_decode_handles_odd_input() {
+        assert_eq!(super::urlencoding_decode("frame_0001.png"), "frame_0001.png");
+        assert_eq!(super::urlencoding_decode("a%20b"), "a b");
+        assert_eq!(super::urlencoding_decode("%é"), "%é");
+        assert_eq!(super::urlencoding_decode("x%"), "x%");
+        assert_eq!(super::urlencoding_decode("x%4"), "x%4");
+        assert_eq!(super::urlencoding_decode("%zz"), "%zz");
+    }
+
     #[test]
     fn rotate_keeps_two_runs_logs_without_frames() {
         let base = std::env::temp_dir().join(format!("dcl-rotate-test-{}", std::process::id()));
