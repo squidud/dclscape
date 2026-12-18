@@ -4,7 +4,7 @@ import { useStore } from '../state/store'
 import { RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { formatTimecode } from '../lib/timeline'
-import { canEncodeH264, estimateEngine, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
+import { canEncodeH264, estimateEngine, hasEngineTimes, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
 import { ffmpegAvailable, installFfmpeg, isTauri } from '../lib/native'
 import { engineSupport } from '../render/nativeExport'
 import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
@@ -174,7 +174,7 @@ export const ExportDialog: FC = () => {
               const e = estimateEngine(res.w, res.h, samples, QUALITY[quality].tileQuality, cloudQ, still ? 1 : frames)
               return <p className="hint">{e != null
                 ? `Estimated render time: ${formatDuration(e.total)} (from your past native-engine renders; the map download for frame 1 varies with the place and view).`
-                : 'Render time estimate: shown after your first native-engine render on this computer.'}</p>
+                : hasEngineTimes() ? 'Render time estimate: shown after your first native-engine video on this computer (a still has no later frames to time).' : 'Render time estimate: shown after your first native-engine render on this computer.'}</p>
             })()}
             {error != null && <p className="hint warn">{error}</p>}
             {done && <p className="ok">{still ? 'Still saved.' : 'Export complete.'}</p>}

@@ -15,9 +15,10 @@ import { useEffect, useMemo, useRef, type FC } from 'react'
 import {
   BoxGeometry, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DataTexture, DoubleSide, EquirectangularReflectionMapping, Float32BufferAttribute,
   FloatType, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PMREMGenerator,
-  PlaneGeometry, RGBAFormat, Raycaster, ShaderChunk, Vector3, WebGLRenderTarget, type LightProbe, type PerspectiveCamera,
+  PlaneGeometry, RGBAFormat, Raycaster, ShaderChunk, Sphere, Vector3, WebGLRenderTarget, type LightProbe, type PerspectiveCamera,
 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import type { TilesRenderer } from '3d-tiles-renderer'
 
 import { getState } from '../state/store'
 import { runtime } from '../state/runtime'
@@ -270,7 +271,40 @@ const _shadowMatrix = new Matrix4()
 _ray.firstHitOnly = true
 const _top = new Vector3(), _bot = new Vector3()
 
-interface Sample { p: Path; i: number; rail: boolean; /** in frame and within car range at the last sort */ vis?: boolean; /** no tile surface here once all tiles had loaded (still retried): settled for the HUD progress */ bare?: boolean }
+/**
+ * Where tiles have changed (become shown or hidden: a finer tile taking over
+ * from a coarse one, or the reverse), on a ~100 m grid of lon/lat cells, by a
+ * generation number. A road height measured before its cell's last change may
+ * have been taken on the tile shown then.
+ */
+const tileChanges = { gen: 1, cells: new Map<number, number>(), all: 0 }
+const CELL = 0.001 // degrees
+const cellKey = (lon: number, lat: number): number => (Math.floor(lat / CELL) + 200000) * 400000 + (Math.floor(lon / CELL) + 200000)
+function changedSince(lon: number, lat: number, g: number): boolean {
+  if (tileChanges.all > g) return true
+  return (tileChanges.cells.get(cellKey(lon, lat)) ?? 0) > g
+}
+const _sph = new Sphere()
+function watchTileChanges(tiles: TilesRenderer): () => void {
+  const on = (e: { tile?: { engineData?: { boundingVolume?: { getSphere?: (s: Sphere) => void } } } }): void => {
+    const bv = e.tile?.engineData?.boundingVolume
+    const gen = ++tileChanges.gen
+    if (bv?.getSphere == null) { tileChanges.all = gen; return }
+    bv.getSphere(_sph) // fills _sph (returns nothing)
+    _sph.applyMatrix4(tiles.group.matrixWorld)
+    const r = _sph.radius
+    // a coarse tile spanning kilometres (or a grid grown too big): everything
+    if (r > 4000 || tileChanges.cells.size > 300000) { tileChanges.all = gen; tileChanges.cells.clear(); return }
+    const c = ecefToGeo(_sph.center)
+    const dLat = r / 111320 + CELL, dLon = r / (111320 * Math.max(0.05, Math.cos(c.lat * DEG))) + CELL
+    for (let la = c.lat - dLat; la <= c.lat + dLat; la += CELL) for (let lo = c.lon - dLon; lo <= c.lon + dLon; lo += CELL) tileChanges.cells.set(cellKey(lo, la), gen)
+  }
+  const t = tiles as unknown as { addEventListener: (k: string, f: typeof on) => void; removeEventListener: (k: string, f: typeof on) => void }
+  t.addEventListener('tile-visibility-change', on)
+  return () => t.removeEventListener('tile-visibility-change', on)
+}
+
+interface Sample { p: Path; i: number; rail: boolean; /** in frame and within car range at the last sort */ vis?: boolean; /** no tile surface here once all tiles had loaded (still retried): settled for the HUD progress */ bare?: boolean; /** tile-change generation when last measured (see tileChanges): re-measured once a tile over it changes */ g?: number }
 
 
 // --- materials ----------------------------------------------------------------------------
@@ -504,7 +538,7 @@ function placeBetween(front: { x: number; y: number; z: number }, rear: { x: num
   out.set(_r.x, _u.x, -_f.x, cx, _r.y, _u.y, -_f.y, cy, _r.z, _u.z, -_f.z, cz, 0, 0, 0, 1)
 }
 
-export interface GroundStatus { /** vehicles in view range hidden because their road height isn't measured yet */ unplaced?: number; /** a road height in view moved by more than a car's height on re-measuring (finer tiles arrived) in the last 1.5 s */ refining?: boolean; state: 'off' | 'loading' | 'ready' | 'error'; message: string; errorKind?: OsmErrorKind; /** next retry, ms since epoch */ retryAt?: number; /** waiting to fetch a new area (camera moved away) */ pending: boolean; /** road heights sampled from the tiles so far / total */ hDone: number; hTotal: number; roads: number; rails: number; cars: number; trains: number; trainSpots: { lon: number; lat: number; kind: string; cars: number }[] }
+export interface GroundStatus { /** vehicles in view range hidden because their road height isn't measured yet */ unplaced?: number; /** a road height in view moved by more than a car's height on re-measuring (finer tiles arrived) in the last 1.5 s */ refining?: boolean; state: 'off' | 'loading' | 'ready' | 'error'; message: string; errorKind?: OsmErrorKind; /** next retry, ms since epoch */ retryAt?: number; /** waiting to fetch a new area (camera moved away) */ pending: boolean; /** road heights sampled from the tiles so far / total */ hDone: number; hTotal: number; /** road points in view measured before a tile over them changed, not yet re-measured */ provisional?: number; roads: number; rails: number; cars: number; trains: number; trainSpots: { lon: number; lat: number; kind: string; cars: number }[] }
 // road points within car range count toward the HUD's placement progress
 const NEAR2 = VIEW_ROAD * VIEW_ROAD
 let lastMoveAt = -Infinity
@@ -565,6 +599,17 @@ export const GroundTraffic: FC = () => {
   const want = useRef<{ lon: number; lat: number; since: number } | null>(null)
   const samples = useRef<Sample[]>([])
   const cursor = useRef(0)
+  // Heights measured on a coarse tile can be far off (Chicago 2026-12-18:
+  // roads 330 m up and 25 m under the street, cars floating at the camera's
+  // height for ~2 min, until the next full pass, ~100 s at 36k points, reached
+  // them). When finer tiles take over an area, a pass re-measures only the
+  // points under them, nearest in view first. 0 none, 1 wanted (forces a
+  // re-sort), 2 running
+  const recheck = useRef(0)
+  const wasBusy = useRef(false)
+  const provVis = useRef(0)
+  const changes = useRef<{ tiles: unknown; off: (() => void) | null; seen: number }>({ tiles: null, off: null, seen: 0 })
+  useEffect(() => () => changes.current.off?.(), [])
   const sortCenter = useRef({ x: Infinity, y: Infinity })
   const sortHeading = useRef(new Vector3())
   const dirty = useRef(new Set<Path>())
@@ -718,6 +763,17 @@ export const GroundTraffic: FC = () => {
     const [cx, cy] = toLocal(camGeo.lon, camGeo.lat)
     const sunMoved = lastSun.current.angleTo(sunDir) > 0.01
     if (sunMoved) lastSun.current.copy(sunDir)
+    const busyNow = runtime.tilesBusy()
+    if (runtime.tiles != null && changes.current.tiles !== runtime.tiles) {
+      changes.current.off?.()
+      changes.current = { tiles: runtime.tiles, off: watchTileChanges(runtime.tiles), seen: tileChanges.gen }
+    }
+    // tiles changed since the last pass and loading has paused: re-measure what they cover
+    if (tileChanges.gen !== changes.current.seen && !busyNow && (wasBusy.current || recheck.current === 0)) {
+      changes.current.seen = tileChanges.gen
+      recheck.current = 1; cursor.current = samples.current.length
+    }
+    wasBusy.current = busyNow
     if (runtime.tiles != null && samples.current.length > 0) {
       cam.getWorldDirection(_w)
       if (cursor.current >= samples.current.length || Math.hypot(cx - sortCenter.current.x, cy - sortCenter.current.y) > 350 || sortHeading.current.dot(_w) < 0.85) {
@@ -732,22 +788,34 @@ export const GroundTraffic: FC = () => {
           return { s, d, visible }
         })
         sortCenter.current = { x: cx, y: cy }
+        // a re-measuring pass ends when it has gone through every point; a wanted one starts here
+        recheck.current = recheck.current === 1 ? 2 : recheck.current === 2 && cursor.current >= samples.current.length ? 0 : recheck.current
         keyed.sort((a, b) => Number(b.visible) - Number(a.visible) || a.d - b.d)
         samples.current = keyed.map(k => k.s)
         cursor.current = 0
         // progress shown in the HUD: road points in frame within car range
         let nt = 0, nd = 0
-        for (const k of keyed) { if (k.s.vis !== true) continue; nt++; if (!Number.isNaN(k.s.p.raw[k.s.i]) || k.s.bare === true) nd++ }
+        let pv = 0
+        const cl = Math.cos(n.lat0 * DEG)
+        for (const k of keyed) {
+          if (k.s.vis !== true) continue
+          nt++; if (!Number.isNaN(k.s.p.raw[k.s.i]) || k.s.bare === true) nd++
+          if (!Number.isNaN(k.s.p.raw[k.s.i]) && changedSince(n.lon0 + k.s.p.x[k.s.i] / (R_EARTH * cl) / DEG, n.lat0 + k.s.p.y[k.s.i] / R_EARTH / DEG, k.s.g ?? 0)) pv++
+        }
         groundStatus.hTotal = nt; groundStatus.hDone = nd
+        provVis.current = pv
       }
       const t0 = performance.now()
       // sample faster until the nearby roads are placed, then trickle
       // (an export waiting for heights gets most of the frame: its renders are thrown away)
-      const budget = runtime.exportMode ? (runtime.exportSettling ? 250 : 10) : groundStatus.hDone < groundStatus.hTotal || groundStatus.refining === true ? 8 : 3
+      const budget = runtime.exportMode ? (runtime.exportSettling ? 250 : 10) : groundStatus.hDone < groundStatus.hTotal || groundStatus.refining === true || provVis.current > 0 ? 8 : 3
       const cosLat = Math.cos(n.lat0 * DEG)
       while (cursor.current < samples.current.length && performance.now() - t0 < budget) {
         const s = samples.current[cursor.current++]
         const lon = n.lon0 + s.p.x[s.i] / (R_EARTH * cosLat) / DEG, lat = n.lat0 + s.p.y[s.i] / R_EARTH / DEG
+        // re-measuring pass: only the points a tile changed over since (and any never measured)
+        const stale = !Number.isNaN(s.p.raw[s.i]) && changedSince(lon, lat, s.g ?? 0)
+        if (recheck.current === 2 && !stale && !Number.isNaN(s.p.raw[s.i])) continue
         geoToECEF(lon, lat, 9000, _top); geoToECEF(lon, lat, -600, _bot)
         _ray.set(_top, _bot.sub(_top).normalize())
         _ray.far = 12000
@@ -762,6 +830,8 @@ export const GroundTraffic: FC = () => {
           // have all loaded, count it as settled so the HUD's progress can
           // finish (it used to sit at 99% forever); keep retrying it.
           if (s.bare !== true && Number.isNaN(s.p.raw[s.i]) && !runtime.tilesBusy()) { s.bare = true; if (s.vis === true) groundStatus.hDone++ }
+          // nothing to re-measure against: counts as checked (an export would wait on it otherwise)
+          if (stale) { s.g = tileChanges.gen; if (s.vis === true) provVis.current-- }
           continue
         }
         if (s.bare === true) { s.bare = false; if (s.vis === true && Number.isNaN(s.p.raw[s.i])) groundStatus.hDone-- }
@@ -771,6 +841,8 @@ export const GroundTraffic: FC = () => {
         // a coarse tile measured first and a finer one has since loaded: the
         // cars there are settling onto the real road (shown in the HUD)
         else if (s.vis === true && Math.abs(h - s.p.raw[s.i]) > 2.5) lastMoveAt = performance.now()
+        if (stale && s.vis === true) provVis.current--
+        s.g = tileChanges.gen
         s.p.raw[s.i] = h
         dirty.current.add(s.p)
         // is the sun blocked from here (buildings, terrain)? cast from just above the filtered surface
@@ -1047,6 +1119,7 @@ export const GroundTraffic: FC = () => {
     skyTraffic.nLights = nL
     groundStatus.cars = carsDrawn
     groundStatus.unplaced = unplaced
+    groundStatus.provisional = Math.max(0, provVis.current)
     groundStatus.refining = performance.now() - lastMoveAt < 1500
     groundStatus.trains = list.length
     groundStatus.trainSpots = spots

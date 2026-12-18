@@ -60,7 +60,18 @@ function geoId(g: BufferGeometry): number {
   return id
 }
 
-/** Geometry first seen since the last call, as a library blob (null if none). Ids are stable for the session. */
+/**
+ * A new engine export: the engine dropped the last one's uploads (POST
+ * /clear), so every geometry goes again. Without this, every engine render
+ * after the first of a session had no traffic: the vehicles' models had gone
+ * with the first render's uploads (2026-12-18).
+ */
+export function resetTrafficLibrary(): void {
+  geoIds.clear()
+  pendingGeos = []
+}
+
+/** Geometry first seen since the last call (or reset), as a library blob (null if none). Ids are stable for one export. */
 export function takeTrafficLibrary(): Uint8Array | null {
   if (pendingGeos.length === 0) return null
   const b = new Blob()

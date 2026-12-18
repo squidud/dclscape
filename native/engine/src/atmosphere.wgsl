@@ -224,7 +224,13 @@ fn flash_surface(albedo: vec3<f32>, nw: vec3<f32>) -> vec3<f32> {
   return albedo * FLASH_COLOR * (at.flash0.w * k / 3.14159265) * at.flash1.z;
 }
 
-fn hash2(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453); }
+// the window pattern's hash: as hash2 in src/render/CityLights.ts, without sin (sin of large
+// numbers differs between backends, so engine renders lit other windows than the editor)
+fn hash2(p: vec2<f32>) -> f32 {
+  var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+  p3 = p3 + dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
 // the pixel being shaded (set by fs_main), for the facade window detection
 var<private> g_px: vec2<i32>;
 fn fg_lum(p: vec2<i32>) -> f32 {

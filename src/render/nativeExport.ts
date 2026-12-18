@@ -155,6 +155,8 @@ export function atmosphereOf(time: number, fps: number): Any {
     lunar_scale: U('lunarRadianceScale'), alt_corr: U('altitudeCorrection').toArray(), geo_err: U('geometricErrorCorrectionAmount'), albedo_scale: U('albedoScale'),
     pre_exposure: runtime.preExposure, city: cityOf(), shadow: shadowOf(), water: waterOf(), clouds: cloudsOf(), stars: starsOf(),
     lightning: lightningOf(time, fps), precip: precipOf(),
+    // fallen snow (Snow Cover): the engine has had it since 0.6.9, but it was never sent (2026-12-18)
+    snow: Math.max(0, Math.min(1, runtime.values.snowCover ?? 0)),
   }
 }
 
@@ -222,7 +224,10 @@ export class EngineUploads {
     const bridge = { file: await this.put('city_bridge.rgba8', rd(cl.map.bridgeMap, Uint8Array, 4).buffer), w: cl.map.bridgeMap.width, h: cl.map.bridgeMap.height }
     const ground = { file: await this.put('city_ground.f32', new Float32Array(gt.image.data).buffer), w: gt.image.width, h: gt.image.height }
     const water = { file: await this.put('city_water.rgba8', rd(cl.map.waterMap, Uint8Array, 4).buffer), w: cl.map.waterMap.width, h: cl.map.waterMap.height }
-    return { light, bridge, ground, water }
+    // mapped roads: snow cover keeps them clear (plowed), as SnowEffect does
+    const rm = cl.map.roadMask
+    const road = rm == null ? null : { file: await this.put('city_road.rgba8', rd(rm, Uint8Array, 4).buffer), w: rm.width, h: rm.height }
+    return { light, bridge, ground, water, road }
   }
 
   async precipSeeds(): Promise<string | null> {

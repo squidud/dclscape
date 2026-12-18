@@ -499,7 +499,11 @@ vec2 enuToUv(vec3 p) { vec4 c = projMat * vec4(transpose(viewToEnu) * (p - camEn
 ${FACADE_GLSL}
 ${FACADE_RECT_GLSL}
 
-float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// Without sin: sin of large numbers differs between WebGL (ANGLE) and the native engine's
+// backends, so the same block came out office here and homes in an engine render (the
+// lit windows differed, 2026-12-18). Multiply, add and fract round the same everywhere.
+// Same as hash2 in native/engine/src/atmosphere.wgsl (Dave Hoskins' hash12).
+float hash2(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 
 void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
   outputColor = inputColor;

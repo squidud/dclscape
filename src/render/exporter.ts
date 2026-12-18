@@ -26,6 +26,7 @@ import { LOG_FORMATS } from '../lib/color'
 import { encodeProres, nativePickDirectory, nativeSave } from '../lib/native'
 import { tileMemory } from './tileMemory'
 import * as NE from './nativeExport'
+import { resetTrafficLibrary } from './nativeTraffic'
 
 export type ExportFormat = 'mp4' | 'mp4-log' | 'mov' | 'mov-log' | 'png8' | 'png16-log' | 'exr' | 'jpg'
 
@@ -264,7 +265,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
     `DCLScape render: ${name}`,
     `Frames: ${Math.round((opts.end - opts.start) * fps)} @ ${fps} fps, ${w}x${h}`,
     opts.format === 'png16-log' ? `Encoding: ${fmt.name} (16-bit PNG). ${fmt.note}` : opts.format === 'exr' ? 'Encoding: scene-linear, Rec.709 primaries, D65, half-float EXR. 0.18 = middle grey.' : 'Encoding: Rec.709/sRGB display, 8-bit PNG.',
-    credit !== '' ? `Map data: ${credit}` : '',
+    credit, // already reads 'Map data: …' (it said 'Map data: Map data:')
   ].filter(Boolean).join('\n')
   await writeFile('README.txt', new Blob([meta + (labelPass ? `
 Labels: ${name}.labels.#####.png, transparent, the same frames (straight alpha).` : '')], { type: 'text/plain' }))
@@ -457,14 +458,31 @@ export function formatDuration(s: number): string {
  * it starts: preparing (the app stepping through the shot) per frame, the map download for frame 1, and
  * the engine's time per later frame. Per-frame times scale with pixels x samples.
  */
-interface EngineTiming { at: number; px: number; samples: number; quality: number; clouds: string; prepPerFrame: number; settle: number; perFrame: number }
+interface EngineTiming { /** 2 from 0.7.7 */ v?: number; at: number; px: number; samples: number; quality: number; clouds: string; prepPerFrame: number; settle: number; /** null: a still (no later frames) */ perFrame: number | null }
+/**
+ * The time per later frame, or null when the render had none. Up to 0.7.6 a
+ * still recorded its frame 1 (mostly the map download, ~90 s) as the time per
+ * later frame when there was no history yet, and later stills copied it: a
+ * 48-frame video was then estimated at 1 h 15 min for a 3 min render. Such a
+ * record has perFrame equal to its settle time.
+ */
+const perFrameOf = (t: EngineTiming): number | null => t.perFrame == null || !(t.perFrame > 0) ? null : t.perFrame
 const TIMES_KEY = 'dclEngineTimes'
 function engineTimes(): EngineTiming[] {
-  try { const v = JSON.parse(localStorage.getItem(TIMES_KEY) ?? '[]'); return Array.isArray(v) ? v : [] } catch { return [] }
+  let v: EngineTiming[]
+  try { const j = JSON.parse(localStorage.getItem(TIMES_KEY) ?? '[]'); v = Array.isArray(j) ? j : [] } catch { return [] }
+  // Records from before 0.7.7 (no v): a still copied the per-frame time it was
+  // estimated with. Trace each value to the oldest record holding it: when that
+  // one is a still's frame 1 (perFrame = its settle), every copy is wrong too.
+  const bad = new Set<number>()
+  for (const t of [...v].reverse()) if (t.v == null && t.perFrame != null && Math.abs(t.perFrame - t.settle) < 1e-6) bad.add(t.perFrame)
+  return v.map(t => t.v == null && t.perFrame != null && bad.has(t.perFrame) ? { ...t, perFrame: null } : t)
 }
 function saveEngineTiming(t: EngineTiming): void {
   try { localStorage.setItem(TIMES_KEY, JSON.stringify([t, ...engineTimes()].slice(0, 20))) } catch { /* storage full or off */ }
 }
+/** any native-engine render timed on this computer */
+export function hasEngineTimes(): boolean { return engineTimes().length > 0 }
 export interface EngineEstimate { prepPerFrame: number; settle: number; perFrame: number; total: number }
 /** an estimate from the most alike past render (same map detail and clouds if there is one); null without history */
 export function estimateEngine(w: number, h: number, samples: number, quality: number, clouds: string, frames: number): EngineEstimate | null {
@@ -473,7 +491,10 @@ export function estimateEngine(w: number, h: number, samples: number, quality: n
   const t = same[0] ?? all.find(x => x.quality === quality) ?? all[0]
   if (t == null) return null
   const S = Math.max(1, samples)
-  const perFrame = t.perFrame * (w * h * S) / Math.max(1, t.px * t.samples)
+  // the time per later frame from the most alike render that had later frames
+  const tf = [...same, ...all.filter(x => x.quality === quality), ...all].find(x => perFrameOf(x) != null)
+  if (tf == null && frames > 1) return null // only stills so far: no idea of the later frames yet
+  const perFrame = tf == null ? 0 : perFrameOf(tf)! * (w * h * S) / Math.max(1, tf.px * tf.samples)
   // preparing steps the viewport once per sub-frame plus a few warm-up steps
   const prepPerFrame = t.prepPerFrame * (S + 4) / (t.samples + 4)
   const settle = t.settle
@@ -681,7 +702,9 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         // camera keeps refining tiles, and that must not stall every frame)
         const un = groundStatus.unplaced ?? 0
         if (un < lastUnplaced || runtime.tilesBusy()) { if (un < lastUnplaced) lastUnplaced = un; progressAt = performance.now() }
+        // and road points in view measured while tiles were loading, until re-measured (capped too)
         const placing = (un > stuck && performance.now() - progressAt < 1500) || (groundStatus.refining === true && performance.now() - settleStart < 4000)
+          || ((groundStatus.provisional ?? 0) > 0 && !runtime.tilesBusy() && performance.now() - settleStart < 20000)
         const arrived = loads !== lastLoads
         lastLoads = loads
         calm = runtime.tilesBusy() || arrived || refused || placing ? 0 : calm + 1
@@ -1036,6 +1059,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   let stopWhy = 'the export ended in the app'
   try {
     await fetch(`${base}/clear`, { method: 'POST' })
+    resetTrafficLibrary() // the uploads (vehicle models among them) are gone: send them again
     const cameras: number[][][] = []
     const atmosphere: unknown[] = [], looks: unknown[] = []
     const labelCams: { m: number[]; p: number[]; t: number }[] = []
@@ -1197,10 +1221,10 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
     if (tFirst > 0) {
       const now = performance.now()
       saveEngineTiming({
-        at: Date.now(), px: w * h, samples: S, quality: opts.tileQuality, clouds: opts.cloudQuality ?? 'high',
+        v: 2, at: Date.now(), px: w * h, samples: S, quality: opts.tileQuality, clouds: opts.cloudQuality ?? 'high',
         prepPerFrame: prepSecs / total, settle: (tFirst - tr) / 1000,
-        // a still has no later frames: keep the last known per-frame time
-        perFrame: total > 1 ? (now - tFirst) / 1000 / (total - 1) : est?.perFrame ?? (tFirst - tr) / 1000,
+        // a still has no later frames: none recorded (see perFrameOf)
+        perFrame: total > 1 ? (now - tFirst) / 1000 / (total - 1) : null,
       })
     }
     onProgress({ frame: total, total, stage: 'Finalising', eta: 0 })
