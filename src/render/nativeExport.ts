@@ -7,7 +7,7 @@
 // them as before. Each recorded value is what the app's own passes use (checked pixel by pixel
 // against the app: TODO.md, native engine CHECKS 1-23).
 
-import { Matrix3, Matrix4, type PerspectiveCamera } from 'three'
+import { DataUtils, Matrix3, Matrix4, type PerspectiveCamera } from 'three'
 import { runtime } from '../state/runtime'
 import { getState } from '../state/store'
 import { isTauri } from '../lib/native'
@@ -56,6 +56,12 @@ export function cameraInTiles(cam: PerspectiveCamera): number[] {
   return Array.from(worldToTiles().multiply(cam.matrixWorld).elements)
 }
 
+/** vertical field of view (degrees) and lens shift of the current projection, as the engine's Job.lenses */
+export function lensOf(cam: PerspectiveCamera): Num3 {
+  const e = cam.projectionMatrix.elements
+  return [2 * Math.atan(1 / e[5]) * 180 / Math.PI, e[8], e[9]]
+}
+
 function cityOf(): Any {
   const cl = effect('CityLightsEffect')
   if (cl == null) return null
@@ -72,7 +78,7 @@ function cityOf(): Any {
   const mr = U('mapRect')
   return {
     enuToTiles, hasMap: mr.w > 0.5, strength: U('strength'), cdUnits: U('cdUnits'), urban: U('urban'), urbanFar: U('urbanFar'), streetOn: U('streetOn'),
-    occupancy: U('occupancy'), beta: U('beta'), skyGlow: U('skyGlow'), patOff: U('patOff').toArray(), minorRadius: U('minorRadius'), mapHalf: mr.z,
+    occupancy: U('occupancy'), beta: U('beta'), skyGlow: U('skyGlow'), patOff: U('patOff').toArray(), minorRadius: U('minorRadius'), mapHalf: mr.z, waterZ: [mr.x, mr.y],
     groundZ: U('groundZ'), groundOn: U('groundOn') > 0.5, glowColor: U('glowColor').toArray(), fillColor: U('fillColor').toArray(),
   }
 }
@@ -83,7 +89,7 @@ function shadowOf(): Any {
   const g = runtime.tiles!.group
   g.updateMatrixWorld()
   const v = (c: Any): number[] => Array.from(c.matrixWorldInverse.clone().multiply(g.matrixWorld).elements)
-  return { view0: v(s.near.cam), view1: v(s.far.cam), radius: [s.near.radius, s.far.radius], far: [s.near.cam.far, s.far.cam.far], on: s.uniforms.dclShadowOn.value }
+  return { view0: v(s.near.cam), view1: v(s.far.cam), radius: [s.near.radius, s.far.radius], far: [s.near.cam.far, s.far.cam.far], shift: s.uniforms.dclShadowShift.value.toArray(), on: s.uniforms.dclShadowOn.value }
 }
 
 const CLOUD_KEYS = ['coverage', 'scatteringCoefficient', 'absorptionCoefficient', 'localWeatherRepeat', 'localWeatherOffset', 'shapeRepeat', 'shapeOffset', 'shapeDetailRepeat', 'shapeDetailOffset', 'turbulenceRepeat', 'turbulenceDisplacement', 'minLayerHeights', 'maxLayerHeights', 'minIntervalHeights', 'maxIntervalHeights', 'densityScales', 'shapeAmounts', 'shapeDetailAmounts', 'weatherExponents', 'shapeAlteringBiases', 'coverageFilterWidths', 'minHeight', 'maxHeight', 'shadowTopHeight', 'shadowBottomHeight', 'shadowLayerMask', 'bottomRadius', 'altitudeCorrection', 'sunDirection', 'cameraHeight', 'cameraNear', 'cameraFar', 'mipLevelScale', 'skyLightScale', 'groundBounceScale', 'powderScale', 'powderExponent', 'maxIterationCount', 'minStepSize', 'maxStepSize', 'maxRayDistance', 'perspectiveStepScale', 'minDensity', 'minExtinction', 'minTransmittance', 'maxIterationCountToSun', 'maxIterationCountToGround', 'minSecondaryStepSize', 'secondaryStepScale', 'shadowFar', 'maxShadowFilterRadius', 'maxShadowLengthIterationCount', 'minShadowLengthStepSize', 'maxShadowLengthRayDistance', 'hazeDensityScale', 'hazeExponent', 'hazeScatteringCoefficient', 'hazeAbsorptionCoefficient']
@@ -116,7 +122,7 @@ function waterOf(): Any {
   const v: Any = getState().project.values ?? {}
   const U = (k: string): Any => we.uniforms.get(k).value
   const se = U('sunE')
-  return { strength: U('strength'), time: U('time'), wind: v.wind ?? 0.3, waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1, glass: U('glassK'), sunE: [se.x, se.y, se.z], ocean: U('ocean') > 0.5 }
+  return { strength: U('strength'), time: U('time'), wind: v.wind ?? 0.3, waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1, glass: U('glassK'), glassMix: U('glassMix').toArray(), glassGain: we.uniforms.get('glassGain')?.value ?? 1, sunE: [se.x, se.y, se.z], ocean: U('ocean') > 0.5 }
 }
 
 function starsOf(): number[] | null {
@@ -201,12 +207,16 @@ export class EngineUploads {
       this.drops = { file: await this.put('drops.rgba8', img.data.buffer), w: img.width, h: img.height }
     }
     const v3 = (v: Any): Num3 => [v.x, v.y, v.z]
+    // how much of the sun comes through the clouds, as the pass worked it out for this frame
+    const sv = new Uint16Array(4)
+    runtime.gl?.readRenderTargetPixels(g.sunVisTarget, 0, 0, 1, 1, sv)
+    const sunVis = p.cloudShadow == null ? 1 : Math.max(0, Math.min(1, DataUtils.fromHalfFloat(sv[0])))
     return {
       enabled: p.enabled, exposure: p.exposure, psf, psfDensity: p.psfDensity, glare: p.glare, spriteFull: p.spriteFull, squeeze: p.squeeze, ghostCount: p.ghostCount,
       ghostGain: p.ghostGain, ghostTints: p.ghostTints.map(v3), blades: p.blades, bladeCurve: p.bladeCurve, streak: p.streak, streakLength: p.streakLength,
       streakColor: v3(p.streakColor), halo: p.halo, dirt: p.dirt != null, dirtAmount: p.dirtAmount, drops: p.drops != null, rainDrops: p.rainDrops,
       dropTime: p.dropTime, dropDensity: p.dropDensity, dirtBlur: p.dirtBlur, sunUv: [p.sunUv.x, p.sunUv.y], sunAmt: p.sunAmt, sunTint: v3(p.sunTint),
-      veil: p.veil, veilTint: v3(p.veilTint), sunVeil: p.sunVeil, sunGhost: v3(p.sunGhost), dispersion: p.dispersion, sunRadius: p.sunRadius, sunVis: 1,
+      veil: p.veil, veilTint: v3(p.veilTint), sunVeil: p.sunVeil, sunGhost: v3(p.sunGhost), dispersion: p.dispersion, sunRadius: p.sunRadius, sunVis,
     }
   }
 
@@ -230,6 +240,21 @@ export class EngineUploads {
     return { light, bridge, ground, water, road }
   }
 
+  /** windows found by the window model, and what they mirror frame by frame (test, dev server only) */
+  async glass(): Promise<Any> {
+    const r = runtime.glass?.on === true ? runtime.glass.recorded() : null
+    if (r == null || r.looks.length === 0) return null
+    const perFile = 64, files: string[] = [], mirrors: Any[] = []
+    for (let i = 0; i < r.looks.length; i += perFile) {
+      const part = r.looks.slice(i, i + perFile), size = part[0].glass.length + part[0].geo.length + part[0].panes.length, b = new Uint8Array(size * part.length)
+      part.forEach((l, k) => { b.set(l.glass, k * size); b.set(l.geo, k * size + l.glass.length); b.set(l.panes, k * size + l.glass.length + l.geo.length) })
+      files.push(await this.put(`glass_${String(i / perFile).padStart(4, '0')}.bin`, b))
+    }
+    for (const [f, m] of r.mirrors.entries()) mirrors.push(m == null ? null : { file: await this.put(`mirror_${String(f).padStart(5, '0')}.webp`, await m.image.arrayBuffer()), scale: m.scale })
+    const looks = r.looks.map(l => [l.at.x, l.at.y, l.at.z, l.f.x, l.f.y, l.f.z])
+    return { files, perFile, looks, mapToTiles: Array.from(worldToTiles().multiply(r.mapToWorld).elements), mirrors }
+  }
+
   async precipSeeds(): Promise<string | null> {
     const pr = pass('PrecipPass')
     const a = pr?.mesh?.geometry?.getAttribute('seed')?.array as Float32Array | undefined
@@ -239,9 +264,11 @@ export class EngineUploads {
   /** this sub-frame's traffic (and any geometry first seen); returns the folder they go in */
   async traffic(frame: number, sub: number): Promise<string | null> {
     if (runtime.scene == null || runtime.camera == null) return null
+    // capturing registers the models it meets: take the library after it, or a single
+    // sub-frame (a still without motion blur) renders with no vehicles or birds at all
+    const rec = captureTraffic(runtime.scene, runtime.camera as PerspectiveCamera)
     const lib = takeTrafficLibrary()
     if (lib != null) await this.put(`lib_${String(this.n).padStart(6, '0')}.trf`, lib)
-    const rec = captureTraffic(runtime.scene, runtime.camera as PerspectiveCamera)
     const p = await this.put(`f${String(frame).padStart(4, '0')}_s${String(sub).padStart(2, '0')}.trf`, rec)
     return p.slice(0, p.lastIndexOf('/'))
   }
@@ -260,6 +287,7 @@ export async function lookOf(time: number, up: EngineUploads): Promise<Any> {
   return {
     exposure: P.exposure, wbGains: P.wbGains.toArray(), distortion: P.distortion, mumps: P.mumps, lensFill: P.lensFill, ca: P.ca, vignette: P.vignette, lensContrast: P.lensContrast,
     halation: P.halation, diffBlur: P.diffBlur, rsSkew: P.rsSkew.toArray(), mode: 0, curve: P.curve, transform: P.transform, gamut: Array.from(P.gamut.elements),
+    codec: P.codec?.on === true ? { comp: P.codec.comp, nr: P.codec.nr, sharp: P.codec.sharp, c420: Number(P.codec.c420), punch: P.codec.punch } : null,
     grain: P.grain, sharpen: P.sharpen, dynamicRange: P.dynamicRange, medium: P.medium, time,
     dof: {
       enabled: d.enabled, focalMm: d.focalMm, fNumber: d.fNumber, focusM: d.focusM, sensorWMm: d.sensorWmm, tiltShift: [1 / e[0], 1 / e[5], e[8], e[9]],

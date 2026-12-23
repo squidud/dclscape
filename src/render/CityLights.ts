@@ -27,6 +27,7 @@ import { BlendFunction, CopyMaterial, Effect, EffectAttribute, Pass } from 'post
 import {
   AddEquation,
   MaxEquation,
+  MinEquation,
   DataTexture,
   FloatType,
   RGBAFormat,
@@ -58,6 +59,9 @@ import {
 } from 'three'
 import { RADIUS, type Network, type RoadClass } from '../sim/ground'
 import { FACADE_RECT_GLSL } from './facadeGlass'
+import { runtime } from '../state/runtime'
+import { groundStatus } from './GroundTraffic'
+import { waterLevel } from './waterLevel'
 
 /** Shared with GroundTraffic: the road network and its ENU frame. */
 export const cityNet: { net: Network | null; enuToWorld: Matrix4; version: number; urban: number; active: boolean } = { net: null, enuToWorld: new Matrix4(), version: 0, urban: 0, active: false }
@@ -123,6 +127,21 @@ export function urbanGrid(net: Network): { grid: Float32Array; far: number; at: 
   }
   vals.sort((a, b) => a - b)
   const far = vals.length > 0 ? vals[Math.floor(vals.length * 0.9)] : 0
+  // Beyond the fetched roads both renderers read the rim of this grid (the ±2160 m box) in the point's direction.
+  // The rim itself is often water or a park: Lower Manhattan from a camera over the bay stood dark, because only
+  // its tip lies inside the area. So the rim takes the densest streets seen that way (within ~7°, from 1 km out).
+  const DIRS = 48, dir = (x: number, y: number): number => Math.floor(((Math.atan2(y, x) / (2 * Math.PI) + 1) % 1) * DIRS) % DIRS
+  const best: number[][] = Array.from({ length: DIRS }, () => [])
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const px = (x + 0.5) * cell - MAP_HALF, py = (y + 0.5) * cell - MAP_HALF, d = Math.hypot(px, py)
+    if (d > 1000 && d < RADIUS.major) best[dir(px, py)].push(grid[y * N + x])
+  }
+  // the second densest cell or so, not one crossing's worth
+  const reach = best.map(b => { b.sort((p, q) => q - p); return b[Math.min(b.length - 1, Math.floor(b.length * 0.12))] ?? 0 })
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const px = (x + 0.5) * cell - MAP_HALF, py = (y + 0.5) * cell - MAP_HALF
+    if (Math.max(Math.abs(px), Math.abs(py)) > 2100 && Math.hypot(px, py) > 2100) grid[y * N + x] = Math.max(grid[y * N + x], reach[dir(px, py)])
+  }
   const at = (x: number, y: number): number => {
     const cx = Math.min(N - 1, Math.max(0, Math.floor((x + MAP_HALF) / cell))), cy = Math.min(N - 1, Math.max(0, Math.floor((y + MAP_HALF) / cell)))
     return grid[cy * N + cx]
@@ -206,8 +225,9 @@ void main() { gl_Position = vec4(position.xy / half_, 0.0, 1.0); }
 const waterFillFrag = /* glsl */ `
 void main() { gl_FragColor = vec4(1.0); }
 `
+// a deck over water: r at most 0.5 (deck or the water under it: the height decides, WaterEffect.ts underDeck)
 const waterCutFrag = /* glsl */ `
-void main() { gl_FragColor = vec4(0.0); }
+void main() { gl_FragColor = vec4(0.5, 1.0, 1.0, 1.0); }
 `
 // adds one kind's fill into the map: r = any water, g/b/a = river/still/harbour
 const waterAddVert = /* glsl */ `
@@ -222,12 +242,12 @@ void main() { float v = texture2D(fill, vUv).r; gl_FragColor = vec4(v, v * kind)
 `
 
 export class StreetLightMap {
-  /** mapped water areas, bridge decks cut out: r = 1 on any water; g, b, a = river, still water (lakes, ponds), harbour / dock */
+  /** mapped water areas: r = 1 on any water, 0.5 where a bridge deck crosses it; g, b, a = river, still water (lakes, ponds), harbour / dock */
   waterMap = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
   private waterTmp = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter })
   private waterAdd = new ShaderMaterial({ vertexShader: waterAddVert, fragmentShader: waterAddFrag, blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneFactor, blendDst: OneFactor, blendSrcAlpha: OneFactor, blendDstAlpha: OneFactor, depthTest: false, depthWrite: false, transparent: true, uniforms: { fill: new Uniform(null), kind: new Uniform(new Vector3()) } })
   private waterFill = new ShaderMaterial({ vertexShader: waterFillVert, fragmentShader: waterFillFrag, blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneMinusDstColorFactor, blendDst: ZeroFactor, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
-  private waterCut = new ShaderMaterial({ vertexShader: waterFillVert, fragmentShader: waterCutFrag, blending: NoBlending, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
+  private waterCut = new ShaderMaterial({ vertexShader: waterFillVert, fragmentShader: waterCutFrag, blending: CustomBlending, blendEquation: MinEquation, blendSrc: OneFactor, blendDst: OneFactor, side: DoubleSide, depthTest: false, depthWrite: false, transparent: true, uniforms: { half_: new Uniform(MAP_HALF) } })
   target = new WebGLRenderTarget(MAP_SIZE, MAP_SIZE, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
   /**
    * r = 1 on bridges over water (deck, towers, cables: the deck's width plus
@@ -356,7 +376,7 @@ export class StreetLightMap {
     }
     quad.geometry.dispose()
     const scene = new Scene()
-    // bridges over the water are not water: cut their decks back out
+    // bridges over the water are not water, the water under them is: mark their decks
     const cut: number[] = []
     for (const p of [...net.roads, ...net.rails]) {
       const half = 'lanes' in p ? Math.max(2, p.lanes.length) * 1.75 + 2.5 : 4
@@ -468,6 +488,7 @@ const frag = /* glsl */ `
 uniform sampler2D normalBuffer;
 uniform sampler2D albedoBuffer; // the tiles' colours before lighting (UnlitCopyPass)
 uniform sampler2D lightMap;
+uniform sampler2D waterMap;
 uniform sampler2D bridgeMap; // r = 1 on bridges over water: no windows there
 uniform mat4 projInv;
 uniform mat3 viewToEnu;
@@ -476,7 +497,7 @@ uniform mat3 viewToWorld;
 // map ENU -> a fixed 0.1° geographic cell, so the window pattern stays put
 // in the world (also across road-network reloads)
 uniform vec2 patOff;
-uniform vec4 mapRect;       // x, y: unused (map centred on the ENU origin), z: half size, w: has map
+uniform vec4 mapRect;       // x, y: height of the mapped water, ± (0: unknown; WaterMaskPass), z: half size, w: has map
 uniform float minorRadius;  // m: residential streets are mapped within this radius
 uniform float groundZ;
 uniform sampler2D groundMap; // ground height (map ENU z) under each point, from the sampled road surfaces
@@ -497,6 +518,12 @@ uniform mat4 projMat;
 float fgLum(vec2 p) { return dot(texture(albedoBuffer, p).rgb, vec3(0.2126, 0.7152, 0.0722)); }
 vec2 enuToUv(vec3 p) { vec4 c = projMat * vec4(transpose(viewToEnu) * (p - camEnu), 1.0); return c.xy / c.w * 0.5 + 0.5; }
 ${FACADE_RECT_GLSL}
+#ifdef GLASS_MAP
+// test, dev server only: the windows found by the window model (src/dev/glassMarks.ts)
+uniform sampler2D glassMap;   // r: glass, g: weight (0: not looked at)
+uniform sampler2D glassPanes; // rg: where the window's middle is (m along the wall and up), ba: it has one that way
+uniform float glassOn;
+#endif
 
 // Without sin: sin of large numbers differs between WebGL (ANGLE) and the native engine's
 // backends, so the same block came out office here and homes in an engine render (the
@@ -512,7 +539,10 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   vec3 dirE = viewToEnu * normalize(viewPos);
   float k = strength * cdUnits;
 
-  if (depth >= 0.9999999) {
+  // Stars are points just inside the far plane, with no normal: they are sky too (without the glow they were dark dots).
+  vec4 farP = projInv * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+  bool star = viewPos.z < 0.5 * farP.z / farP.w && texture(normalBuffer, uv).xyz == vec3(0.0);
+  if (depth >= 0.9999999 || star) {
     // urban sky glow: brightest at the horizon, ~7° scale height
     float el = asin(clamp(dirE.z, -1.0, 1.0));
     outputColor.rgb += glowColor * (skyGlow * urban * exp(-max(el, 0.0) / 0.12)) * k;
@@ -560,6 +590,15 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   vec3 Eg = Emap + fillColor * (uLoc * (1.4 * (1.0 - mapped) + 0.15));
   float atStreet = 1.0 - smoothstep(4.0, 12.0, hG);
   float face = 0.4 * exp(-max(hG, 0.0) / 15.0);
+  if (mapRect.w > 0.5 && inMap && mapRect.y > 0.0) {
+    // a bridge's lamps light its deck, however high, and not the water far below it
+    float bridge = texture(bridgeMap, mUv).r;
+    float zW = pE.z + dot(pE.xy, pE.xy) / 12742000.0 - mapRect.x;
+    float wet = min(1.0, 2.0 * texture(waterMap, mUv).r) * (1.0 - smoothstep(mapRect.y, mapRect.y + 0.8, abs(zW)));
+    float overWater = zW - mapRect.y;
+    float deck = smoothstep(2.0, 4.0, overWater) * (1.0 - smoothstep(75.0, 95.0, overWater));
+    atStreet = mix(atStreet, max(atStreet * (1.0 - wet), deck), bridge);
+  }
   vec3 E = Eg * mix(face, atStreet, smoothstep(0.35, 0.75, nE.z)) * streetOn;
   // open water (blue or teal, darker than the land) is mostly specular:
   // little diffuse street light on it
@@ -572,7 +611,14 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   // --- lit windows --------------------------------------------------------------
   float vertical = 1.0 - smoothstep(0.18, 0.32, abs(nE.z)); // walls, not roofs
   float leafy = step(albedo.r * 1.12, albedo.g) * step(albedo.b, albedo.g);
-  if (vertical > 0.0 && hG > 3.0 && leafy < 0.5 && water < 0.5 && builtUp > 0.01) {
+  float known = 0.0, glassHere = 0.0;
+  #ifdef GLASS_MAP
+  vec4 gm = texture(glassMap, uv);
+  known = glassOn * smoothstep(0.02, 0.3, gm.g) * (1.0 - smoothstep(560.0, 650.0, dist));
+  glassHere = clamp(gm.r / max(gm.g, 1e-4), 0.0, 1.0);
+  #endif
+  // (a wall known to have no window here has no light either)
+  if (vertical > 0.0 && hG > 3.0 && (leafy < 0.5 || known > 0.5) && water < 0.5 && builtUp > 0.01 && (known < 0.99 || glassHere > 0.004)) {
     // world-anchored pattern coordinates (metres east/north of a fixed point)
     vec2 q = pE.xy + patOff;
     // run along the facade on the axis it is closest to: photogrammetry
@@ -607,11 +653,27 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     vec3 nh = normalize(vec3(nE.xy, 0.0) + vec3(1e-5, 0.0, 0.0));
     vec2 uH = enuToUv(pE + vec3(-nh.y, nh.x, 0.0) * 0.5) - uv;
     vec2 uV = enuToUv(pE + vec3(0.0, 0.0, 0.5)) - uv;
-    vec4 fr = facadeWindowRect(uv, texelSize, uH, uV, max(1.0, frameHeight / 720.0), false);
+    vec4 fr = known > 0.99 ? vec4(0.0) : facadeWindowRect(uv, texelSize, uH, uV, max(1.0, frameHeight / 720.0), false);
     if (fr.y > 0.5) {
       vec2 qc = pE.xy + vec2(-nh.y, nh.x) * fr.z + patOff;
       ci = floor(vec2((abs(nE.x) > abs(nE.y) ? qc.y : qc.x) / bay, (hAbs + fr.w) / floorH));
     }
+    #ifdef GLASS_MAP
+    // The window model's panes: each is lit or dark as a whole, by the cell its middle is in. Where the glass
+    // runs on (a band of windows, a glass wall) the drawn grid divides it, that way only.
+    float share = 1.0;
+    if (known > 0.0) {
+      vec4 pn = texture(glassPanes, uv);
+      vec2 has = step(0.5, pn.ba / max(gm.g, 1e-4)), to = pn.rg / max(pn.ba, vec2(1e-4)) * has;
+      vec2 qc = pE.xy + vec2(-nh.y, nh.x) * to.x + patOff;
+      vec2 cg = vec2((abs(nE.x) > abs(nE.y) ? qc.y : qc.x) / bay, (hAbs + to.y) / floorH), gap = mix(inW, vec2(1.0), has);
+      if (known > 0.5) ci = floor(cg);
+      vec2 open = mix(2.0 * halfWin, vec2(1.0), has);
+      share = open.x * open.y * glassHere;
+      win = mix(win, gap.x * gap.y * smoothstep(0.05, 0.95, glassHere), known);
+      fr.y *= 1.0 - known;
+    }
+    #endif
     float rw = hash2(ci + blk * 13.17);
     // Buildings differ a lot at night: some are lit up, many are mostly dark
     // (offices after hours, garages, curtains drawn). r4² * 2.2 has mean ~0.73
@@ -669,12 +731,15 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
       // many floors it spans, not how many windows; one floor tall is exactly
       // that floor's state
       float n = cs.y;
-      float h = hash2(floor(cell / cs) * 1.731 + blk * 3.1 + lod0 * 7.0);
-      fr0 = n < 1.5 ? mix(0.04, 0.8, floorOn) : clamp(occ + (h - 0.5) * 3.4 * 0.76 * sqrt(pF * (1.0 - pF) / n), 0.0, 1.0);
+      // one cell: the same draw as up close, so the lit windows stay where they are
+      float h = lod0 < 0.5 ? rw : hash2(floor(cell / cs) * 1.731 + blk * 3.1 + lod0 * 7.0);
+      // (on a dark floor the odd lit window stays a single light: spread evenly it painted whole
+      // dark towers a flat grey)
+      fr0 = n < 1.5 ? mix(step(h, 0.04 * cs.x) / cs.x, 0.8, floorOn) : clamp(occ + (h - 0.5) * 3.4 * sqrt(0.5776 * pF * (1.0 - pF) / n + 0.0384 / (n * cs.x)), 0.0, 1.0);
       vec2 cs1 = vec2(exp2(lod0 + 1.0), exp2(lod0));
       float n1 = cs1.y;
       float h1 = hash2(floor(cell / cs1) * 1.731 + blk * 3.1 + (lod0 + 1.0) * 7.0);
-      fr1 = n1 < 1.5 ? mix(0.04, 0.8, floorOn) : clamp(occ + (h1 - 0.5) * 3.4 * 0.76 * sqrt(pF * (1.0 - pF) / n1), 0.0, 1.0);
+      fr1 = n1 < 1.5 ? mix(step(h1, 0.04 * cs1.x) / cs1.x, 0.8, floorOn) : clamp(occ + (h1 - 0.5) * 3.4 * sqrt(0.5776 * pF * (1.0 - pF) / n1 + 0.0384 / (n1 * cs1.x)), 0.0, 1.0);
     }
     float frac = mix(fr0, fr1, lodT);
     float avg = smoothstep(0.3, 0.8, fpx);
@@ -682,9 +747,13 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     // where the facade photo shows its windows, light those instead of the
     // drawn grid (which floor / bay is lit still comes from the grid cells)
     one = mix(one, Lw * fr.x * lit * bright, fr.y);
-    vec3 mean = Lw * (4.0 * halfWin.x * halfWin.y) * frac * 0.95;
+    float cover = 4.0 * halfWin.x * halfWin.y;
+    #ifdef GLASS_MAP
+    cover = mix(cover, share, known);
+    #endif
+    vec3 mean = Lw * cover * frac * 0.95;
     // dark glass / glazed facades show more lit interior than pale masonry
-    float glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA));
+    float glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA) * (1.0 - known));
     L += mix(one, mean, avg) * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;
   }
 
@@ -731,6 +800,7 @@ export class CityLightsEffect extends Effect {
         ['albedoBuffer', new Uniform(null)],
         ['lightMap', new Uniform(null)],
         ['bridgeMap', new Uniform(null)],
+        ['waterMap', new Uniform(null)],
         ['projInv', new Uniform(new Matrix4())],
         ['projMat', new Uniform(new Matrix4())],
         ['viewToEnu', new Uniform(new Matrix3())],
@@ -754,6 +824,9 @@ export class CityLightsEffect extends Effect {
         ['fillColor', new Uniform(new Vector3(1, 0.85, 0.65))],
         ['pxAngle', new Uniform(0.001)],
         ['frameHeight', new Uniform(720)],
+        ['glassMap', new Uniform(null)],
+        ['glassPanes', new Uniform(null)],
+        ['glassOn', new Uniform(0)],
       ]),
     })
   }
@@ -765,7 +838,17 @@ export class CityLightsEffect extends Effect {
     t.minFilter = LinearFilter; t.magFilter = LinearFilter
     return t
   })()
+  /** test, dev server only: the windows found by the window model (src/dev/glassMarks.ts), or none */
+  useGlass(g: { map: Texture; panes: Texture } | null): void {
+    if ((g != null) !== this.defines.has('GLASS_MAP')) {
+      if (g != null) this.defines.set('GLASS_MAP', '1'); else this.defines.delete('GLASS_MAP')
+      this.setChanged()
+    }
+    this.set('glassMap', g?.map ?? null); this.set('glassPanes', g?.panes ?? null); this.set('glassOn', g != null ? 1 : 0)
+  }
+
   private groundKey = ''
+  private groundMoves = 0
   private groundFrame = 0
   private groundSeeded = false
   private urbanFar = 0
@@ -778,7 +861,9 @@ export class CityLightsEffect extends Effect {
   private updateGround(net: Network, version: number, fallbackZ: number): boolean {
     let sampled = 0
     for (const r of net.roads) sampled += r.sampled
-    const key = `${version}:${sampled}`
+    // re-measured heights count too, but not in the middle of an export: the lights must not shift during a shot
+    if (!runtime.exportMode || runtime.groundSnap) this.groundMoves = groundStatus.moves ?? 0
+    const key = `${version}:${sampled}:${this.groundMoves}`
     if (key === this.groundKey) return true
     if (sampled === 0) return false
     const fresh = !this.groundKey.startsWith(`${version}:`) || this.groundTarget == null
@@ -836,7 +921,7 @@ export class CityLightsEffect extends Effect {
     for (let k = 0; k < g.length; k++) {
       const cur = this.groundData[k * 4], d = g[k] - cur
       if (d === 0) continue
-      this.groundData[k * 4] = Math.abs(d) < 0.05 ? g[k] : cur + d * 0.06
+      this.groundData[k * 4] = runtime.groundSnap || Math.abs(d) < 0.05 ? g[k] : cur + d * 0.06
       moved = true
     }
     if (moved) this.groundTex.needsUpdate = true
@@ -889,7 +974,7 @@ export class CityLightsEffect extends Effect {
     if (Math.abs(gNow - this.u<number>('groundZ')) > 25 || !this.groundSeeded) { this.set('groundZ', gNow); this.groundSeeded = true }
     let groundOn = false
     if (net != null) {
-      if (this.groundFrame++ % 30 === 0 || this.groundKey === '') groundOn = this.updateGround(net, cityNet.version, this.u<number>('groundZ'))
+      if (this.groundFrame++ % (runtime.groundSnap ? 6 : 30) === 0 || this.groundKey === '') groundOn = this.updateGround(net, cityNet.version, this.u<number>('groundZ'))
       else groundOn = this.groundKey.startsWith(`${cityNet.version}:`)
     }
     if (groundOn) this.easeGround()
@@ -906,9 +991,11 @@ export class CityLightsEffect extends Effect {
       const lonRef = Math.floor(net.lon0 * 10) / 10, latRef = Math.floor(net.lat0 * 10) / 10
       this.u<Vector2>('patOff').set((net.lon0 - lonRef) * DEG_R * 6378137 * Math.cos(latRef * DEG_R), (net.lat0 - latRef) * DEG_R * 6378137)
     }
-    this.u<Vector4>('mapRect').set(0, 0, MAP_HALF, hasMap ? 1 : 0)
+    const wl = hasMap ? waterLevel(net, cityNet.enuToWorld) : null
+    this.u<Vector4>('mapRect').set(wl?.[0] ?? 0, wl?.[1] ?? 0, MAP_HALF, hasMap ? 1 : 0)
     this.set('lightMap', this.map.target.texture)
     this.set('bridgeMap', this.map.bridgeMap.texture)
+    this.set('waterMap', this.map.waterMap.texture)
     this.set('normalBuffer', o.normalBuffer)
     this.set('albedoBuffer', o.albedoBuffer)
     // no road network yet (still loading, or offline): no city lights rather

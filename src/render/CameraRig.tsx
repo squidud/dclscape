@@ -450,7 +450,7 @@ export const CameraRig: FC = () => {
         runtime.angVel.pitch = (sgn * _dq.x / sinH) * w / dt
       } else { runtime.angVel.yaw = 0; runtime.angVel.pitch = 0 }
       _prevQ.copy(camera.quaternion)
-    }
+    } else if (avDt < -1e-5) _prevQ.copy(camera.quaternion) // shot time went back (an export's next shutter interval): measure from here, keep the speed
 
     // --- height above ground (HUD + terrain avoidance) ------------------------
     if (runtime.frameCounter % (flying ? 4 : 15) === 0 && runtime.tiles != null && regionSees(_rp.copy(rig.position).addScaledVector(up, -Math.max(1, runtime.agl)))) {

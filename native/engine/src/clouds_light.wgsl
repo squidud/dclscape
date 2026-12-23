@@ -247,6 +247,14 @@ fn c_pre(camera: vec3<f32>, dir: vec3<f32>, scene_dist: f32) -> CloudPre {
   return CloudPre(nf, snf, hnf, nf.x * dir + camera, ig, is);
 }
 
+// the light shafts of one sub-frame: marches with evenly spread jitter, averaged
+fn c_shadow_length(origin: vec3<f32>, dir: vec3<f32>, near_far: vec2<f32>, jitter: f32, frag: vec2<f32>) -> f32 {
+  let n = max(1, i32(at.cloud.y));
+  var sum = 0.0;
+  for (var k = 0; k < n; k++) { sum += c_march_shadow_length(origin, dir, near_far, fract(jitter + f32(k) / f32(n)), frag); }
+  return sum / f32(n);
+}
+
 struct CloudOut { color: vec4<f32>, shadow_length: f32 }
 
 // clouds.frag main(); `camera` ECEF + correction (m), `mip`/`turb_lod` from the caller's
@@ -271,7 +279,7 @@ fn clouds_pixel(camera: vec3<f32>, dir: vec3<f32>, pre: CloudPre, mip_in: f32, t
       let front = pre.near_far.x + cm.front;
       snf.y = mix(snf.y, min(front, snf.y), color.a);
       if (all(snf >= vec2<f32>(0.0))) {
-        sl = c_march_shadow_length(snf.x * dir + camera, dir, snf, stbn, frag);
+        sl = c_shadow_length(snf.x * dir + camera, dir, snf, stbn, frag);
       }
       hnf.y = mix(hnf.y, min(front, hnf.y), color.a);
       let front_pos = camera + front * dir;
@@ -281,7 +289,7 @@ fn clouds_pixel(camera: vec3<f32>, dir: vec3<f32>, pre: CloudPre, mip_in: f32, t
   }
   if (!hit) {
     if (all(snf >= vec2<f32>(0.0))) {
-      sl = c_march_shadow_length(snf.x * dir + camera, dir, snf, stbn, frag);
+      sl = c_shadow_length(snf.x * dir + camera, dir, snf, stbn, frag);
     }
   }
   let haze = c_haze(cu.heights.w * dir + camera, dir, hnf.y - hnf.x, cos_theta, sl, ground_irr);

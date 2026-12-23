@@ -1,5 +1,8 @@
 import react from '@vitejs/plugin-react'
+import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import { patchAerialPerspective, patchAtmosphere } from './atmospherePatch.ts'
 
@@ -7,9 +10,12 @@ import { patchAerialPerspective, patchAtmosphere } from './atmospherePatch.ts'
 // Applied to the production build (transform) and to Vite's dev pre-bundle (esbuild).
 const ATMOS_FILE = /@takram[\\/]three-atmosphere[\\/]build[\\/].*\.js$/
 
+// Vite keeps its pre-bundle until the plugins' names change: with the patch's own hash in the name, an edited patch is picked up
+const PATCH_ID = createHash('sha1').update(readFileSync(new URL('./atmospherePatch.ts', import.meta.url))).digest('hex').slice(0, 8)
+
 function atmospherePatch(): Plugin {
   return {
-    name: 'dclscape-atmosphere-patch',
+    name: `dclscape-atmosphere-patch-${PATCH_ID}`,
     enforce: 'pre',
     transform(code, id) {
       if (!ATMOS_FILE.test(id.split('?')[0])) return null
@@ -65,10 +71,28 @@ function osmDevStore(): Plugin {
   }
 }
 
+// TEST ONLY: the small window model for the building reflections (src/dev/glassMarks.ts), kept outside
+// the repo in ~/.dclscape/glassmodel. Dev server only, so a build can never contain it.
+function glassModelFiles(): Plugin {
+  return {
+    name: 'dclscape-glass-model',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/__glass', (req, res) => {
+        const name = (req.url ?? '').replace(/^\/+/, '').split('?')[0]
+        try {
+          if (!/^[SML]\.(json|bin)$/.test(name)) throw new Error('no such file')
+          res.end(readFileSync(join(homedir(), '.dclscape', 'glassmodel', name)))
+        } catch { res.statusCode = 404; res.end() }
+      })
+    },
+  }
+}
+
 const APP_VERSION = (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }).version
 
 export default defineConfig({
-  plugins: [atmospherePatch(), react(), osmDevStore()],
+  plugins: [atmospherePatch(), react(), osmDevStore(), glassModelFiles()],
   define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
   optimizeDeps: {
     esbuildOptions: {

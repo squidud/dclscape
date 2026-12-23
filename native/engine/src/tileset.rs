@@ -187,8 +187,11 @@ pub struct CamInfo {
     /// geometric error over distance times this = error in pixels: (2 tan(vfov/2)) / height_full
     pub sse_den: f64,
     pub planes: [DVec4; 6],
-    /// orthographic camera: metres per pixel (error = geometric error / this); 0 = perspective
+    /// orthographic camera (sun shadows): metres per pixel (error = geometric error / this); 0 = perspective.
+    /// It decides only where no perspective camera looks
     pub ortho_px: f64,
+    /// tiles whose geometric error (m) is no more than this are fine enough for this camera at any distance
+    pub enough: f64,
 }
 
 pub struct Tree {
@@ -368,17 +371,21 @@ impl Tree {
             let obb = n.obb();
             let mut in_view = false;
             let mut err: f64 = 0.0;
+            let (mut seen, mut ortho) = (false, 0.0f64);
             for c in cams {
                 if obb.in_frustum(&c.planes) {
                     in_view = true;
                     let d = obb.distance_to(c.position);
-                    let e = if c.ortho_px > 0.0 { n.geometric_error as f64 / c.ortho_px } else if d == 0.0 { f64::INFINITY } else { n.geometric_error as f64 / (d * c.sse_den) };
-                    err = err.max(e);
+                    if c.ortho_px > 0.0 { ortho = ortho.max(n.geometric_error as f64 / c.ortho_px); continue; }
+                    seen = true;
+                    let e = if d == 0.0 { f64::INFINITY } else { n.geometric_error as f64 / (d * c.sse_den) };
+                    if n.geometric_error as f64 > c.enough { err = err.max(e); }
                 }
             }
             if !in_view {
                 continue;
             }
+            if !seen { err = ortho; }
             if n.kind == Kind::Json {
                 match n.state {
                     State::Ready => self.push_children(i, &mut stack),

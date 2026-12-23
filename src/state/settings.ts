@@ -27,6 +27,14 @@ export interface AppSettings {
   confirmDelete: boolean
   /** desktop: look for a new version on start */
   checkUpdates: boolean
+  /** say so when a place has no 3D buildings on the map */
+  coverageAlert: boolean
+  /** test, dev server only: the window model finds the glass for building reflections (src/dev/glassMarks.ts) */
+  glassModel: boolean
+  /** test, dev server only: show what it found in red */
+  glassModelShow: boolean
+  /** test, dev server only: light the windows it found at night */
+  glassLights: boolean
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -39,6 +47,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   units: 'metric',
   confirmDelete: true,
   checkUpdates: true,
+  coverageAlert: true,
+  glassModel: true,
+  glassModelShow: false,
+  glassLights: true,
 }
 
 interface SettingsStore extends AppSettings {

@@ -10,10 +10,10 @@ import { FloatType, HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNorm
 import { CameraPass } from './CameraPass'
 import { DofPass } from './DofPass'
 import { GlarePass } from './GlarePass'
-import { PrecipPass } from './PrecipPass'
+import { PrecipPass, lightVisibilityM } from './PrecipPass'
 import { PreExposureEffect, preExposureFor } from './PreExposure'
 import { CityLightsEffect, UnlitCopyPass, cityNet } from './CityLights'
-import { SunShadows } from './SunShadows'
+import { SunShadows, type ShadowTiles } from './SunShadows'
 import { WaterEffect, WaterMaskPass, type CloudShadowSource } from './WaterEffect'
 import { SnowEffect } from './SnowEffect'
 import { LightningPass } from './LightningPass'
@@ -24,6 +24,9 @@ import { coatingFor, computePSF, dirtTexture, dropletTexture, ghostTint } from '
 import { MeterPass } from './MeterPass'
 import { LIGHTING_MASK_LAYER } from './World'
 import { getState, useStore } from '../state/store'
+import { getSettings } from '../state/settings'
+import type { GlassMarksPass } from '../dev/glassMarks'
+import type { SkySource } from '../dev/glassSky'
 import { runtime } from '../state/runtime'
 import { RESOLUTIONS, getBody } from '../lib/bodies'
 import { getLens, hexToRgb, lensCa } from '../lib/lenses'
@@ -101,6 +104,20 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const water = useMemo(() => new WaterEffect(), [])
   const waterPass = useMemo(() => new EffectPass(camera, water), [camera, water])
   useEffect(() => () => { waterMask.dispose(); waterPass.dispose() }, [waterMask, waterPass])
+  // test, dev server only: the window model finds the glass (never in a build)
+  const [glassMarks, setGlassMarks] = useState<GlassMarksPass | null>(null)
+  useEffect(() => {
+    if (!import.meta.env.DEV) return
+    let pass: GlassMarksPass | null = null, gone = false
+    void import('../dev/glassMarks').then(m => {
+      if (gone) return
+      pass = new m.GlassMarksPass(camera)
+      ;(window as unknown as { __dclGlass?: GlassMarksPass }).__dclGlass = pass
+      runtime.glass = pass
+      setGlassMarks(pass)
+    })
+    return () => { gone = true; if (runtime.glass === pass) runtime.glass = null; pass?.dispose(); setGlassMarks(null) }
+  }, [camera])
   // fallen snow: whitens the tiles' colours before they are lit
   const snow = useMemo(() => new SnowEffect(), [])
   const snowPass = useMemo(() => new EffectPass(camera, snow), [camera, snow])
@@ -199,7 +216,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       const np = composer?.passes.find(ps => ps instanceof NormalPass) as (NormalPass & { renderTarget: WebGLRenderTarget }) | undefined
       const { east, north, up } = enu(camera.position)
       cameraEnu.makeBasis(east, north, up).setPosition(camera.position)
-      const visM = 80000 * Math.pow(1 - Math.min(0.97, v.haze ?? 0), 2) * (1 - 0.95 * (v.fog ?? 0)) * (1 - 0.7 * (v.rain ?? 0)) * (1 - 0.8 * (v.snow ?? 0)) + 800
+      const visM = lightVisibilityM(v)
       if (runtime.gl != null) cityLights.sync({
         renderer: runtime.gl, camera, cameraEnu, normalBuffer: np?.renderTarget.texture ?? null, albedoBuffer: debugView ? null : unlitCopy.target.texture, agl: runtime.agl,
         urban: cityNet.urban, strength: project.cityLights ?? 1, sunElevationDeg: runtime.sunElevation,
@@ -230,16 +247,27 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       waterMask.setCamera(camera as PerspectiveCamera)
       wm.normalBuffer.value = np?.renderTarget.texture ?? null
       ;(wm.upView.value as Vector3).copy(up).transformDirection(camera.matrixWorldInverse)
+      if (glassMarks != null) {
+        // (the lights need the windows too, from dusk on)
+        const lights = getSettings().glassLights && (project.cityLights ?? 1) > 0 && runtime.sunElevation < 6
+        glassMarks.mirrors = (v.glassReflect ?? 1) > 0
+        glassMarks.on = getSettings().glassModel && !debugView && (glassMarks.mirrors || lights)
+        cityLights.useGlass(glassMarks.ready && lights ? { map: glassMarks.target.texture, panes: glassMarks.panes } : null)
+        glassMarks.normals = np?.renderTarget.texture ?? null
+        glassMarks.sky = (composer?.passes.flatMap(ps => (ps as unknown as { effects?: { name: string }[] }).effects ?? []).find(e => e.name === 'AerialPerspectiveEffect') ?? null) as unknown as SkySource | null
+      }
       const sd = sunDirection.current
       const cov = v.coverage ?? 0
       const sunScale = (1 - 0.85 * Math.pow(cov, 1.6)) * (1 - 0.8 * (v.fog ?? 0)) * (1 - 0.6 * (v.rain ?? 0))
       const sc = runtime.sunColor
+      if (glassMarks != null) { glassMarks.weather.cloud = cov; glassMarks.weather.sun.set(sc.r, sc.g, sc.b).multiplyScalar(sunScale); glassMarks.weather.sunDir.copy(sd ?? up) }
       water.sync({
         camera, height: Math.max(1, gl.domElement.height), mask: waterMask.target.texture, wind: v.wind ?? 0.3,
         // wave phase: timeline time scaled by the speed (constant speed only; ramps would need integrating like the traffic clocks)
         time: t * (v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1,
         strength: (project.liveWater ?? true) && np != null ? 1 : 0,
         normalBuffer: debugView ? null : np?.renderTarget.texture ?? null, glass: v.glassReflect ?? 1,
+        glassMix: [v.glassGlint ?? 1, v.glassMirror ?? 1, v.glassFar ?? 1], glassMap: glassMarks?.ready === true ? { map: glassMarks.target.texture, sky: glassMarks.city.target.texture, toView: glassMarks.toView, gain: (1 - 0.7 * (v.fog ?? 0)) * (1 - 0.5 * (v.rain ?? 0)) * (1 - 0.35 * cov * cov) } : null, glassShow: getSettings().glassModelShow && !runtime.exportMode,
         sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
         shadow: (project.sunShadows ?? true) ? sunShadows.uniforms : null,
         clouds: cloudShadowSource(composerRef.current),
@@ -262,7 +290,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     // jump with it. Glide to a new cell's ground instead of stepping.
     {
       const cg = ecefToGeo(camera.position)
-      const gTarget = stableGround(cg.lon, cg.lat, cg.alt, runtime.agl, !runtime.exportMode) ?? cg.alt - Math.max(0, runtime.agl)
+      const gTarget = stableGround(cg.lon, cg.lat, cg.alt, runtime.agl, !runtime.exportMode || runtime.groundSnap, runtime.tilesBusy?.() === false) ?? cg.alt - Math.max(0, runtime.agl)
       const fs = fogState.current
       const step = runtime.exportMode ? 1 / Math.max(1, project.fps) : Math.min(0.1, delta)
       fs.ground = fs.ground == null || Math.abs(fs.ground - gTarget) > 300 ? gTarget : fs.ground + (gTarget - fs.ground) * Math.min(1, step * 0.7)
@@ -603,9 +631,9 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
           fx.setChanged()
         }
         if (want && runtime.tiles != null) {
-          // in exports every frame; in the preview, the wide map every third frame
-          sunShadows.track(runtime.tiles)
-          sunShadows.update(gl, [runtime.tiles.group], camera, sd, runtime.sunElevation, Math.max(30, runtime.agl), 1)
+          // height above the street (fogState), not above whichever roof is below: that jumps
+          const fs = fogState.current
+          sunShadows.update(gl, runtime.tiles as unknown as ShadowTiles, camera, sd, runtime.sunElevation, Math.max(30, fs.ground != null ? fs.camAlt - fs.ground : runtime.agl), 2 / ((camera as PerspectiveCamera).projectionMatrix.elements[5] * gl.domElement.height), runtime.exportMode)
         }
       }
     }
@@ -615,6 +643,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     <EffectComposer ref={composerRef} multisampling={0} enableNormalPass frameBufferType={FloatType}>
       <>
         {!debugView && <primitive object={waterMask} />}
+        {!debugView && glassMarks != null && <primitive object={glassMarks} />}
         <LightingMask selectionLayer={LIGHTING_MASK_LAYER} />
         {!debugView && <primitive object={snowPass} />}
         {!debugView && <primitive object={unlitCopy} />}

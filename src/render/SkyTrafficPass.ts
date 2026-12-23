@@ -77,7 +77,9 @@ void main() {
   vec2 o = (gl_PointCoord - 0.5) * spriteSize;
   vec2 t = max(vec2(0.0), 1.0 - abs(o) / sigma);
   float k = t.x * t.y / (sigma * sigma);
-  gl_FragColor = vec4(vRad * k, 0.0);
+  // capped ~14 stops above white: a train's headlight at night overflowed the half-float
+  // image, and the infinities came out of the later passes as black specks
+  gl_FragColor = vec4(min(vRad * k, vec3(2e4)), 0.0);
 }
 `
 
@@ -128,7 +130,7 @@ void main() {
     vec3 lit = mix(c.rgb, vec3(L), 0.6) * 2.4 * phase;
     c.rgb = mix(c.rgb, lit, s.a * contrailVis);
   }
-  c.rgb += s.rgb;
+  c.rgb = min(c.rgb + s.rgb, vec3(3e4));
   gl_FragColor = c;
 }
 `

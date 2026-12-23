@@ -14,9 +14,37 @@
 // and blend back to the original over a further band below, so steep rays
 // that really do end on the ground are untouched.
 
+// (Lengths in the shader are kilometres, its constant `m` is 1: limits below are in km. They used to be
+// written as metres, and this fix never reached anything closer than 1 km.)
+
 const ANCHOR = 'RadianceSpectrum GetSkyRadianceToPoint(\n'
 
+// Third fix, after sunset: the glow comes from high, sunlit air far away, while the air in front of a
+// near tower lies in the Earth's shadow. S(camera) - T * S(point) is then a small difference of large
+// sunset-red lookups, and its error tinted near towers red above the horizon and not below it (a hard
+// line across dark glass). dclNearHaze takes the near air's glow from a ray just below the horizon,
+// which ends on the ground and stays in that air, and scales it by the haze up to the point.
 const WRAPPER = /* glsl */ `
+void dclNearHaze(
+    const AtmosphereParameters atmosphere,
+    const TransmittanceTexture transmittance_texture,
+    const ReducedScatteringTexture scattering_texture,
+    const ReducedScatteringTexture single_mie_scattering_texture,
+    Position camera, const Direction up, const Direction h, const Length r, const Length d,
+    const Direction sun_direction, const DimensionlessSpectrum t, inout RadianceSpectrum l) {
+  float w = (1.0 - smoothstep(-0.02, 0.02, dot(up, sun_direction))) * (1.0 - smoothstep(8.0, 25.0, d));
+  if (w <= 0.0) return;
+  Length rl = max(r, atmosphere.bottom_radius + 0.2);
+  Number mu = -SafeSqrt(1.0 - (atmosphere.bottom_radius * atmosphere.bottom_radius) / (rl * rl)) - 0.03;
+  Position cam = up * rl;
+  Direction v = mu * up + SafeSqrt(1.0 - mu * mu) * h;
+  DimensionlessSpectrum tLow;
+  RadianceSpectrum low = GetSkyRadianceToPointRaw(atmosphere,
+      transmittance_texture, scattering_texture, single_mie_scattering_texture,
+      cam, cam + v * DistanceToBottomAtmosphereBoundary(atmosphere, rl, mu) * 0.999, 0.0, sun_direction, tLow);
+  l = mix(l, low * clamp((vec3(1.0) - t) / max(vec3(1.0) - tLow, vec3(1e-6)), 0.0, 1.0), w);
+}
+
 RadianceSpectrum GetSkyRadianceToPoint(
     const AtmosphereParameters atmosphere,
     const TransmittanceTexture transmittance_texture,
@@ -26,7 +54,7 @@ RadianceSpectrum GetSkyRadianceToPoint(
     const Direction sun_direction, out DimensionlessSpectrum transmittance) {
   Length r = length(camera);
   Length d = length(point - camera);
-  if (r >= atmosphere.top_radius || d < 1.0 * m) {
+  if (r >= atmosphere.top_radius || d < 0.001) {
     return GetSkyRadianceToPointRaw(atmosphere, transmittance_texture,
         scattering_texture, single_mie_scattering_texture,
         camera, point, shadow_length, sun_direction, transmittance);
@@ -41,19 +69,24 @@ RadianceSpectrum GetSkyRadianceToPoint(
   const Number band = 0.018;
   const Number blend = 0.012;
   Number muSky = muH + 0.006;
-  if (mu >= muSky || mu < muH - band - blend) {
-    return GetSkyRadianceToPointRaw(atmosphere, transmittance_texture,
-        scattering_texture, single_mie_scattering_texture,
-        camera, point, shadow_length, sun_direction, transmittance);
-  }
   vec3 h = v - mu * up;
   float hl = length(h);
   h = hl > 1e-6 ? h / hl : normalize(cross(up, vec3(0.0, 0.0, 1.0)));
+  if (mu >= muSky || mu < muH - band - blend) {
+    RadianceSpectrum l = GetSkyRadianceToPointRaw(atmosphere, transmittance_texture,
+        scattering_texture, single_mie_scattering_texture,
+        camera, point, shadow_length, sun_direction, transmittance);
+    if (mu >= muSky) dclNearHaze(atmosphere, transmittance_texture, scattering_texture,
+        single_mie_scattering_texture, camera, up, h, r, d, sun_direction, transmittance, l);
+    return l;
+  }
   Direction vSky = muSky * up + SafeSqrt(1.0 - muSky * muSky) * h;
   DimensionlessSpectrum tSky;
   RadianceSpectrum lSky = GetSkyRadianceToPointRaw(atmosphere,
       transmittance_texture, scattering_texture, single_mie_scattering_texture,
       camera, camera + vSky * d, shadow_length, sun_direction, tSky);
+  dclNearHaze(atmosphere, transmittance_texture, scattering_texture,
+      single_mie_scattering_texture, camera, up, h, r, d, sun_direction, tSky, lSky);
   Number k = smoothstep(muH - band - blend, muH - band, mu);
   if (k >= 1.0) {
     transmittance = tSky;
@@ -78,7 +111,10 @@ const NEXT = '\nIrradianceSpectrum GetSunAndSkyIrradiance('
 // ray's in-scatter from the one camera lookup and scale it by the share of the
 // ray's extinction before the point, (1 − T(d)) / (1 − T(ground)). Exact when
 // the point is the ground itself; within a few per cent for buildings seen from
-// a low camera. Blended back to the original above 2–5 km altitude.
+// a low camera.
+// Under clouds (shadow_length > 0) the last stretch of the ray gets no direct sun: single
+// scattering counts only up to there, as in the original for sky rays. Without it near walls
+// were hazier below the horizon than above it: a hard line across them.
 const KEEP_AT = '  IrradianceSpectrum single_mie_scattering_p;\n  IrradianceSpectrum scattering_p = GetCombinedScattering('
 const KEEP = '  IrradianceSpectrum dcl_S = scattering;\n  IrradianceSpectrum dcl_M = single_mie_scattering;\n'
 const OVERRIDE_AT = '  // Hack to avoid rendering artifacts when the sun is below the horizon.'
@@ -86,9 +122,14 @@ const OVERRIDE = /* glsl */ `  if (ray_r_mu_intersects_ground) {
     Length dcl_dg = DistanceToBottomAtmosphereBoundary(atmosphere, r, mu);
     DimensionlessSpectrum dcl_Tg = GetTransmittance(atmosphere, transmittance_texture, r, mu, dcl_dg, true);
     vec3 dcl_k = clamp((vec3(1.0) - transmittance) / max(vec3(1.0) - dcl_Tg, vec3(1e-6)), 0.0, 1.0);
-    float dcl_w = 1.0 - smoothstep(2000.0 * m, 5000.0 * m, r - atmosphere.bottom_radius);
-    scattering = mix(scattering, dcl_S * dcl_k, dcl_w);
-    single_mie_scattering = mix(single_mie_scattering, dcl_M * dcl_k, dcl_w);
+    vec3 dcl_ks = clamp((vec3(1.0) - shadow_transmittance) / max(vec3(1.0) - dcl_Tg, vec3(1e-6)), 0.0, 1.0);
+    #ifdef HAS_HIGHER_ORDER_SCATTERING_TEXTURE
+    vec3 dcl_L = (dcl_S - higher_order_scattering) * dcl_ks + higher_order_scattering * dcl_k;
+    #else
+    vec3 dcl_L = dcl_S * dcl_ks;
+    #endif
+    scattering = dcl_L;
+    single_mie_scattering = dcl_M * dcl_ks;
   }
 `
 
@@ -125,17 +166,18 @@ uniform sampler2D dclShadow; // near map on the left half, far on the right
 uniform mat4 dclShadowView0;
 uniform mat4 dclShadowView1;
 uniform vec2 dclShadowRadius;
+uniform vec4 dclShadowShift;
 uniform float dclShadowTexel;
 uniform float dclShadowOn;
 uniform float dclShadowDebug; // dev: 1 shows sun visibility (red) and n·l (green)
 
-// 1 lit, 0 shadowed, -1 outside this map
-float dclCascade(float slot, mat4 toSun, float radius, vec3 viewPos, vec3 viewNormal, float slopeK) {
+// x: 1 lit, 0 shadowed; y: how much this map counts here (0 outside, 1 well inside)
+vec2 dclCascade(float slot, mat4 toSun, float radius, vec2 shift, vec3 viewPos, vec3 viewNormal, float slopeK) {
   float texel = 2.0 * radius * dclShadowTexel;
   // push the receiver off its surface along the normal: no self-shadow acne
   vec3 q = (toSun * vec4(viewPos + viewNormal * texel * 1.5, 1.0)).xyz;
   vec2 st = q.xy / (2.0 * radius) + 0.5;
-  if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) return -1.0;
+  if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) return vec2(1.0, 0.0);
   float d = -q.z;
   // slope-scaled: at a grazing sun one texel spans tan(angle) texels of depth
   float bias = texel * (0.75 + 1.5 * slopeK) + 0.2;
@@ -147,18 +189,22 @@ float dclCascade(float slot, mat4 toSun, float radius, vec3 viewPos, vec3 viewNo
       lit += (o <= 0.0 || d - bias <= o) ? 1.0 : 0.0;
     }
   }
-  // fade out towards the map's edge so the hand-over is soft
-  float edge = smoothstep(0.5, 0.42, max(abs(st.x - 0.5), abs(st.y - 0.5)));
-  return mix(1.0, lit / 9.0, edge);
+  return vec2(lit / 9.0, smoothstep(0.465, 0.38, max(abs(st.x - 0.5 - shift.x), abs(st.y - 0.5 - shift.y))));
 }
 
 float dclSunVisibility(vec3 viewPos, vec3 viewNormal, float nl) {
   if (dclShadowOn <= 0.0) return 1.0;
   float c = clamp(abs(nl), 0.05, 1.0);
   float slopeK = min(sqrt(1.0 - c * c) / c, 12.0);
-  float v = dclCascade(0.0, dclShadowView0, dclShadowRadius.x, viewPos, viewNormal, slopeK);
-  if (v < 0.0) v = dclCascade(1.0, dclShadowView1, dclShadowRadius.y, viewPos, viewNormal, slopeK);
-  return v < 0.0 ? 1.0 : mix(1.0, v, dclShadowOn);
+  // the sharp map blends into the wide one, and the wide one into no shadow at its far edge. (Each
+  // used to fade to lit at its own edge: a band without shadows around the sharp map, moving with the camera.)
+  vec2 n = dclCascade(0.0, dclShadowView0, dclShadowRadius.x, dclShadowShift.xy, viewPos, viewNormal, slopeK);
+  float v = n.x;
+  if (n.y < 1.0) {
+    vec2 f = dclCascade(1.0, dclShadowView1, dclShadowRadius.y, dclShadowShift.zw, viewPos, viewNormal, slopeK);
+    v = mix(mix(1.0, f.x, f.y), n.x, n.y);
+  }
+  return mix(1.0, v, dclShadowOn);
 }
 #endif
 
@@ -175,10 +221,18 @@ const AP_APPLY = `  #ifdef DCL_SUN_SHADOW
   #endif
 `
 
+// Vehicles are lit when they are drawn and carry alpha 0.25 (GroundTraffic.tsx MARK_LIT): keep them as they are.
+const AP_MASK_AT = '  float lightingMask = texture(lightingMaskBuffer, uv).LIGHTING_MASK_CHANNEL_;\n'
+const AP_MASK = '  if (abs(inputColor.a - 0.25) < 0.02) lightingMask = 0.0;\n'
+const AP_OUT_AT = '  outputColor = vec4(radiance, inputColor.a);\n'
+const AP_OUT = '  outputColor = vec4(radiance, abs(inputColor.a - 0.25) < 0.02 ? 1.0 : inputColor.a);\n'
+
 export function patchAerialPerspective(code: string): string | null {
   if (!code.includes(AP_SUN_AT) || code.includes('dclSunVisibility')) return null
   let out = code.replace(AP_SUN_AT, AP_SUN)
   out = before(out, AP_FUNCS_AT, AP_FUNCS)
+  for (const a of [AP_MASK_AT, AP_OUT_AT]) if (out.split(a).length !== 2) throw new Error('atmospherePatch: vehicle-mark anchor missing or not unique; takram changed, re-check the patch')
+  out = out.replace(AP_MASK_AT, AP_MASK_AT + AP_MASK).replace(AP_OUT_AT, AP_OUT)
   const i = out.indexOf(AP_APPLY_AT)
   if (i < 0 || out.indexOf(AP_APPLY_AT, i + 1) >= 0) throw new Error('atmospherePatch: sun-shadow anchor missing or not unique; takram changed, re-check the patch')
   return out.slice(0, i + AP_APPLY_AT.length) + AP_APPLY + out.slice(i + AP_APPLY_AT.length)

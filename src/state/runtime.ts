@@ -1,11 +1,24 @@
 // Mutable per-frame state shared between the render loop and the HUD.
 // Deliberately outside React/zustand: it changes 60 times a second.
 
-import { Color, type Box3, type PerspectiveCamera, type Scene, type Vector3, type WebGLRenderer } from 'three'
+import { Color, type Box3, type Matrix4, type PerspectiveCamera, type Scene, type Vector3, type WebGLRenderer } from 'three'
 import type { TilesRenderer } from '3d-tiles-renderer'
 import type { EffectComposer } from 'postprocessing'
 import type { ExposureResult } from '../lib/exposure'
 import type { ParamValues } from '../lib/timeline'
+
+/** test, dev server only: the windows found by the window model, kept for an export (src/dev/glassMarks.ts) */
+export interface GlassRecord {
+  on: boolean
+  record: () => void
+  keep: (step: () => void, ms: number, stop: () => void) => Promise<void>
+  play: (frame: number, gl: WebGLRenderer) => Promise<void>
+  recorded: () => {
+    looks: { at: Vector3; f: Vector3; glass: Uint8Array; geo: Uint8Array; panes: Uint8Array }[]
+    mirrors: ({ image: Blob; scale: number } | null)[]; mapToWorld: Matrix4
+  } | null
+  stop: () => void
+}
 
 export interface Runtime {
   values: ParamValues // evaluated at current time
@@ -32,6 +45,8 @@ export interface Runtime {
   rig: PerspectiveCamera | null
   composer: EffectComposer | null
   tiles: TilesRenderer | null
+  /** null in released versions */
+  glass: GlassRecord | null
   advance: ((timestamp: number) => void) | null
   lastAppliedTime: number
   forceApply: boolean
@@ -75,12 +90,14 @@ export interface Runtime {
   splatSamples: Vector3[]
   splatColors: [number, number, number][]
   exportTime: number
+  /** an export is waiting for the road heights to settle: the lights' ground map takes new heights at once instead of easing */
+  groundSnap: boolean
   tilesBusy: () => boolean
   frameCounter: number
   attribution: string
   /** OpenStreetMap credit while ground traffic uses OSM data */
   osmCredit: string
-  /** ground traffic is on and has a network (vehicles need the lighting mask) */
+  /** ground traffic is on and has a network */
   groundTraffic: boolean
   listeners: Set<() => void>
 }
@@ -106,6 +123,7 @@ export const runtime: Runtime = {
   rig: null,
   composer: null,
   tiles: null,
+  glass: null,
   advance: null,
   lastAppliedTime: -1,
   forceApply: true,
@@ -129,6 +147,7 @@ export const runtime: Runtime = {
   splatSamples: [],
   splatColors: [],
   exportTime: 0,
+  groundSnap: false,
   tilesBusy: () => false,
   frameCounter: 0,
   attribution: '',

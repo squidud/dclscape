@@ -84,13 +84,13 @@ fn tex(device: &wgpu::Device, w: u32, h: u32, label: &str, extra: wgpu::TextureU
 }
 
 /// a three.js PerspectiveCamera's GL projection (near 1 m, far 1e7 m: only clip z sees them)
-pub fn gl_projection(vfov: f64, aspect: f64) -> DMat4 {
+pub fn gl_projection(lens: crate::gpu::Lens, aspect: f64) -> DMat4 {
     let (n, fr) = (1.0f64, 1.0e7f64);
-    let tv = (vfov * 0.5).tan();
+    let tv = (lens.vfov * 0.5).tan();
     DMat4::from_cols_array(&[
         1.0 / (aspect * tv), 0.0, 0.0, 0.0,
         0.0, 1.0 / tv, 0.0, 0.0,
-        0.0, 0.0, -(fr + n) / (fr - n), -1.0,
+        lens.shift[0], lens.shift[1], -(fr + n) / (fr - n), -1.0,
         0.0, 0.0, -2.0 * fr * n / (fr - n), 0.0,
     ])
 }
@@ -168,7 +168,7 @@ impl Precip {
 
     /// `frame` the averaged frame, `vz` its view distances; `cam` the camera -> tileset frame
     #[allow(clippy::too_many_arguments)]
-    pub fn run(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, frame: &wgpu::TextureView, vz: &wgpu::TextureView, cam: &DMat4, vfov: f64, w: u32, h: u32, p: &PrecipJob) {
+    pub fn run(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, frame: &wgpu::TextureView, vz: &wgpu::TextureView, cam: &DMat4, lens: crate::gpu::Lens, w: u32, h: u32, p: &PrecipJob) {
         let snow = p.snow > p.rain;
         let amount = p.rain.max(p.snow);
         let fall = if snow { 1.0 } else { 6.5 };
@@ -180,15 +180,8 @@ impl Precip {
         let flake_d = 0.003 + 0.004 * amount;
         let flakes_per_m3 = if snow { 3.912 / snow_vis_base } else { 0.0 } / (std::f64::consts::PI * flake_d * flake_d) * flakes_k;
         // the camera's GL projection (three PerspectiveCamera; near/far only reach clip z)
-        let (n, fr) = (1.0f64, 1.0e7f64);
-        let tv = (vfov * 0.5).tan();
-        let aspect = w as f64 / h as f64;
-        let proj = DMat4::from_cols_array(&[
-            1.0 / (aspect * tv), 0.0, 0.0, 0.0,
-            0.0, 1.0 / tv, 0.0, 0.0,
-            0.0, 0.0, -(fr + n) / (fr - n), -1.0,
-            0.0, 0.0, -2.0 * fr * n / (fr - n), 0.0,
-        ]);
+        let tv = (lens.vfov * 0.5).tan();
+        let proj = gl_projection(lens, w as f64 / h as f64);
         let cam_rot = DMat3::from_cols(cam.x_axis.truncate().normalize(), cam.y_axis.truncate().normalize(), cam.z_axis.truncate().normalize());
         let basis = if p.enu_basis.len() == 9 { DMat3::from_cols_slice(&p.enu_basis) } else { DMat3::IDENTITY };
         let e2v = cam_rot.transpose() * basis;

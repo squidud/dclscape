@@ -125,6 +125,9 @@ export const SettingsDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
 
           <section>
             <h3>Map access</h3>
+            <Field label="Say when a place has no 3D buildings" title="Some cities, such as Dubai, are only satellite images on plain terrain in Google's map.">
+              <Toggle value={s.coverageAlert} onChange={v => set({ coverageAlert: v })} />
+            </Field>
             <Field label="Google Maps API key">
               <SecretField value={source.googleKey} placeholder="Paste key" onApply={v => setSource(v === '' ? { googleKey: '' } : { googleKey: v, ...(source.type === 'ion' && source.ionToken === '' ? { type: 'google' } : {}) })} />
             </Field>

@@ -190,7 +190,11 @@ fn sky_dome() -> vec3<f32> {
   let around = textureLoad(env_tex, vec2<i32>(1, 0), 0).rgb;
   return mix(around * 3.0, sk.rgb, smoothstep(0.0, 0.08, sk.a));
 }
-fn r_hash(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453); }
+// whole-number hash of a cell: the same in the browser and the native engine (sin() of large numbers was not)
+fn r_hash(p: vec2<f32>) -> f32 {
+  let q = bitcast<vec2<u32>>(vec2<i32>(floor(p + 0.5))) * vec2<u32>(1597334673u, 3812015801u);
+  return f32((q.x ^ q.y) * 1597334673u) * 2.3283064e-10;
+}
 fn r_noise(p: vec2<f32>) -> f32 {
   let i = floor(p); let f = fract(p);
   let w = f * f * (3.0 - 2.0 * f);
@@ -219,9 +223,9 @@ fn rain_volume(col: vec3<f32>, env: vec3<f32>, uv: vec2<f32>, fc: vec2<f32>) -> 
   var Tacc = 1.0;
   var L = vec3<f32>(0.0);
   var tPrev = t0;
-  for (var i = 1; i <= 14; i++) {
-    var t = max(t0 * pow(r.dmax / t0, (f32(i) - 1.0 + jit) / 14.0), tPrev);
-    if (i == 14) { t = r.dmax; }
+  for (var i = 1; i <= 24; i++) {
+    var t = max(t0 * pow(r.dmax / t0, (f32(i) - 1.0 + jit) / 24.0), tPrev);
+    if (i == 24) { t = r.dmax; }
     let seg = t - tPrev;
     let tm = 0.5 * (t + tPrev);
     tPrev = t;

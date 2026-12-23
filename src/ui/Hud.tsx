@@ -11,6 +11,7 @@ import { formatShutter } from '../lib/exposure'
 import { ecefToGeo } from '../lib/geo'
 import { formatTimecode } from '../lib/timeline'
 import { useRuntime } from './RightPanel'
+import { useUi } from './live'
 import { getRig } from '../sim/rigs'
 import { placeSplatAt } from './LeftPanel'
 import { lifePointerDown } from './lifePlacement'
@@ -26,6 +27,7 @@ const raycaster = new Raycaster()
 // point (tap-to-focus, AF keeps tracking that spot), otherwise it pulls focus
 // to the clicked distance.
 export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
+  if ((e.target as Element).closest?.('.coverage-note') != null) return // a card over the picture, not the picture
   const st0 = getState()
   if (st0.ui.placeSplat && e.button === 0 && runtime.tiles != null) {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -77,10 +79,12 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
   st.setUI({ status: `Subject set · ${fmtHeight(g.alt)}` })
 }
 
+const Clock: FC<{ fps: number }> = ({ fps }) => <span>{formatTimecode(useStore(s => s.ui.time), fps)}</span>
+
 export const Hud: FC = () => {
   const rt = useRuntime()
   const p = useStore(s => s.project)
-  const ui = useStore(s => s.ui)
+  const ui = useUi()
   const lens = getLens(p.lensId, p.customLenses)
   const ex = rt.exposure
   const body = getBody(p.bodyId)
@@ -91,7 +95,7 @@ export const Hud: FC = () => {
     <div className="hud">
       <div className="hud-tl">
         <span className={`tally${ui.playing || ui.exporting ? ' live' : ''}`}><i />{ui.playing ? 'PLAY' : ui.exporting ? 'REC' : 'STBY'}</span>
-        <span>{formatTimecode(ui.time, p.fps)}</span>
+        <Clock fps={p.fps} />
         <span>{p.fps} fps</span>
       </div>
       <div className="hud-tr">
@@ -129,6 +133,7 @@ export const Hud: FC = () => {
         <div className="hud-loads">
           {ui.tilesPending > 0 && <TilesLoad pending={ui.tilesPending} peak={ui.tilesPeak} />}
           <GroundLoad />
+          {import.meta.env.DEV && <GlassLoad />}
         </div>
       )}
       {needsKey && (
@@ -138,6 +143,21 @@ export const Hud: FC = () => {
           <button className="primary" onClick={() => getState().setUI({ leftTab: 'source' })}>Open Source panel</button>
         </div>
       )}
+    </div>
+  )
+}
+
+/** Test, dev server only: walls whose windows the window model hasn't found yet (they have an even sheen until then). */
+const GlassLoad: FC = () => {
+  const s = (window as unknown as { __dclGlass?: { ready: boolean; stats: { looks: number; waiting: number } } }).__dclGlass
+  if (s?.ready !== true || s.stats.waiting < 3) return null
+  const { looks, waiting } = s.stats
+  return (
+    <div className="hud-load" title="Reflections sharpen into separate windows wall by wall, once the map there is sharp.">
+      <i className="spin" />
+      <span className="lbl">Finding windows</span>
+      <span className="bar"><span style={{ width: `${(looks / (looks + waiting) * 100).toFixed(0)}%` }} /></span>
+      <span className="pct">{waiting} walls left</span>
     </div>
   )
 }
@@ -174,12 +194,12 @@ const GroundLoad: FC = () => {
   }
   else if (g.state === 'loading') { label = 'Loading roads & city lights'; detail = 'OpenStreetMap · up to a minute' }
   else if (g.pending) { label = 'New area · roads & city lights'; detail = 'fetching shortly' }
-  else if (g.state === 'ready' && hFrac < 0.97 && g.hDone === 0) { label = 'Roads loaded'; detail = 'waiting for 3D tiles to place traffic' }
+  else if (g.state === 'ready' && hFrac < 0.97 && g.hDone === 0) { label = 'Roads loaded'; detail = runtime.groundTraffic ? 'waiting for 3D tiles to place traffic' : 'waiting for 3D tiles to place the street lights' }
   // the last few road points can stay unmeasured for a long time (a gap under a
   // bridge, a tile that never refines): from 99.5% on there is nothing left to watch,
   // and the chip sat at "100%" for good
-  else if (g.state === 'ready' && g.hDone < g.hTotal && hFrac < 0.995) { label = 'Placing traffic on the roads'; frac = hFrac }
-  else if (g.state === 'ready' && g.refining === true) { label = 'Settling traffic'; detail = 'finer 3D tiles arrived · road heights updating' }
+  else if (g.state === 'ready' && g.hDone < g.hTotal && hFrac < 0.995) { label = runtime.groundTraffic ? 'Placing traffic on the roads' : 'Placing the street lights'; frac = hFrac }
+  else if (g.state === 'ready' && g.refining === true) { label = runtime.groundTraffic ? 'Settling traffic' : 'Settling the street lights'; detail = 'finer 3D tiles arrived · road heights updating' }
   else return null
   return (
     <div className={`hud-load${err ? ' err' : ''}`} title={g.message}>

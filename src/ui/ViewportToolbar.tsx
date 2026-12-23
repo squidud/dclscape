@@ -4,12 +4,13 @@ import {
 } from 'lucide-react'
 
 import { useStore, type Overlay, type PreviewMode, type ViewMode } from '../state/store'
+import { useUi } from './live'
 
 interface Opt<T extends string> { value: T; label: string; icon: ReactNode; title: string }
 
 const MODES: Opt<PreviewMode>[] = [
   { value: 'final', label: 'Final', icon: <Sun size={14} />, title: 'Full render: physical sky, volumetric clouds, lens and sensor' },
-  { value: 'fast', label: 'Fast', icon: <Zap size={14} />, title: 'Lit, no volumetric clouds, cheaper lens blur — smooth editing' },
+  { value: 'fast', label: 'Fast', icon: <Zap size={14} />, title: 'Lit, no volumetric clouds or road and rail traffic, cheaper lens blur — smooth editing' },
   { value: 'unlit', label: 'Unlit', icon: <Box size={14} />, title: 'Raw scan albedo, no lighting or atmosphere' },
   { value: 'normals', label: 'Normals', icon: <Layers size={14} />, title: 'Surface normals' },
   { value: 'depth', label: 'Depth', icon: <Waves size={14} />, title: 'Distance from camera (log)' },
@@ -41,7 +42,7 @@ function Seg<T extends string>({ value, options, onChange, compact }: { value: T
 }
 
 export const ViewportToolbar: FC = () => {
-  const ui = useStore(s => s.ui)
+  const ui = useUi()
   const setUI = useStore(s => s.setUI)
   return (
     <div className="viewport-toolbar">

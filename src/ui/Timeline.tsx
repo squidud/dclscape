@@ -11,6 +11,7 @@ import { PARAMS, PARAM_MAP, evaluateTrack, formatTimecode, type Interp, type Key
 import { cameraKeyTimes, jumpToKey, keyCameraPose } from './RightPanel'
 import { runtime } from '../state/runtime'
 import { FlightPath } from './FlightPath'
+import { useLive, useUi } from './live'
 import { copyKeys, keyMenu, laneMenu, pasteKeys, trackMenu } from './menus'
 
 const NO_KEYS: Keyframe[] = []
@@ -33,8 +34,18 @@ function useWidth(ref: React.RefObject<HTMLElement | null>): number {
   return w
 }
 
+/** a mark at the playhead */
+const Head: FC<{ className: string; x: (t: number) => number }> = ({ className, x }) => <i className={className} style={{ left: x(useStore(s => s.ui.time)) }} />
+
+const Clock: FC<{ fps: number; duration: number }> = ({ fps, duration }) => <span className="tc">{formatTimecode(useStore(s => s.ui.time), fps)} / {formatTimecode(duration, fps)}</span>
+
+const KeyCamera: FC = () => {
+  const onCamKey = useStore(s => cameraKeyTimes().some(k => Math.abs(k - s.ui.time) < 0.55 / s.project.fps))
+  const off = useLive(() => runtime.poseOffKey) && onCamKey
+  return <button className={`keycam${onCamKey ? ' update' : ''}${off ? ' pending' : ''}`} onClick={keyCameraPose} title={onCamKey ? 'Overwrite the camera key at the playhead with the current view (K)' : 'Key camera pose at playhead (K)'}><Diamond size={11} fill="currentColor" /><span>{onCamKey ? 'Update' : 'Key'}<span className="lbl-long">{onCamKey ? ' Key' : ' Camera'}</span></span>{off && <i className="pending-dot" aria-label="view differs from key" />}</button>
+}
+
 const Ruler: FC<{ width: number; duration: number; x: (t: number) => number; onScrub: (t: number, free: boolean) => void }> = ({ width, duration, x, onScrub }) => {
-  const time = useStore(s => s.ui.time)
   const step = duration > 60 ? 10 : duration > 20 ? 5 : duration > 8 ? 1 : 0.5
   const ticks: number[] = []
   for (let t = 0; t <= duration + 1e-6; t += step) ticks.push(t)
@@ -51,7 +62,7 @@ const Ruler: FC<{ width: number; duration: number; x: (t: number) => number; onS
     <div className="ruler" style={{ width }} onPointerDown={scrub}
       onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) drag(e) }}>
       {ticks.map(t => <span key={t} style={{ left: x(t) }}>{t.toFixed(step < 1 ? 1 : 0)}s</span>)}
-      <i className="ruler-head" style={{ left: x(time) }} />
+      <Head className="ruler-head" x={x} />
     </div>
   )
 }
@@ -151,7 +162,7 @@ export const Timeline: FC = () => {
   const tracks = useStore(s => s.project.tracks)
   const duration = useStore(s => s.project.duration)
   const fps = useStore(s => s.project.fps)
-  const ui = useStore(s => s.ui)
+  const ui = useUi()
   const setUI = useStore(s => s.setUI)
   const areaRef = useRef<HTMLDivElement>(null)
   const width = Math.max(200, useWidth(areaRef) - LABEL_W - 16)
@@ -298,23 +309,21 @@ export const Timeline: FC = () => {
     laneMenu(e, Math.max(0, Math.min(duration, tFromX(e.clientX - r.left))), param)
   }
 
-  const onCamKey = cameraKeyTimes().some(k => Math.abs(k - ui.time) < 0.55 / fps)
-
   const curveParam = ui.selectedParam != null && tracks[ui.selectedParam] != null ? ui.selectedParam : animated[0]?.id
 
   return (
     <div className="timeline" ref={areaRef}>
       <div className="transport">
         <button onClick={() => setUI({ time: 0 })} title="Start (Home)" aria-label="Start"><SkipBack size={14} /></button>
-        <button onClick={() => setUI({ time: Math.max(0, ui.time - 1 / fps), playing: false })} title="Prev frame (,)" aria-label="Previous frame"><StepBack size={14} /></button>
+        <button onClick={() => setUI({ time: Math.max(0, getState().ui.time - 1 / fps), playing: false })} title="Prev frame (,)" aria-label="Previous frame"><StepBack size={14} /></button>
         <button className="play" onClick={() => setUI({ playing: !ui.playing })} title="Play/Pause (Space)" aria-label={ui.playing ? 'Pause' : 'Play'}>{ui.playing ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}</button>
-        <button onClick={() => setUI({ time: Math.min(duration, ui.time + 1 / fps), playing: false })} title="Next frame (.)" aria-label="Next frame"><StepForward size={14} /></button>
+        <button onClick={() => setUI({ time: Math.min(duration, getState().ui.time + 1 / fps), playing: false })} title="Next frame (.)" aria-label="Next frame"><StepForward size={14} /></button>
         <button onClick={() => setUI({ time: duration })} title="End" aria-label="End"><SkipForward size={14} /></button>
         <button className={ui.loop ? 'on' : ''} onClick={() => setUI({ loop: !ui.loop })} title="Loop" aria-label="Loop"><Repeat size={14} /></button>
-        <span className="tc">{formatTimecode(ui.time, fps)} / {formatTimecode(duration, fps)}</span>
+        <Clock fps={fps} duration={duration} />
         <span className="sep" />
         <button onClick={() => jumpToKey(-1)} title="Previous camera key (↓)" aria-label="Previous camera key"><ChevronLeft size={14} /><Diamond size={10} /></button>
-        <button className={`keycam${onCamKey ? ' update' : ''}${onCamKey && runtime.poseOffKey ? ' pending' : ''}`} onClick={keyCameraPose} title={onCamKey ? 'Overwrite the camera key at the playhead with the current view (K)' : 'Key camera pose at playhead (K)'}><Diamond size={11} fill="currentColor" /><span>{onCamKey ? 'Update' : 'Key'}<span className="lbl-long">{onCamKey ? ' Key' : ' Camera'}</span></span>{onCamKey && runtime.poseOffKey && <i className="pending-dot" aria-label="view differs from key" />}</button>
+        <KeyCamera />
         <button onClick={() => jumpToKey(1)} title="Next camera key (↑)" aria-label="Next camera key"><Diamond size={10} /><ChevronRight size={14} /></button>
         <button className={ui.autoKey ? 'on rec' : ''} onClick={() => setUI({ autoKey: !ui.autoKey })} title="Auto-key: record changes at the playhead"><Circle size={9} fill="currentColor" /> <span>Auto<span className="lbl-long">-key</span></span></button>
         <span className="sep" />
@@ -391,7 +400,7 @@ export const Timeline: FC = () => {
             )
           })}
           {marquee != null && <div className="marquee" style={{ left: Math.min(marquee.x0, marquee.x1), top: Math.min(marquee.y0, marquee.y1), width: Math.abs(marquee.x1 - marquee.x0), height: Math.abs(marquee.y1 - marquee.y0) }} />}
-          <div className="playhead" style={{ left: LABEL_W + x(ui.time) }} />
+          <Head className="playhead" x={t => LABEL_W + x(t)} />
         </div>
       ) : ui.timelineView === 'path' ? <FlightPath /> : (
         <div className="tracks curves-wrap">
@@ -404,7 +413,7 @@ export const Timeline: FC = () => {
           </div>
           <div className="curve-area">
             {curveParam != null ? <CurveView param={curveParam} width={width} height={150} x={x} tFromX={tFromX} /> : <div className="empty">Nothing animated yet.</div>}
-            <div className="playhead" style={{ left: x(ui.time) }} />
+            <Head className="playhead" x={x} />
           </div>
         </div>
       )}

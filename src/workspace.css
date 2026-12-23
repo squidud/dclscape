@@ -337,6 +337,8 @@ input:focus, select:focus { border-color: var(--line-2); box-shadow: 0 0 0 2px r
 .update-note .actions .spacer { flex: 1; }
 .update-note .actions .quiet { background: transparent; border-color: transparent; color: var(--muted); padding-inline: 6px; }
 .update-note .actions .quiet:hover:not(:disabled) { color: var(--text); background: var(--bg3); }
+/* over the picture, clear of the readouts */
+.coverage-note { position: absolute; right: auto; bottom: auto; left: 50%; top: 78px; translate: -50% 0; z-index: 20; width: min(340px, calc(100% - 28px)); }
 @keyframes update-in { from { opacity: 0; transform: translateY(8px); } }
 
 @media (max-width: 1350px) { .viewport-toolbar .vt-seg button span { display: none; } .topbar .loc-name { display: none; } }

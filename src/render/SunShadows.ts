@@ -13,12 +13,14 @@
 // from the ECEF origin, where float32 would lose the metre.
 
 import {
-  Color, DoubleSide, FloatType, Matrix4, NearestFilter, Object3D, OrthographicCamera, RedFormat, ShaderMaterial, Uniform, Vector2,
-  Vector3, WebGLRenderTarget, type Camera, type WebGLRenderer,
+  Color, DoubleSide, FloatType, Matrix4, Mesh, NearestFilter, Object3D, OrthographicCamera, RedFormat, Scene, ShaderMaterial, Sphere, Uniform, Vector2,
+  Vector3, Vector4, WebGLRenderTarget, type Camera, type WebGLRenderer,
 } from 'three'
 
 const SIZE = 2048
 const FAR_SCALE = 5
+/** texels a map moves at a time: 1/16 of its width */
+const STEP = 128
 
 const depthMaterial = new ShaderMaterial({
   // distance from the sun camera along the sun direction (view-space -z)
@@ -43,6 +45,81 @@ const depthMaterial = new ShaderMaterial({
 // which is already close to the 16 texture units a GPU guarantees.
 const atlas = new WebGLRenderTarget(SIZE * 2, SIZE, { type: FloatType, format: RedFormat, minFilter: NearestFilter, magFilter: NearestFilter, depthBuffer: true })
 
+/** what the shadows need of a loaded map tile (3d-tiles-renderer) */
+interface Tile {
+  children?: Tile[]
+  refine?: string
+  geometricError: number
+  internal?: { hasRenderableContent?: boolean; hasUnrenderableContent?: boolean }
+  engineData?: { scene?: Object3D | null; boundingVolume?: { getSphere: (s: Sphere) => void } | null }
+}
+export interface ShadowTiles {
+  group: Object3D
+  root?: Tile | null
+  errorTarget: number
+  hasCamera: (c: Camera) => boolean
+  setCamera: (c: Camera) => boolean
+  setResolution: (c: Camera, x: number, y: number) => boolean
+}
+
+const _sphere = new Sphere(), _v = new Vector3(), _m = new Matrix4()
+/** can stand in for its parent: loaded, or an empty node whose children are (one still waiting for its list of children is not) */
+const covers = (t: Tile): boolean => t.engineData?.scene != null || (t.internal?.hasRenderableContent !== true
+  && !(t.internal?.hasUnrenderableContent === true && (t.children ?? []).length === 0) && (t.children ?? []).every(covers))
+
+/**
+ * Stand-ins for the tiles' meshes, drawn into the shadow maps. The tiles' own group only holds what
+ * a camera sees right now: a building that left the picture took its shadow with it, so shadows came
+ * and went as the camera turned. Here every loaded tile the map covers casts, seen or not.
+ */
+class Casters {
+  readonly scene = new Scene()
+  private readonly made = new WeakMap<Object3D, { mesh: Mesh; local: Matrix4 }[]>()
+  constructor() { this.scene.matrixWorldAutoUpdate = false }
+
+  /** the finest loaded tiles inside this sun camera's box, but no finer than `minError` (m) */
+  pick(tiles: ShadowTiles, cam: OrthographicCamera, minError: number): Mesh[] {
+    const out: Mesh[] = [], world = tiles.group.matrixWorld, toSun = _m.multiplyMatrices(cam.matrixWorldInverse, world)
+    const outside = (t: Tile): boolean => {
+      const bv = t.engineData?.boundingVolume
+      if (bv == null) return false
+      bv.getSphere(_sphere)
+      if (!(_sphere.radius > 0)) return false
+      const c = _v.copy(_sphere.center).applyMatrix4(toSun), r = _sphere.radius
+      return Math.abs(c.x) > cam.right + r || Math.abs(c.y) > cam.top + r || -c.z < cam.near - r || -c.z > cam.far + r
+    }
+    const walk = (t: Tile): void => {
+      if (outside(t)) return
+      const own = t.engineData?.scene ?? null, kids = t.children ?? [], add = t.refine === 'ADD'
+      const deeper = kids.length > 0 && (own == null || add || (t.geometricError > minError && kids.every(covers)))
+      if (own != null && (!deeper || add)) for (const p of this.of(own)) { p.mesh.matrixWorld.multiplyMatrices(world, p.local); out.push(p.mesh) }
+      if (deeper) for (const k of kids) walk(k)
+    }
+    if (tiles.root != null) walk(tiles.root)
+    return out
+  }
+
+  private of(scene: Object3D): { mesh: Mesh; local: Matrix4 }[] {
+    let list = this.made.get(scene)
+    if (list == null) {
+      list = []
+      const go = (o: Object3D, parent: Matrix4 | null): void => {
+        if (o.matrixAutoUpdate) o.updateMatrix()
+        const local = parent == null ? o.matrix.clone() : new Matrix4().multiplyMatrices(parent, o.matrix)
+        if ((o as Mesh).isMesh) {
+          const mesh = new Mesh((o as Mesh).geometry, depthMaterial)
+          mesh.matrixAutoUpdate = false; mesh.matrixWorldAutoUpdate = false; mesh.frustumCulled = false
+          list!.push({ mesh, local })
+        }
+        for (const c of o.children) go(c, local)
+      }
+      go(scene, null)
+      this.made.set(scene, list)
+    }
+    return list
+  }
+}
+
 class Cascade {
   readonly slot: number
   constructor(slot: number) { this.slot = slot }
@@ -50,18 +127,32 @@ class Cascade {
   /** camera view space -> sun view space */
   readonly view = new Matrix4()
   radius = 1
+  /** where the map should be centred, from where it is (in map widths): the hand-over follows this, smoothly */
+  readonly shift = new Vector2()
+  /** what the map holds: drawn again only when the sun camera or the tiles change */
+  private drawn: Mesh[] = []
+  private readonly at = new Matrix4()
+  draws = 0
+  private idle = 0
 
-  render(gl: WebGLRenderer, objects: Object3D[], camera: Camera, center: Vector3, sun: Vector3, radius: number, height: number): void {
+  /** aim at `center`; `anchor`: a fixed point nearby that the texel grid hangs from */
+  aim(center: Vector3, anchor: Vector3, sun: Vector3, radius: number, height: number): void {
     this.radius = radius
-    // light-space basis; snap the centre to the texel grid so edges don't crawl
+    // light-space basis; snap the centre to the texel grid so edges don't crawl. The grid is measured
+    // from the anchor: from the Earth's centre, 6,400 km away, the sun's tiny turn as the camera moves
+    // east or west was enough to shift it
     const up = Math.abs(sun.z) < 0.9 ? new Vector3(0, 0, 1) : new Vector3(1, 0, 0)
     const right = new Vector3().crossVectors(up, sun).normalize()
     const top = new Vector3().crossVectors(sun, right)
-    const texel = 2 * radius / SIZE
-    const a = Math.round(center.dot(right) / texel) * texel
-    const b = Math.round(center.dot(top) / texel) * texel
-    const c = center.dot(sun)
-    const snapped = right.clone().multiplyScalar(a).addScaledVector(top, b).addScaledVector(sun, c)
+    const texel = 2 * radius / SIZE, d = center.clone().sub(anchor)
+    // it moves in whole steps of many texels, so it is drawn only now and then as the camera moves
+    const step = STEP * texel, x = d.dot(right), y = d.dot(top)
+    const a = Math.round(x / step) * step
+    const b = Math.round(y / step) * step
+    this.shift.set((x - a) / (2 * radius), (y - b) / (2 * radius))
+    // along the sun nothing shows, so it only has to be near enough: in steps, to draw the map less often
+    const c = Math.round(d.dot(sun) / 200) * 200
+    const snapped = anchor.clone().addScaledVector(right, a).addScaledVector(top, b).addScaledVector(sun, c)
     const cam = this.cam
     cam.left = -radius; cam.right = radius; cam.top = radius; cam.bottom = -radius
     cam.near = 1; cam.far = height * 2
@@ -70,8 +161,15 @@ class Cascade {
     cam.lookAt(snapped)
     cam.updateProjectionMatrix()
     cam.updateMatrixWorld(true)
-    this.view.multiplyMatrices(cam.matrixWorldInverse, camera.matrixWorld)
+  }
 
+  render(gl: WebGLRenderer, casters: Casters, tiles: ShadowTiles, minError: number, every: boolean): void {
+    // standing still, look for newly loaded tiles only now and then (exports: always)
+    const same = this.at.equals(this.cam.matrixWorld)
+    if (same && !every && ++this.idle % 6 !== 0) return
+    const list = casters.pick(tiles, this.cam, minError)
+    if (same && list.length === this.drawn.length && list.every((m, i) => m === this.drawn[i])) return
+    this.drawn = list; this.at.copy(this.cam.matrixWorld); this.draws++
     const prevTarget = gl.getRenderTarget()
     const prevAutoClear = gl.autoClear
     const prevClear = gl.getClearColor(new Color())
@@ -84,28 +182,8 @@ class Cascade {
     gl.setClearColor(0x000000, 0)
     gl.clear(true, true, false)
     gl.autoClear = false
-    // three only honours overrideMaterial on a Scene: draw the whole scene with
-    // everything but the shadow casters hidden
-    const root = objects[0]
-    let scene: Object3D = root
-    while (scene.parent != null) scene = scene.parent
-    const keep = new Set<Object3D>()
-    for (const o of objects) for (let x: Object3D | null = o; x != null; x = x.parent) keep.add(x)
-    const hidden: Object3D[] = []
-    scene.traverse(x => {
-      if (x.visible && !keep.has(x) && x.parent != null && keep.has(x.parent) && !objects.includes(x.parent)) { x.visible = false; hidden.push(x) }
-    })
-    const sc = scene as Object3D & { isScene?: boolean; overrideMaterial?: ShaderMaterial | null; background?: unknown; environment?: unknown }
-    const prevOverride = sc.overrideMaterial, prevBg = sc.background, prevEnv = sc.environment
-    sc.overrideMaterial = depthMaterial
-    sc.background = null
-    sc.environment = null
-    try { gl.render(scene, cam) } finally {
-      sc.overrideMaterial = prevOverride ?? null
-      sc.background = prevBg
-      sc.environment = prevEnv
-      for (const x of hidden) x.visible = true
-    }
+    casters.scene.children = list
+    try { gl.render(casters.scene, this.cam) } finally { casters.scene.children = [] }
     gl.autoClear = prevAutoClear
     gl.setClearColor(prevClear, prevAlpha)
     gl.setRenderTarget(prevTarget)
@@ -115,15 +193,29 @@ class Cascade {
   }
 }
 
+/** the near map's half width: a few fixed sizes, so its texels keep their place while the camera climbs */
+export function nearRadius(agl: number, now: number): number {
+  const want = Math.min(2500, Math.max(350, agl * 1.6))
+  let i = Math.max(0, Math.ceil(2 * Math.log2(want / 350) - 1e-6))
+  const size = (k: number): number => 350 * 2 ** (k / 2)
+  // coming down, keep the larger one until well inside the smaller
+  if (size(i + 1) === now && agl * 1.6 > size(i) * 0.9) i++
+  return size(i)
+}
+
 export class SunShadows {
   private near = new Cascade(0)
   private far = new Cascade(1)
-  private frame = 0
+  private readonly casters = new Casters()
+  private readonly anchor = new Vector3()
+  private readonly sun = new Vector3()
   readonly uniforms = {
     dclShadow: new Uniform(atlas.texture),
     dclShadowView0: new Uniform(this.near.view),
     dclShadowView1: new Uniform(this.far.view),
     dclShadowRadius: new Uniform(new Vector2(1, 1)),
+    /** near xy, far zw: how far the wanted centre is from the map's, in map widths */
+    dclShadowShift: new Uniform(new Vector4()),
     dclShadowTexel: new Uniform(1 / SIZE),
     dclShadowOn: new Uniform(0),
     /** dev: 1 shows sun visibility (red) against n·l (green) */
@@ -131,20 +223,24 @@ export class SunShadows {
   }
 
   /**
-   * Re-render the shadow maps. `sun` is the unit sun direction in world space,
-   * `agl` the camera's height above the ground.
+   * Bring the shadow maps up to date. `sunNow` is the unit sun direction in world space,
+   * `agl` the camera's height above the street (steady: not above each roof it passes).
    */
-  update(gl: WebGLRenderer, objects: Object3D[], camera: Camera, sun: Vector3, sunElevationDeg: number, agl: number, every = 1): void {
-    const on = sunElevationDeg > -1 && objects.length > 0
+  update(gl: WebGLRenderer, tiles: ShadowTiles, camera: Camera, sunNow: Vector3, sunElevationDeg: number, agl: number, pxAngle: number, exact: boolean): void {
+    const on = sunElevationDeg > -1 && tiles.root != null
     this.uniforms.dclShadowOn.value = on ? Math.min(1, (sunElevationDeg + 1) / 2) : 0
     if (!on) return
-    this.frame++
     // near map: about the ground the camera sees close up
-    const r0 = Math.min(2500, Math.max(350, agl * 1.6))
+    const r0 = nearRadius(agl, this.near.radius)
     const r1 = r0 * FAR_SCALE
     const fwd = new Vector3(0, 0, -1).transformDirection(camera.matrixWorld)
     const pos = new Vector3().setFromMatrixPosition(camera.matrixWorld)
     const up = pos.clone().normalize()
+    if (pos.distanceTo(this.anchor) > 20000) this.anchor.copy(pos)
+    // the sun in steps of 2e-5 rad (its own movement in 0.3 s; 7 cm across the wide map): its direction
+    // also changes by a hair with every camera shake, and each change would mean drawing both maps again
+    if (this.sun.distanceTo(sunNow) > 2e-5) this.sun.copy(sunNow)
+    const sun = this.sun
     // centre each map on the ground under the line of sight: a centre in the
     // air slides the map off along the sun (≈ height / tan elevation) onto
     // ground the camera doesn't see, where no tiles are loaded
@@ -155,29 +251,35 @@ export class SunShadows {
     const down = Math.max(0.05, -fwd.dot(up))
     const groundDist = agl / down
     // long shadows at low sun come from far beyond the map: raise the sun camera
-    const height = Math.min(12000, 1500 + 600 / Math.max(0.05, Math.sin(Math.max(sunElevationDeg, 1) * Math.PI / 180)))
-    if (this.frame % every === 0) this.near.render(gl, objects, camera, onGround(Math.min(groundDist, r0 * 0.75)), sun, r0, height)
-    if (this.frame % (every * 3) === 0 || this.frame <= 1) this.far.render(gl, objects, camera, onGround(Math.min(groundDist, r1) * 0.9 + r1 * 0.1), sun, r1, height)
+    const height = 250 * Math.ceil(Math.min(12000, 1500 + 600 / Math.max(0.05, Math.sin(Math.max(sunElevationDeg, 1) * Math.PI / 180))) / 250)
+    this.near.aim(onGround(Math.min(groundDist, r0 * 0.75)), this.anchor, sun, r0, height)
+    this.far.aim(onGround(Math.min(groundDist, r1) * 0.9 + r1 * 0.1), this.anchor, sun, r1, height)
+    this.track(tiles)
+    // no finer than the picture shows the buildings at the near end of each map: error (m) = pixels x angle x distance
+    const e = tiles.errorTarget * pxAngle
+    this.near.render(gl, this.casters, tiles, e * Math.max(40, agl * 0.5), exact)
+    this.far.render(gl, this.casters, tiles, e * r0 * 0.75, exact)
+    ;(this.uniforms.dclShadowShift.value as Vector4).set(this.near.shift.x, this.near.shift.y, this.far.shift.x, this.far.shift.y)
     // the view matrices map *this* frame's camera into sun space
     this.near.view.multiplyMatrices(this.near.cam.matrixWorldInverse, camera.matrixWorld)
     this.far.view.multiplyMatrices(this.far.cam.matrixWorldInverse, camera.matrixWorld)
     ;(this.uniforms.dclShadowRadius.value as Vector2).set(this.near.radius, this.far.radius)
   }
 
-  /** Have `tiles` also load what the near shadow camera sees (coarsely), so buildings just outside the frame still cast into it. */
-  track(tiles: { hasCamera: (c: Camera) => boolean; setCamera: (c: Camera) => boolean; setResolution: (c: Camera, x: number, y: number) => boolean; errorTarget: number } | null): void {
-    if (tiles == null) return
-    if (!tiles.hasCamera(this.near.cam)) { tiles.setCamera(this.near.cam); this.trackedRes = 0 }
-    // Tile detail for the shadow camera stays at the preview's (errorTarget 8
-    // at 512 px) whatever the export quality. At Ultra (errorTarget 1.5) it
-    // asked for full detail over its whole box, which at a low sun is a strip
-    // kilometres long: Tokyo at dawn, 9,620 tiles (~2.6 GB) for the shadow
-    // camera alone, more than the cache can spare, so exports kept splitting
-    // pieces down to nothing and failed. At this resolution: 1,082 tiles.
-    const res = Math.round(Math.min(512, Math.max(64, (512 * tiles.errorTarget) / 8)))
-    if (res !== this.trackedRes) { tiles.setResolution(this.near.cam, res, res); this.trackedRes = res }
+  /** Have `tiles` also load what the shadow cameras see (coarsely), so buildings outside the frame still cast into it. */
+  private track(tiles: ShadowTiles): void {
+    // Tile detail for the shadow cameras is fixed in metres whatever the export quality. At Ultra
+    // (errorTarget 1.5) the near one once asked for full detail over its whole box, which at a low
+    // sun is a strip kilometres long: Tokyo at dawn, 9,620 tiles (~2.6 GB) for the shadow camera
+    // alone, more than the cache can spare, so exports kept splitting pieces down to nothing and
+    // failed. At 11 m: 1,082 tiles.
+    for (const [c, metres] of [[this.near, 20 * this.near.radius / 350], [this.far, 60 * this.near.radius / 350]] as [Cascade, number][]) {
+      if (!tiles.hasCamera(c.cam)) { tiles.setCamera(c.cam); this.trackedRes[c.slot] = 0 }
+      const res = Math.round(Math.max(16, 2 * c.radius / metres * tiles.errorTarget))
+      if (res !== this.trackedRes[c.slot]) { tiles.setResolution(c.cam, res, res); this.trackedRes[c.slot] = res }
+    }
   }
-  private trackedRes = 0
+  private readonly trackedRes = [0, 0]
 
   /** dev: the shadow atlas, for inspection */
   get atlas(): WebGLRenderTarget { return atlas }

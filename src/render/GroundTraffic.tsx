@@ -27,13 +27,13 @@ import { stableGround } from '../lib/stableGround'
 import { distanceMeters, ecefToGeo, enu, geoToECEF } from '../lib/geo'
 import { K_CAL } from '../lib/exposure'
 import {
-  PAINTS, R_EARTH, RADIUS, RAILCARS, VEHICLES, fetchNetwork, filterHeights, laneTau, networkKey, pathPoint, railTrains, routePoint,
+  PAINTS, R_EARTH, RADIUS, RAILCARS, VEHICLES, fetchNetwork, storedNetwork, filterHeights, laneTau, networkKey, pathPoint, railTrains, routePoint,
   type Network, type OsmError, type OsmErrorKind, type Path, type TrainState,
 } from '../sim/ground'
+import { lightVisibilityM } from './PrecipPass'
 import { MAX_LIGHTS, skyTraffic } from './SkyTrafficPass'
 import { cityNet, urbanDensity } from './CityLights'
 import { beginFrame, junctionsOf, laneCars, laneSim, type CarMotion } from '../sim/junctions'
-import { LIGHTING_MASK_LAYER } from './World'
 import { railPaintKind, roadModel, rollingStockModel, type Model } from './vehicleModels'
 
 const _motion: CarMotion = { s: 0, braking: false, k: 0, te: 0 }
@@ -304,19 +304,24 @@ function watchTileChanges(tiles: TilesRenderer): () => void {
   return () => t.removeEventListener('tile-visibility-change', on)
 }
 
-interface Sample { p: Path; i: number; rail: boolean; /** in frame and within car range at the last sort */ vis?: boolean; /** no tile surface here once all tiles had loaded (still retried): settled for the HUD progress */ bare?: boolean; /** tile-change generation when last measured (see tileChanges): re-measured once a tile over it changes */ g?: number }
+interface Sample { p: Path; i: number; rail: boolean; /** the sun's `gen` its shade was measured at */ sg?: number; /** in frame and within car range at the last sort */ vis?: boolean; /** no tile surface here once all tiles had loaded (still retried): settled for the HUD progress */ bare?: boolean; /** tile-change generation when last measured (see tileChanges): re-measured once a tile over it changes */ g?: number }
 
 
 // --- materials ----------------------------------------------------------------------------
 // Vehicles are lit by real light sources (the atmosphere's sun and sky light,
 // in the same units as the post-process lighting of the terrain) with
 // physically based materials, and excluded from the post-process lighting by
-// the lighting mask. A per-instance `sunVis` attribute removes direct sun for
+// a mark in the picture's alpha (MARK_LIT). A per-instance `sunVis` attribute removes direct sun for
 // vehicles in a building's shadow (ray cast toward the sun from the street).
 
+/** Alpha every vehicle pixel carries until the terrain lighting has run: "already lit" (atmospherePatch.ts, SnowEffect.ts).
+ *  Comparing a second depth render (takram's lighting mask) mixed up road and car where they nearly touch: a road pixel
+ *  taken for a car kept its unlit albedo, a blinding square at night. */
+const MARK_LIT = '#include <dithering_fragment>\ngl_FragColor.a = 0.25;'
 interface Patch { instanceColor: boolean; sunVis: boolean }
 function patch<T extends MeshStandardMaterial>(m: T, o: Patch): T {
   m.onBeforeCompile = sh => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', MARK_LIT)
     if (o.sunVis) {
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\nattribute float sunVis;\nvarying float vSunVis;')
@@ -382,6 +387,7 @@ function lampMaterial(): MeshBasicMaterial {
         float cosA = max(dot(outDir, normalize(-vPosV)), 0.0);
         float lobe = white > 0.5 ? 0.032 + 0.968 * pow(cosA, 13.0) : 1.0;
         diffuseColor.rgb = mix(vec3(4.1, 0.16, 0.04), vec3(1.0, 0.93, 0.84), white) * I * on * lobe;`)
+      .replace('#include <dithering_fragment>', MARK_LIT)
   }
   m.customProgramCacheKey = () => 'veh-lamp'
   return m
@@ -446,7 +452,6 @@ function makeFleet(model: Model, lod1Geo: BufferGeometry, mats: MeshStandardMate
     if (m == null) continue
     m.frustumCulled = false
     m.count = 0
-    m.layers.enable(LIGHTING_MASK_LAYER)
     group.add(m)
   }
   lod0.setColorAt(0, new Color(1, 1, 1))
@@ -538,20 +543,17 @@ function placeBetween(front: { x: number; y: number; z: number }, rear: { x: num
   out.set(_r.x, _u.x, -_f.x, cx, _r.y, _u.y, -_f.y, cy, _r.z, _u.z, -_f.z, cz, 0, 0, 0, 1)
 }
 
-export interface GroundStatus { /** vehicles in view range hidden because their road height isn't measured yet */ unplaced?: number; /** a road height in view moved by more than a car's height on re-measuring (finer tiles arrived) in the last 1.5 s */ refining?: boolean; state: 'off' | 'loading' | 'ready' | 'error'; message: string; errorKind?: OsmErrorKind; /** next retry, ms since epoch */ retryAt?: number; /** waiting to fetch a new area (camera moved away) */ pending: boolean; /** road heights sampled from the tiles so far / total */ hDone: number; hTotal: number; /** road points in view measured before a tile over them changed, not yet re-measured */ provisional?: number; roads: number; rails: number; cars: number; trains: number; trainSpots: { lon: number; lat: number; kind: string; cars: number }[] }
+export interface GroundStatus { /** still working out which road points stand in the shade */ shading?: boolean; /** heights that changed by more than a car's height on re-measuring, counted up */ moves?: number; /** vehicles in view range hidden because their road height isn't measured yet */ unplaced?: number; /** a road height in view moved by more than a car's height on re-measuring (finer tiles arrived) in the last 1.5 s */ refining?: boolean; state: 'off' | 'loading' | 'ready' | 'error'; message: string; errorKind?: OsmErrorKind; /** next retry, ms since epoch */ retryAt?: number; /** waiting to fetch a new area (camera moved away) */ pending: boolean; /** road heights sampled from the tiles so far / total */ hDone: number; hTotal: number; /** road points in view measured before a tile over them changed, not yet re-measured */ provisional?: number; roads: number; rails: number; cars: number; trains: number; trainSpots: { lon: number; lat: number; kind: string; cars: number }[] }
 // road points within car range count toward the HUD's placement progress
 const NEAR2 = VIEW_ROAD * VIEW_ROAD
 let lastMoveAt = -Infinity
 export const groundStatus: GroundStatus = { state: 'off', message: '', pending: false, hDone: 0, hTotal: 0, roads: 0, rails: 0, cars: 0, trains: 0, trainSpots: [] }
 
 /**
- * How far to raise a vehicle above the sampled road surface. The atmosphere's
- * lighting mask decides "forward-lit vehicle" vs "tile" by comparing depths at
- * ~24-bit precision, so a vehicle a few cm under a bumpy photogrammetry road
- * gets masked while the tile wins the depth test: the pixel then shows the
- * tile's unlit albedo, which reads as a blinding white light (and floods the
- * lens halo). The tolerance grows with distance², so the lift does too; it
- * stays well under a pixel at every range.
+ * How far to raise a vehicle above the sampled road surface, so a bumpy
+ * photogrammetry road doesn't swallow it. Far away the depth buffer is
+ * coarser, so the lift grows with distance squared; it stays well under a
+ * pixel at every range.
  */
 function depthLift(d2Horizontal: number): number {
   const z2 = d2Horizontal + Math.max(0, runtime.agl) ** 2
@@ -590,6 +592,8 @@ export const GroundTraffic: FC = () => {
   const sunRef = useRef<SunDirectionalLight>(null)
   const skyRef = useRef<SkyLightProbe>(null)
   const lastSun = useRef(new Vector3())
+  // which road points stand in the shade: `gen` counts the sun's moves, `left` points still to look at
+  const shade = useRef({ gen: 0, at: 0, left: 0 })
 
   const net = useRef<Network | null>(null)
   const cache = useRef(new Map<string, Network>())
@@ -599,6 +603,9 @@ export const GroundTraffic: FC = () => {
   const want = useRef<{ lon: number; lat: number; since: number } | null>(null)
   const samples = useRef<Sample[]>([])
   const cursor = useRef(0)
+  // looking for a saved area with traffic off: one at a time, and where there was none
+  const looking = useRef(false)
+  const notStored = useRef<{ lon: number; lat: number } | null>(null)
   // Heights measured on a coarse tile can be far off (Chicago 2026-12-18:
   // roads 330 m up and 25 m under the street, cars floating at the camera's
   // height for ~2 min, until the next full pass, ~100 s at 36k points, reached
@@ -653,23 +660,32 @@ export const GroundTraffic: FC = () => {
     if (cam == null) return
     const v = runtime.values
     const dCars = v.cars ?? 0, dTransit = v.transit ?? 0, dFreight = v.freight ?? 0
-    const on = dCars > 0.001 || dTransit > 0.001 || dFreight > 0.001
+    const wanted = dCars > 0.001 || dTransit > 0.001 || dFreight > 0.001
+    // Fast mode leaves the traffic out (it was a third of the frame there). Exports always have it, whatever the
+    // preview shows, and it runs on the shot's clock, so every car is where Final shows it.
+    // and with no 3D map loaded there is no street to put it on (it used to drive over the empty sea)
+    const on = wanted && runtime.tiles != null && (runtime.exportMode || ui.exporting || ui.previewMode !== 'fast')
     // the road network also drives street lighting and lit windows at night,
     // so it loads after dusk even with traffic switched off
     const forLights = (project.cityLights ?? 1) > 0 && runtime.sunElevation < 4
     runtime.groundTraffic = on && net.current != null
-    if (!on && !forLights) {
+    // by day with traffic off the map still tells water, streets and built-up areas (without it rivers and
+    // harbours were drawn as plain grey ground), but only an area this computer already has: no downloads for it
+    const mapOnly = !wanted && !forLights
+    // a render keeps the area it started with, but may still load it before its first frame (exporter.ts settleGround)
+    const mayLoad = !runtime.exportMode || runtime.groundSnap
+    const turnOff = (): void => {
       group.visible = false
       groundStatus.state = 'off'; groundStatus.cars = 0; groundStatus.trains = 0
       runtime.osmCredit = ''
       cityNet.active = false
-      return
     }
+    if (mapOnly && runtime.tiles == null) { groundStatus.pending = false; turnOff(); return }
     cityNet.active = true
     const now = performance.now()
     const camGeo = ecefToGeo(cam.position)
     // fixed in the world (the live AGL ray hits roofs and trees): see stableGround
-    const gStable = stableGround(camGeo.lon, camGeo.lat, camGeo.alt, runtime.agl, !runtime.exportMode)
+    const gStable = stableGround(camGeo.lon, camGeo.lat, camGeo.alt, runtime.agl, !runtime.exportMode || runtime.groundSnap, runtime.tilesBusy?.() === false)
     if (gStable != null) groundRef.current = gStable
     const fallback = groundRef.current ?? (v.tAlt ?? 0)
 
@@ -682,13 +698,31 @@ export const GroundTraffic: FC = () => {
     const far = cur == null || distanceMeters(cur.lon0, cur.lat0, midLon, midLat) > 1300
     // back over the area in use after a failed download elsewhere: the failure no longer applies
     if (!far && groundStatus.state === 'error') groundStatus.state = 'ready'
-    // an area already held in memory costs nothing: use it even while downloads are backing off
-    if (far && !runtime.exportMode && now <= retryAt.current && fetching.current == null) {
+    // the area from this computer's store, never from the servers
+    const none = notStored.current != null && distanceMeters(notStored.current.lon, notStored.current.lat, midLon, midLat) < 300
+    const lookStored = (): void => {
+      looking.current = true
+      storedNetwork(midLon, midLat, project.trafficSeed * 7919).then(n => {
+        if (n == null || distanceMeters(n.lon0, n.lat0, midLon, midLat) > 1300) notStored.current = { lon: midLon, lat: midLat }
+        else { cache.current.set(networkKey(midLon, midLat), n); if (cache.current.size > 4) cache.current.delete(cache.current.keys().next().value!); adopt(n) }
+      }).catch(() => { notStored.current = { lon: midLon, lat: midLat } }).finally(() => { looking.current = false })
+    }
+    // an area already held in memory or stored on this computer costs nothing: use it even while downloads
+    // are backing off (after a failed download elsewhere its streets and cars were missing for minutes, in renders too)
+    const backingOff = far && mayLoad && now <= retryAt.current && fetching.current == null
+    if (backingOff) {
       const hit = [...cache.current.values()].find(n => distanceMeters(n.lon0, n.lat0, midLon, midLat) < 1300)
       if (hit != null) { adopt(hit); groundStatus.state = 'ready' }
+      else if (!none && !looking.current && !mapOnly) lookStored()
     }
-    groundStatus.pending = far && !runtime.exportMode && fetching.current == null && groundStatus.state !== 'error'
-    if (far && !runtime.exportMode && now > retryAt.current) {
+    if (mapOnly && far) {
+      groundStatus.pending = runtime.groundSnap && !none
+      if (!none && !looking.current && mayLoad) lookStored()
+      turnOff()
+      return
+    }
+    groundStatus.pending = far && mayLoad && fetching.current == null && (backingOff ? !none : groundStatus.state !== 'error')
+    if (far && mayLoad && now > retryAt.current) {
       if (want.current == null || distanceMeters(want.current.lon, want.current.lat, midLon, midLat) > 150) want.current = { lon: midLon, lat: midLat, since: now }
       else if (now - want.current.since > 900 && fetching.current == null) {
         const key = networkKey(midLon, midLat)
@@ -721,8 +755,15 @@ export const GroundTraffic: FC = () => {
     const n = net.current
     if (n == null) { group.visible = false; return }
     if (groundStatus.state === 'off') { groundStatus.state = 'ready'; runtime.osmCredit = '© OpenStreetMap contributors' }
-    if (!on) { group.visible = false; groundStatus.cars = 0; groundStatus.trains = 0; groundStatus.unplaced = 0; return }
-    group.visible = true
+    // with traffic off the road heights are still measured: the city lights stand on them
+    // (without them the lit floors started at whatever the camera was over, a roof often enough)
+    group.visible = on
+    if (!on && !forLights) {
+      // Fast mode by day, or traffic off: the network stays loaded for Final and exports, its heights are measured when they need them
+      groundStatus.cars = 0; groundStatus.trains = 0; groundStatus.unplaced = 0; groundStatus.provisional = 0; groundStatus.refining = false
+      groundStatus.hTotal = 0; groundStatus.hDone = 0; cursor.current = samples.current.length
+      return
+    }
 
     // --- sun, sky light and reflections ---
     const sunL = sunRef.current, sky = skyRef.current
@@ -762,7 +803,7 @@ export const GroundTraffic: FC = () => {
     const toLocal = (lon: number, lat: number): [number, number] => [(lon - n.lon0) * DEG * R_EARTH * Math.cos(n.lat0 * DEG), (lat - n.lat0) * DEG * R_EARTH]
     const [cx, cy] = toLocal(camGeo.lon, camGeo.lat)
     const sunMoved = lastSun.current.angleTo(sunDir) > 0.01
-    if (sunMoved) lastSun.current.copy(sunDir)
+    if (sunMoved) { lastSun.current.copy(sunDir); shade.current.gen++; shade.current.left = samples.current.length }
     const busyNow = runtime.tilesBusy()
     if (runtime.tiles != null && changes.current.tiles !== runtime.tiles) {
       changes.current.off?.()
@@ -842,22 +883,50 @@ export const GroundTraffic: FC = () => {
         // cars there are settling onto the real road (shown in the HUD)
         else if (s.vis === true && Math.abs(h - s.p.raw[s.i]) > 2.5) lastMoveAt = performance.now()
         if (stale && s.vis === true) provVis.current--
+        if (Math.abs(h - s.p.raw[s.i]) > 2.5) groundStatus.moves = (groundStatus.moves ?? 0) + 1
         s.g = tileChanges.gen
         s.p.raw[s.i] = h
         dirty.current.add(s.p)
-        // is the sun blocked from here (buildings, terrain)? cast from just above the filtered surface
+        s.sg = -1; shade.current.left = samples.current.length // look for its shade again, once its height is settled
+      }
+    }
+    for (const p of dirty.current) filterHeights(p, (p as { kind?: string }).kind != null ? 0.035 : 0.09, fallback)
+    dirty.current.clear()
+    // Is the sun blocked at each road point (buildings, terrain)? Asked again when its height or the sun changes:
+    // it used to be asked only along with the height, so after a new time of day cars shone in the shade.
+    // In a render a moving sun is followed frame by frame for the points in the picture.
+    const sh = shade.current
+    if (runtime.tiles != null && samples.current.length > 0 && sh.left > 0) {
+      const list = samples.current, t0 = performance.now(), cosLat = Math.cos(n.lat0 * DEG)
+      const whole = runtime.exportMode && !runtime.exportSettling
+      if (whole) sh.at = 0
+      const budget = runtime.exportSettling ? 250 : whole ? 400 : 3
+      groundStatus.shading = false
+      while (sh.left > 0 && performance.now() - t0 < budget) {
+        if (sh.at >= list.length) sh.at = 0
+        const s = list[sh.at]
+        if (whole && s.vis !== true) break
+        sh.at++; sh.left--
+        if (s.sg === sh.gen || Number.isNaN(s.p.raw[s.i])) continue
+        s.sg = sh.gen
         if (sunElev > 0 && Math.hypot(s.p.x[s.i] - cx, s.p.y[s.i] - cy) < 2500) {
-          geoToECEF(lon, lat, (Number.isFinite(s.p.h[s.i]) ? s.p.h[s.i] : h) + 2.0, _top)
+          // from just above the filtered surface
+          geoToECEF(n.lon0 + s.p.x[s.i] / (R_EARTH * cosLat) / DEG, n.lat0 + s.p.y[s.i] / R_EARTH / DEG, (Number.isFinite(s.p.h[s.i]) ? s.p.h[s.i] : s.p.raw[s.i]) + 2.0, _top)
           _ray.firstHitOnly = true
           _ray.set(_top, sunDir)
           _ray.far = 2500
           s.p.sun[s.i] = _ray.intersectObject(runtime.tiles.group, true).length > 0 ? 0 : 1
         } else s.p.sun[s.i] = sunElev > 0 ? 1 : 0
       }
-    }
-    for (const p of dirty.current) filterHeights(p, (p as { kind?: string }).kind != null ? 0.035 : 0.09, fallback)
-    dirty.current.clear()
+      groundStatus.shading = sh.left > 0
+    } else groundStatus.shading = false
     if (runtime.tiles == null) for (const p of [...n.roads, ...n.rails]) if (p.sampled === 0 && p.h[0] !== fallback) p.h.fill(fallback)
+    if (!on) {
+      groundStatus.cars = 0; groundStatus.trains = 0; groundStatus.unplaced = 0
+      groundStatus.provisional = Math.max(0, provVis.current)
+      groundStatus.refining = performance.now() - lastMoveAt < 1500
+      return
+    }
 
     // road & rail clock: timeline time scaled by the (keyframable) speed multiplier
     const t = integratedTime(project.tracks, 'groundSpeed', runtime.exportMode ? runtime.exportTime : ui.time, runtime.values.groundSpeed ?? 1) + 3600 // start mid-flow
@@ -865,7 +934,7 @@ export const GroundTraffic: FC = () => {
     const curv = 1 / (2 * R_EARTH)
 
     // --- lights setup (same model as aircraft lights) ---
-    const vis = 80000 * Math.pow(1 - Math.min(0.97, v.haze ?? 0), 2) * (1 - 0.95 * (v.fog ?? 0)) * (1 - 0.7 * (v.rain ?? 0)) * (1 - 0.8 * (v.snow ?? 0)) + 800
+    const vis = lightVisibilityM(v)
     const beta = 3.912 / vis
     const H = runtime.composer?.inputBuffer?.height ?? 1080
     const omegaPx = Math.pow((2 * Math.tan((cam.fov * Math.PI) / 360)) / H, 2)

@@ -6,6 +6,7 @@ mod decode;
 mod dof;
 mod engine;
 mod glare;
+mod glass;
 mod water;
 mod precip;
 mod lightning;
@@ -172,12 +173,19 @@ fn main() {
         let mut g = gpu::Gpu::new(320, 180, 256 << 20).expect("gpu");
         let psf = vec![0x3c00u16; 64 * 64 * 4];
         g.glare_assets = Some(glare::GlareAssets { psfs: vec![(psf, 64)], dirt: Some((vec![128u8; 64 * 36 * 4], 64, 36)), drops: None });
-        let c = gpu::CameraFrame {
+        let mut c = gpu::CameraFrame {
             exposure: 1.0, wb: [1.0; 3], transform: 0, gamut: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], dynamic_range: 13.0, curve: 1,
             dof: Some(dof::DofFrame { focal_mm: 35.0, f_number: 2.0, focus_m: 10.0, sensor_w_mm: 36.0, tilt_shift: [0.7, 0.4, 0.0, 0.0], blades: 9.0, blade_curve: 0.5, squeeze: 1.0, highlight_threshold: 1.0, samples: 64, ..Default::default() }),
             glare: Some(glare::GlareFrame { enabled: true, exposure: 1.0, psf: Some(0), psf_density: 1.0, glare: 0.01, sprite_full: 0.8, squeeze: 1.0, ghost_count: 6.0, ghost_gain: 10.0, ghost_tints: vec![[1.0; 3]; 12], blades: 9.0, streak: 0.01, streak_length: 1.0, halo: 0.05, dirt: true, dirt_amount: 0.5, rain_drops: true, drop_density: 0.5, dirt_blur: 0.005, sun_uv: [0.5, 0.5], sun_vis: 1.0, sun_ghost: [1.0; 3], ..Default::default() }),
             ..Default::default()
         };
+        for (m, k) in [(0, true), (2, false), (3, false)] {
+            c.medium = m;
+            c.codec = k.then_some(engine::CodecJob { comp: 0.6, nr: 0.5, sharp: 0.5, c420: 1.0, punch: 0.5 });
+            assert_eq!(g.read_frame(Some(&c)).len(), 320 * 180 * 4);
+        }
+        c.medium = 0;
+        c.codec = None;
         let px = g.read_frame(Some(&c));
         println!("post test ok: {} bytes", px.len());
         return;

@@ -1,0 +1,44 @@
+<!doctype html><meta charset="utf-8"><title>Small model speed</title><body style="font:14px sans-serif"><pre id="log"></pre><script type="module">
+// Runs the small model as WebGPU compute shaders: the same WGSL the native engine (wgpu) could run on Windows and Mac.
+const say = t => { document.getElementById('log').textContent += t + '\n' }
+const ad = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }); if (!ad) { say('no WebGPU here'); throw 0 }
+const L = { maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize, maxBufferSize: ad.limits.maxBufferSize }, dev = await ad.requestDevice({ requiredLimits: L }); dev.addEventListener('uncapturederror', e => say('ERROR ' + e.error.message.slice(0, 400)))
+say(`${ad.info?.vendor} ${ad.info?.architecture} ${ad.info?.description ?? ''}`)
+const U = GPUBufferUsage, buf = (n, u = U.STORAGE | U.COPY_SRC | U.COPY_DST) => dev.createBuffer({ size: Math.ceil(n / 16) * 16, usage: u })
+const HEAD = `struct P { iw:u32, ih:u32, ic:u32, ow:u32, oh:u32, oc:u32, w:u32, b:u32 }; @group(0) @binding(0) var<uniform> p: P;`
+const pipe = (code, K = {}) => dev.createComputePipeline({ layout: 'auto', compute: { module: dev.createShaderModule({ code }), entryPoint: 'main', constants: K } })
+const CONV = (k, s, d, relu) => `${HEAD}
+@group(0) @binding(1) var<storage, read> x: array<vec4f>; @group(0) @binding(2) var<storage, read_write> o: array<vec4f>; @group(0) @binding(3) var<storage, read> w: array<vec4f>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) { if (g.x >= p.ow || g.y >= p.oh) { return; } var a = w[p.b + g.z];
+ for (var j = 0; j < ${k}; j++) { let y = i32(g.y) * ${s} + (j - ${k >> 1}) * ${d}; if (y < 0 || y >= i32(p.ih)) { continue; }
+  for (var i = 0; i < ${k}; i++) { let q = i32(g.x) * ${s} + (i - ${k >> 1}) * ${d}; if (q < 0 || q >= i32(p.iw)) { continue; }
+   let e = (u32(y) * p.iw + u32(q)) * p.ic; var m = p.w + (g.z * p.ic * ${k * k}u + u32(j * ${k} + i)) * 4u;
+   for (var c = 0u; c < p.ic; c++) { let v = x[e + c]; a += w[m] * v.x + w[m + 1u] * v.y + w[m + 2u] * v.z + w[m + 3u] * v.w; m += ${k * k * 4}u; } } }
+ o[(g.y * p.ow + g.x) * p.oc + g.z] = ${relu ? 'max(a, vec4f(0.))' : 'a'}; }`
+const UP = cat => `${HEAD}
+@group(0) @binding(1) var<storage, read> x: array<vec4f>; @group(0) @binding(2) var<storage, read_write> o: array<vec4f>; @group(0) @binding(3) var<storage, read> b: array<vec4f>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3u) { if (g.x >= p.ow || g.y >= p.oh) { return; } let at = (g.y * p.ow + g.x) * p.oc + g.z;
+ ${cat ? 'if (g.z >= p.ic) { o[at] = b[(g.y * p.ow + g.x) * (p.oc - p.ic) + g.z - p.ic]; return; }' : ''}
+ let z = vec2f(f32(p.iw), f32(p.ih)); let q = clamp((vec2f(g.xy) + .5) * z / vec2f(f32(p.ow), f32(p.oh)) - .5, vec2f(0.), z - 1.); let i = vec2u(q); let f = q - floor(q); let n = min(i + 1u, vec2u(p.iw, p.ih) - 1u);
+ let r = mix(mix(x[(i.y * p.iw + i.x) * p.ic + g.z], x[(i.y * p.iw + n.x) * p.ic + g.z], f.x), mix(x[(n.y * p.iw + i.x) * p.ic + g.z], x[(n.y * p.iw + n.x) * p.ic + g.z], f.x), f.y); o[at] = r${cat ? '' : ' + b[at]'}; }`
+const get = async f => (await fetch(f)).arrayBuffer(), pipes = {}, made = (k, c) => pipes[k] ??= pipe(c)
+async function build(size, W, H) {
+  const S = await (await fetch(size + '.json')).json(), wb = await get(size + '.bin'), wt = buf(wb.byteLength); dev.queue.writeBuffer(wt, 0, wb); const T = { x: { w: W, h: H, c: 1, b: buf(W * H * 16) } }, J = []
+  const pool = []; let mem = 0  // every step gets its own buffer: simple, not the least memory
+  for (const s of S) {
+    const i = T[s.in], g = s.big && T[s.big], o = s.op === 'conv' ? { w: Math.ceil(i.w / s.stride), h: Math.ceil(i.h / s.stride), c: Math.ceil(s.co / 4) } : { w: g.w, h: g.h, c: s.op === 'upcat' ? i.c + g.c : g.c }; o.b = buf(o.w * o.h * o.c * 16); mem += o.b.size; T[s.out] = o
+    const p = s.op === 'conv' ? made([s.k, s.stride, s.dil, s.relu].join(), CONV(s.k, s.stride, s.dil, s.relu)) : made(s.op, UP(s.op === 'upcat')), u = buf(32, U.UNIFORM | U.COPY_DST); dev.queue.writeBuffer(u, 0, new Uint32Array([i.w, i.h, i.c, o.w, o.h, o.c, (s.w ?? 0) / 4, (s.b ?? 0) / 4]))
+    J.push([p, dev.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [u, i.b, o.b, s.op === 'conv' ? wt : g.b].map((b, n) => ({ binding: n, resource: { buffer: b } })) }), Math.ceil(o.w / 8), Math.ceil(o.h / 8), o.c])
+  }
+  return { T, mem, run() { const e = dev.createCommandEncoder(), q = e.beginComputePass(); for (const [p, g, a, b, c] of J) { q.setPipeline(p); q.setBindGroup(0, g); q.dispatchWorkgroups(a, b, c) } q.end(); dev.queue.submit([e.finish()]) }, free() { for (const t of Object.values(T)) t.b.destroy(); wt.destroy() } }
+}
+const read = async (b, n) => { const r = buf(n, U.MAP_READ | U.COPY_DST), e = dev.createCommandEncoder(); e.copyBufferToBuffer(b, 0, r, 0, n); dev.queue.submit([e.finish()]); await r.mapAsync(GPUMapMode.READ); return new Float32Array(r.getMappedRange()) }
+window.result = {}
+for (const size of (new URLSearchParams(location.search).get('m') ?? 'S,M,L').split(',')) {
+  const px = new Uint8Array(await get('x.bin')), want = new Float32Array(await get(size + '-y.bin')), x = new Float32Array(480 * 360 * 4); for (let i = 0; i < x.length; i++) x[i] = i % 4 === 3 ? 0 : px[i] / 255 * 2 - 1
+  let n = await build(size, 480, 360); dev.queue.writeBuffer(n.T.x.b, 0, x); n.run(); const y = await read(n.T.y.b, 480 * 360 * 16); let same = 0, off = 0; for (let i = 0; i < want.length; i++) { same += (y[i * 4] > 0) === (want[i] > 0); off = Math.max(off, Math.abs(y[i * 4] - want[i])) } n.free()
+  const R = window.result[size] = { same: same / want.length, off }; say(`${size}: ${(R.same * 100).toFixed(3)}% of the pixels as in torch, largest difference ${off.toFixed(3)}`)
+  for (const [W, H] of [[480, 360], [960, 544], [1280, 720], [1920, 1080]]) { n = await build(size, W, H); for (let k = 0; k < 5; k++) n.run(); await dev.queue.onSubmittedWorkDone(); const V = []; for (let k = 0; k < 7; k++) { const t = performance.now(); for (let j = 0; j < 8; j++) n.run(); await dev.queue.onSubmittedWorkDone(); V.push((performance.now() - t) / 8) } V.sort((a, b) => a - b); R[W + 'x' + H] = V[3]; say(`   ${W}x${H}: ${V[3].toFixed(1)} ms (${V[0].toFixed(1)} to ${V[6].toFixed(1)}), ${(n.mem / 1e6).toFixed(0)} MB`); n.free() }
+}
+say('done'); window.result.done = true
+</script>

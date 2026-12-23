@@ -10,6 +10,7 @@
 import { getSettings } from '../state/settings'
 import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_VERY_HIGH, canEncodeVideo } from 'mediabunny'
 import { groundStatus } from './GroundTraffic'
+import { cityNet } from './CityLights'
 import { Scheduler } from '3d-tiles-renderer/core'
 import { DataTexture, DataUtils, FloatType, HalfFloatType, RGBAFormat, PerspectiveCamera, type Camera, type WebGLRenderTarget } from 'three'
 import { EXRExporter, ZIP_COMPRESSION } from 'three/addons/exporters/EXRExporter.js'
@@ -501,6 +502,30 @@ export function estimateEngine(w: number, h: number, samples: number, quality: n
   return { prepPerFrame, settle, perFrame, total: prepPerFrame * frames + settle + perFrame * Math.max(0, frames - 1) }
 }
 
+/** Before the first frame: wait for the road heights. Read halfway, the lights' ground map comes out too high and the bottom floors stay dark. */
+/** Go to a shot's first frame with the camera's turning speed there, which a rolling shutter shows as lean (else frame 1 has whatever the preview left). */
+function enterShot(t: number, fps: number, step: () => void): void {
+  const at = t >= 1 / fps ? [t - 1 / fps, t] : [t, t + 1 / fps, t] // stepping back keeps the speed (CameraRig)
+  for (const x of at) { runtime.exportTime = x; step() }
+}
+
+async function settleGround(step: () => void, signal: AbortSignal): Promise<void> {
+  const until = performance.now() + 20000
+  runtime.groundSnap = runtime.exportSettling = true
+  try {
+    let least = Infinity, progressAt = performance.now()
+    for (let calm = 0; calm < 14 && performance.now() < until;) {
+      if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
+      step(); await sleep(60)
+      const g = groundStatus, un = g.unplaced ?? 0
+      // cars in view still without a road height, unless they stopped getting fewer (a gap in the tiles)
+      if (un < least) { least = un; progressAt = performance.now() }
+      const placing = un > 0 && performance.now() - progressAt < 3000
+      calm = runtime.tilesBusy() || placing || g.pending || g.state === 'loading' || g.refining === true || g.shading === true || (g.provisional ?? 0) > 0 || g.hDone < g.hTotal ? 0 : calm + 1
+    }
+  } finally { runtime.groundSnap = runtime.exportSettling = false }
+}
+
 export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
   if (opts.renderer === 'engine') return runEngineExport(opts, onProgress, signal)
   const st = getState()
@@ -526,6 +551,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
   handles.setFrameloop('never')
   handles.setDpr(1)
   handles.setSize(w, h)
+  const glass = runtime.glass?.on === true ? runtime.glass : null
   runtime.exportClouds = opts.cloudQuality ?? 'high' // read by Effects when `exporting` flips
   st.setUI({ exporting: true, playing: false })
   runtime.exportMode = true
@@ -703,8 +729,8 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         const un = groundStatus.unplaced ?? 0
         if (un < lastUnplaced || runtime.tilesBusy()) { if (un < lastUnplaced) lastUnplaced = un; progressAt = performance.now() }
         // and road points in view measured while tiles were loading, until re-measured (capped too)
-        const placing = (un > stuck && performance.now() - progressAt < 1500) || (groundStatus.refining === true && performance.now() - settleStart < 4000)
-          || ((groundStatus.provisional ?? 0) > 0 && !runtime.tilesBusy() && performance.now() - settleStart < 20000)
+        const placing = runtime.groundTraffic && ((un > stuck && performance.now() - progressAt < 1500) || (groundStatus.refining === true && performance.now() - settleStart < 4000)
+          || ((groundStatus.provisional ?? 0) > 0 && !runtime.tilesBusy() && performance.now() - settleStart < 20000))
         const arrived = loads !== lastLoads
         lastLoads = loads
         calm = runtime.tilesBusy() || arrived || refused || placing ? 0 : calm + 1
@@ -719,6 +745,30 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
   }
 
   try {
+    if (glass != null || cityNet.active) {
+      // The road heights first. Then the windows (and what they mirror) for the whole shot first, at preview size and detail: at full detail
+      // the tiles come and go piece by piece, and windows found on the way would pop in.
+      const rw = Math.max(320, Math.round(w / 4))
+      if (runtime.tiles != null) runtime.tiles.errorTarget = prevError
+      if (tq != null && prevTiles != null) { tq.loadAncestors = prevTiles.anc; tq.loadSiblings = prevTiles.sib }
+      handles.setSize(rw, Math.max(180, Math.round(rw * h / w)))
+      runtime.exportWarm = true
+      cam.outputTarget = null
+      runtime.exportTime = opts.start
+      await settleGround(() => step(1000 / fps), signal)
+      glass?.record()
+      for (let f = 0; glass != null && f < total; f++) {
+        runtime.exportTime = opts.start + f / fps
+        await glass.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') })
+        onProgress({ frame: 0, total, stage: 'Finding windows', eta: 0, line: `Finding windows · frame ${f + 1} / ${total}` })
+      }
+      await glass?.play(0, gl)
+      // back to the start, not with the jump from the shot's end
+      enterShot(opts.start, fps, () => step(1000 / fps))
+      handles.setSize(w, h)
+      if (runtime.tiles != null) runtime.tiles.errorTarget = opts.tileQuality
+      if (tq != null) { tq.loadAncestors = false; tq.loadSiblings = false; tq.dispatchEvent({ type: 'needs-update' }) }
+    } else enterShot(opts.start, fps, () => step(1000 / fps))
     await sleep(50)
     // cars the previous frame could not place (no surface under them): the
     // next frame doesn't wait for those again
@@ -778,6 +828,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
       if (pieces == null) {
         // 2. warm temporal effects at this time
         for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
+        await glass?.play(f, gl)
         // auto exposure: frame 0 starts settled (as the paused preview is),
         // then it adapts once per frame in shot time
         runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
@@ -867,6 +918,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
             atFrameTime()
             pr.beginRestore(0)
             for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
+            await glass?.play(f, gl)
             runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
             step(1000 / fps)
             step(1000 / fps)
@@ -908,6 +960,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
     setPiece(null)
     dropShutterCams()
     pr?.dispose()
+    glass?.stop()
     runtime.regionExport = false
     runtime.focusAdaptDt = 0
     cam.accumTarget = null
@@ -1056,14 +1109,19 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   const t0 = performance.now()
   let running = false
   const up = new NE.EngineUploads(base)
+  const glass = runtime.glass?.on === true ? runtime.glass : null
   let stopWhy = 'the export ended in the app'
   try {
     await fetch(`${base}/clear`, { method: 'POST' })
     resetTrafficLibrary() // the uploads (vehicle models among them) are gone: send them again
     const cameras: number[][][] = []
+    // field of view and lens shift of every sub-frame: zooms, focus breathing, tilt-shift lenses
+    const lenses: number[][][] = []
     const atmosphere: unknown[] = [], looks: unknown[] = []
     const labelCams: { m: number[]; p: number[]; t: number }[] = []
     let vfov = 0, trafficDir: string | null = null, shutterFrac = 0
+    glass?.record()
+    let unplaceable = 0
     for (let f = 0; f < total; f++) {
       if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
       const t = opts.start + f / fps
@@ -1077,6 +1135,24 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       // wait only while tiles are still arriving (preview detail: a few seconds at most)
       const deadline = performance.now() + (f === 0 ? 60000 : 3000)
       do { step(1000 / fps); await sleep(f === 0 ? 100 : 20) } while (runtime.tilesBusy() && performance.now() < deadline)
+      if (f === 0) await settleGround(() => step(1000 / fps), signal)
+      else {
+        // cars that came into view wait for their road's height (they would pop in mid-shot)
+        runtime.exportSettling = true
+        try {
+          const from = performance.now()
+          for (let least = Infinity, at = from; (groundStatus.unplaced ?? 0) > unplaceable && performance.now() - at < 600 && performance.now() - from < 3000;) {
+            if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
+            step(1000 / fps); await sleep(10)
+            const un = groundStatus.unplaced ?? 0
+            if (un < least) { least = un; at = performance.now() }
+          }
+        } finally { runtime.exportSettling = false }
+      }
+      unplaceable = groundStatus.unplaced ?? 0
+      // the windows in this view, and what they mirror (test, dev server only)
+      await glass?.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') })
+      if (f === 0) enterShot(t, fps, () => step(1000 / fps))
       for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
       runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
       step(1000 / fps)
@@ -1084,8 +1160,9 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       if (f === 0) {
         // the meter reads the frame asynchronously: on frame 0 wait until two reads agree, so the
         // shot's exposure is settled before it is recorded (just after a load it can be a stop off)
-        let prev = runtime.exposure?.scale ?? 0
+        let prev = 0
         for (let i = 0; i < 40; i++) {
+          runtime.exposureAdaptDt = Infinity // take each new reading as it is (it used to keep the first one)
           step(1000 / fps)
           await sleep(30)
           const cur = runtime.exposure?.scale ?? 0
@@ -1106,14 +1183,16 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
         if (opts.format === 'exr') { look.curve = 0; look.gamut = [1, 0, 0, 0, 1, 0, 0, 0, 1] }
       }
       looks.push(look)
-      const subCams: number[][] = []
+      const subCams: number[][] = [], subLens: number[][] = []
       for (let s = 0; s < S; s++) {
         runtime.exportTime = subs[s]
         step(1000 / fps / S)
         subCams.push(NE.cameraInTiles(runtime.camera as PerspectiveCamera))
+        subLens.push(NE.lensOf(runtime.camera as PerspectiveCamera))
         trafficDir = (await up.traffic(f, s)) ?? trafficDir
       }
       cameras.push(subCams)
+      lenses.push(subLens)
       const el = (performance.now() - t0) / 1000
       const prepEta = (el / (f + 1)) * (total - f - 1)
       const left = est == null ? 0 : prepEta + est.settle + est.perFrame * Math.max(0, total - 1)
@@ -1122,14 +1201,15 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
     }
     const cityMaps = await up.cityMaps()
     const precipSeeds = await up.precipSeeds()
+    const windows = await up.glass()
     await up.vehicleEnv()
     const path = cameras.map(c => c[Math.floor(c.length / 2)])
     path.push(path[path.length - 1])
     const job = {
-      camera: path[0], cameras: path, sub_cameras: cameras, vfov_deg: vfov, width: w, height: h, error_target: opts.tileQuality,
+      camera: path[0], cameras: path, sub_cameras: cameras, vfov_deg: vfov, lenses, width: w, height: h, error_target: opts.tileQuality,
       frames: total, step: [0, 0, 0], samples: S, shutter: shutterFrac, ...engineMemory(), concurrency: 128, out_dir: '',
       atmosphere, camera_look: looks, glare_assets: up.glareAssets(), city_maps: cityMaps, stars_file: 'embedded', cloud_assets: 'embedded',
-      precip_seeds: precipSeeds, traffic: trafficDir == null ? null : { dir: trafficDir },
+      precip_seeds: precipSeeds, glass: windows, traffic: trafficDir == null ? null : { dir: trafficDir },
       label_depth: labelDepthWanted.length > 0 ? [Math.ceil(w / 2), Math.ceil(h / 2)] : null,
       encoded_hdr: isLog,
     }
@@ -1235,6 +1315,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
     throw e
   } finally {
     exactPixels = false
+    glass?.stop()
     if (running) void fetch(`${base}/cancel`, { method: 'POST', body: stopWhy }).catch(() => {})
     Scheduler.setXRSession(null as unknown as XRSession)
     frames.close()

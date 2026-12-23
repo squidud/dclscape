@@ -27,7 +27,9 @@ pub struct WaterU {
     pub sh_view1: [f32; 16],
     pub sh: [f32; 4],
     pub sh_far: [f32; 4],
+    pub sh_shift: [f32; 4],
     pub glass: [f32; 4],
+    pub g2e: [[f32; 4]; 3],
 }
 
 pub struct Water {
@@ -35,6 +37,8 @@ pub struct Water {
     layout: wgpu::BindGroupLayout,
     ubuf: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    /// the panorama goes round
+    around: wgpu::Sampler,
     pub out: wgpu::Texture,
 }
 
@@ -56,6 +60,9 @@ impl Water {
                 tex(4, true),
                 depth(5),
                 depth(6),
+                tex(7, false),
+                tex(8, true),
+                wgpu::BindGroupLayoutEntry { binding: 9, visibility: frag, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&layout, clouds_layout], push_constant_ranges: &[] });
@@ -72,15 +79,16 @@ impl Water {
         });
         let ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("water"), size: std::mem::size_of::<WaterU>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        let around = device.create_sampler(&wgpu::SamplerDescriptor { address_mode_u: wgpu::AddressMode::Repeat, mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let out = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("water out"), size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
             dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba16Float, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
         });
-        Water { pipeline, layout, ubuf, sampler, out }
+        Water { pipeline, layout, ubuf, sampler, around, out }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, frame: &wgpu::TextureView, vz: &wgpu::TextureView, water_map: &wgpu::TextureView, sh0: &wgpu::TextureView, sh1: &wgpu::TextureView, clouds: &wgpu::BindGroup, u: &WaterU) {
+    pub fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, frame: &wgpu::TextureView, vz: &wgpu::TextureView, glass: &wgpu::TextureView, mirror: &wgpu::TextureView, water_map: &wgpu::TextureView, sh0: &wgpu::TextureView, sh1: &wgpu::TextureView, clouds: &wgpu::BindGroup, u: &WaterU) {
         queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(u));
         fn tv(b: u32, v: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> { wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::TextureView(v) } }
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -94,6 +102,9 @@ impl Water {
                 tv(4, water_map),
                 tv(5, sh0),
                 tv(6, sh1),
+                tv(7, glass),
+                tv(8, mirror),
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::Sampler(&self.around) },
             ],
         });
         let ov = self.out.create_view(&Default::default());

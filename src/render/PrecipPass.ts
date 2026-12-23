@@ -262,7 +262,8 @@ vec3 skyDome() {
   vec3 around = texture2D(envTex, vec2(0.75, 0.5)).rgb;
   return mix(around * 3.0, sk.rgb, smoothstep(0.0, 0.08, sk.a));
 }
-float rHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// whole-number hash of a cell: the same in the browser and the native engine (sin() of large numbers was not)
+float rHash(vec2 p) { uvec2 q = uvec2(ivec2(floor(p + 0.5))) * uvec2(1597334673u, 3812015801u); return float((q.x ^ q.y) * 1597334673u) * 2.3283064e-10; }
 float rNoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
@@ -283,9 +284,9 @@ vec3 rainVolume(vec3 col, vec3 env) {
   float Tacc = 1.0;
   vec3 L = vec3(0.0);
   float tPrev = t0;
-  for (int i = 1; i <= 14; i++) {
-    float t = max(t0 * pow(dmax / t0, (float(i) - 1.0 + jit) / 14.0), tPrev);
-    if (i == 14) t = dmax;
+  for (int i = 1; i <= 24; i++) {
+    float t = max(t0 * pow(dmax / t0, (float(i) - 1.0 + jit) / 24.0), tPrev);
+    if (i == 24) t = dmax;
     float seg = t - tPrev;
     float tm = 0.5 * (t + tPrev);
     tPrev = t;
@@ -419,6 +420,13 @@ export interface PrecipParams {
   agl: number // camera height above ground (m)
   snowVis?: number // Snow visibility: scales how far you see through the falling snow (1 = as weather reports grade it)
   snowFlakes?: number // Snow flakes: scales how many flakes are drawn near the camera (1 = their real density)
+}
+
+/** how far lamps and lit windows carry (m): clear air cut by haze, fog, rain and snowfall (Snow visibility
+ *  thins or thickens the snow's share as it does the falling snow itself) */
+export function lightVisibilityM(v: Record<string, number | undefined>, floor = 800): number {
+  return 80000 * Math.pow(1 - Math.min(0.97, v.haze ?? 0), 2) * (1 - 0.95 * (v.fog ?? 0)) * (1 - 0.7 * (v.rain ?? 0))
+    * Math.pow(1 - 0.8 * (v.snow ?? 0), 1 / Math.max(0.05, v.snowVis ?? 1)) + floor
 }
 
 /** how far you see through falling snow (m), at a snowfall amount and the Snow visibility scale */

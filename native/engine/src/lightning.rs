@@ -295,10 +295,10 @@ impl Bolts {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, frame: &wgpu::TextureView, vz: &wgpu::TextureView, verts: &[f32], vfov: f64, w: u32, h: u32, time: f64, scale: f64) {
+    pub fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, frame: &wgpu::TextureView, vz: &wgpu::TextureView, verts: &[f32], lens: crate::gpu::Lens, w: u32, h: u32, time: f64, scale: f64) {
         use wgpu::util::DeviceExt;
         if verts.is_empty() { return; }
-        let proj = crate::precip::gl_projection(vfov, w as f64 / h as f64);
+        let proj = crate::precip::gl_projection(lens, w as f64 / h as f64);
         queue.write_buffer(&self.ubuf, 0, bytemuck::bytes_of(&BoltU { proj: proj.as_mat4().to_cols_array(), res: [w as f32, h as f32, time as f32, scale as f32] }));
         let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("bolt verts"), contents: bytemuck::cast_slice(verts), usage: wgpu::BufferUsages::VERTEX });
         let tv = self.target.create_view(&Default::default());

@@ -1,4 +1,5 @@
 import { UpdateNotice } from './ui/UpdateNotice'
+import { CoverageNotice } from './ui/CoverageNotice'
 import { useEffect, useState, type FC } from 'react'
 import { closeProject, hookWindowClose, newProject, openFromSystem, openProject, saveCopy, saveProject } from './state/projectFile'
 import { selectAllKeys } from './ui/menus'
@@ -146,7 +147,7 @@ const App: FC = () => {
         <Splitter axis="x" sign={1} value={sizes.left} onChange={v => setSizes({ left: v })} onReset={() => setSizes({ left: DEFAULT_SIZES.left })} />
         <div className="center">
           <ViewportToolbar />
-          <Viewport><Hud /></Viewport>
+          <Viewport><Hud /><CoverageNotice /></Viewport>
           <Splitter axis="y" sign={-1} value={sizes.timeline} onChange={v => setSizes({ timeline: v })} onReset={() => setSizes({ timeline: DEFAULT_SIZES.timeline })} />
           <Timeline />
         </div>

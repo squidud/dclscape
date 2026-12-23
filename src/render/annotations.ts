@@ -17,6 +17,9 @@ import { ecefToGeo, geoToECEF } from '../lib/geo'
 import { overpass, type OsmEl, type OsmWay } from '../sim/ground'
 import { hashedName, readStored, writeStored } from '../lib/osmStore'
 
+/** fade: opacity. draw: lines draw themselves, then the text wipes in. rise: the text slides up into place. pop: grows from its point. */
+export type AnnotationAnim = 'fade' | 'draw' | 'rise' | 'pop'
+
 /**
  * callout: dot, leader and boxed text. pin: stem up to a box. title: large text over the point.
  * tag: dot and unboxed text beside it. bracket: corner brackets round the point, text beside.
@@ -55,8 +58,10 @@ export interface Annotation {
   /** shown from / until this time on the shot's timeline (s); null = from the start / to the end */
   t0: number | null
   t1: number | null
-  /** fade in / out at t0 / t1 (s): 0 cuts (default 0.25) */
+  /** length of the way in / out at t0 / t1 (s): 0 cuts (default 0.25) */
   fade?: number
+  /** how it comes in, and goes out the same way in reverse (default fade) */
+  anim?: AnnotationAnim
   /** text size, x the default */
   textSize?: number
   /** label text colour (#rrggbb, default white) and box colour (#rrggbb, default near-black) */
@@ -351,6 +356,7 @@ const _pa: Proj = { x: 0, y: 0, u: 0, v: 0, z: 0 }, _pb: Proj = { x: 0, y: 0, u:
  */
 function ecefLine(ctx: Ctx, a: Vector3, b: Vector3, cam: Camera, w: number, h: number, warp: LensWarp, depth: DepthMap | null, minN: number): void {
   let n = minN
+  if (anim.line < 1) b.sub(a).multiplyScalar(anim.line).add(a)
   const okA = projectEcef(a, cam, w, h, warp, _pa), okB = projectEcef(b, cam, w, h, warp, _pb)
   if (okA && okB) {
     const px = Math.hypot(_pb.x - _pa.x, _pb.y - _pa.y)
@@ -407,6 +413,9 @@ function fillBox(ctx: Ctx, box: NonNullable<Annotation['box']>, cam: Camera, w: 
   const path = new Path2D()
   for (const f of faces) {
     if (f.some(p => p == null)) continue
+    // all turning the same way: seen from here the near and far walls turn opposite ways, and
+    // where they overlap the fill rule took them as a hole
+    if (f.reduce((A, q, i) => A + q![0] * f[(i + 1) % 4]![1] - q![1] * f[(i + 1) % 4]![0], 0) < 0) f.reverse()
     path.moveTo(f[0]![0], f[0]![1])
     for (let i = 1; i < f.length; i++) path.lineTo(f[i]![0], f[i]![1])
     path.closePath()
@@ -503,6 +512,33 @@ function roundRect(ctx: Ctx, x: number, y: number, w: number, h: number, r: numb
   ctx.closePath()
 }
 
+/** the label being drawn on its way in or out: how far its lines (line) and its text (text) are, 0-1 */
+const anim = { type: 'fade' as AnnotationAnim, line: 1, text: 1 }
+const ease = (x: number): number => 1 - (1 - Math.max(0, Math.min(1, x))) ** 3
+function setAnim(type: AnnotationAnim, k: number): void {
+  anim.type = type
+  anim.line = type === 'draw' ? ease(k / 0.6) : 1
+  anim.text = type === 'draw' ? ease((k - 0.4) / 0.6) : ease(k)
+}
+
+/** draw a label's text (inside the box x, y, w, h) at the current point of its animation; `from`: the side it wipes in from */
+function text(ctx: Ctx, x: number, y: number, w: number, h: number, from: 'left' | 'center' | 'right', draw: () => void): void {
+  const k = anim.text
+  if (k >= 1 || anim.type === 'fade' || anim.type === 'pop') { draw(); return }
+  if (k <= 0) return
+  ctx.save()
+  if (anim.type === 'rise') ctx.translate(0, (1 - k) * h * 0.9)
+  else {
+    // (room for the soft shadow round the text)
+    const m = h * 0.6, W = (w + 2 * m) * k
+    ctx.beginPath()
+    ctx.rect(from === 'left' ? x - m : from === 'right' ? x + w + m - W : x + w / 2 - W / 2, y - m, W, h + 2 * m)
+    ctx.clip()
+  }
+  draw()
+  ctx.restore()
+}
+
 const FONT = 'Inter, "Helvetica Neue", Helvetica, Arial, sans-serif'
 
 function hexA(hex: string, alpha: number): string {
@@ -520,6 +556,7 @@ function textBox(ctx: Ctx, x: number, y: number, a: Annotation, s: number, align
   const bw = Math.max(w1, w2) + pad * 2
   const bh = big + (a.sub !== '' ? gap + small : 0) + pad * 1.6
   const bx = align === 'center' ? x - bw / 2 : align === 'right' ? x - bw : x
+  text(ctx, bx, y, bw, bh, align, () => {
   ctx.fillStyle = a.boxColor != null ? hexA(a.boxColor, 0.78) : 'rgba(12, 14, 18, 0.72)'
   roundRect(ctx, bx, y, bw, bh, s * 0.35)
   ctx.fill()
@@ -533,6 +570,7 @@ function textBox(ctx: Ctx, x: number, y: number, a: Annotation, s: number, align
     ctx.font = `400 ${small}px ${FONT}`
     ctx.fillText(a.sub, bx + pad, y + pad * 0.8 + big + gap)
   }
+  })
   return { w: bw, h: bh }
 }
 
@@ -546,14 +584,16 @@ function plainText(ctx: Ctx, x: number, y: number, a: Annotation, s: number, ali
   ctx.textBaseline = 'middle'
   ctx.fillStyle = a.textColor ?? '#ffffff'
   ctx.font = `600 ${big}px ${FONT}`
-  ctx.fillText(a.text, x, y)
-  let w = ctx.measureText(a.text).width
+  const w1 = ctx.measureText(a.text).width
+  text(ctx, align === 'right' ? x - w1 : x, y - big / 2, w1, big, align, () => ctx.fillText(a.text, x, y))
+  let w = w1
   if (a.sub !== '') {
     ctx.textBaseline = 'top'
     ctx.font = `400 ${small}px ${FONT}`
     ctx.fillStyle = hexA(a.textColor ?? '#ffffff', 0.8)
-    ctx.fillText(a.sub, x, y + big * 0.6)
-    w = Math.max(w, ctx.measureText(a.sub).width)
+    const w2 = ctx.measureText(a.sub).width
+    text(ctx, align === 'right' ? x - w2 : x, y + big * 0.6, w2, small, align, () => ctx.fillText(a.sub, x, y + big * 0.6))
+    w = Math.max(w, w2)
   }
   ctx.restore()
   return w
@@ -561,9 +601,15 @@ function plainText(ctx: Ctx, x: number, y: number, a: Annotation, s: number, ali
 
 /** a thin white line with a dark line under it, so it reads on any background */
 function leader(ctx: Ctx, h: number, pts: [number, number][]): void {
+  let left = anim.line >= 1 ? Infinity : anim.line * pts.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1]), 0)
+  if (left <= 0) return
   ctx.beginPath()
   ctx.moveTo(pts[0][0], pts[0][1])
-  for (const q of pts.slice(1)) ctx.lineTo(q[0], q[1])
+  for (let i = 1; i < pts.length && left > 0; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i], L = Math.hypot(bx - ax, by - ay), f = L > left ? left / L : 1
+    ctx.lineTo(ax + (bx - ax) * f, ay + (by - ay) * f)
+    left -= L
+  }
   ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)'
   ctx.lineWidth = Math.max(2, h * 0.004)
   ctx.stroke()
@@ -588,12 +634,13 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
     const k = annotationFade(a, t)
     if (k <= 0) continue
     ctx.save()
-    ctx.globalAlpha = k
+    setAnim(a.anim ?? 'fade', k)
+    ctx.globalAlpha = anim.type === 'draw' ? Math.min(1, k * 5) : anim.type === 'pop' ? Math.min(1, k * 2) : k
     if (a.box != null) {
       const { corners, base, top, wire } = a.box
       const dm = a.occlude === true ? depth ?? null : null
       const look = outlineLook(a, lookDefault)
-      if (look.fill > 0 && (a.outline ?? 'box') === 'box') fillBox(ctx, a.box, cam, w, h, warp, look, dm)
+      if (look.fill > 0 && (a.outline ?? 'box') === 'box') fillBox(ctx, a.box, cam, w, h, warp, anim.line < 1 ? { ...look, fill: look.fill * anim.text } : look, dm)
       ctx.beginPath()
       if (a.outline === 'simple' && wire != null) {
         enu(wire.origin[0], wire.origin[1], wire.origin[2])
@@ -621,6 +668,11 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
     const p = projectGeo(a.lon, a.lat, a.alt, cam, w, h, warp)
     if (p != null && a.text !== '') {
       const [x, y] = p
+      if (anim.type === 'pop' && k < 1) {
+        // a little past its size, then back
+        const g = Math.max(0.001, 1 + 2.2 * (k - 1) ** 3 + 1.2 * (k - 1) ** 2)
+        ctx.translate(x, y); ctx.scale(g, g); ctx.translate(-x, -y)
+      }
       const ts = Math.max(0.25, a.textSize ?? 1)
       const s = h * 0.024 * ts
       // moved text (offset, in frame heights: x right, y up)
@@ -636,12 +688,14 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
         ctx.shadowBlur = big * 0.25
         ctx.fillStyle = a.textColor ?? '#ffffff'
         ctx.font = `700 ${big}px ${FONT}`
-        ctx.fillText(a.text, x + dx, y + dy)
+        const tw = ctx.measureText(a.text).width
+        text(ctx, x + dx - tw / 2, y + dy - big, tw, big, 'center', () => ctx.fillText(a.text, x + dx, y + dy))
         if (a.sub !== '') {
           ctx.textBaseline = 'top'
           ctx.font = `400 ${big * 0.42}px ${FONT}`
           ctx.fillStyle = hexA(a.textColor ?? '#ffffff', 0.85)
-          ctx.fillText(a.sub, x + dx, y + dy + big * 0.12)
+          const sw = ctx.measureText(a.sub).width
+          text(ctx, x + dx - sw / 2, y + dy + big * 0.12, sw, big * 0.42, 'center', () => ctx.fillText(a.sub, x + dx, y + dy + big * 0.12))
         }
       } else if (a.style === 'pin') {
         const stem = h * 0.06
@@ -686,15 +740,16 @@ export function drawAnnotations(ctx: Ctx, w: number, h: number, cam: Camera, war
         ctx.shadowColor = 'rgba(0, 0, 0, 0.7)'; ctx.shadowBlur = s * 0.3
         ctx.textAlign = left ? 'right' : 'left'
         const tx = ex + sg * s * 0.3
+        const at = left ? tx - tw : tx, from = left ? 'right' : 'left'
         ctx.fillStyle = a.textColor ?? '#ffffff'
         ctx.textBaseline = 'bottom'
         ctx.font = `600 ${big}px ${FONT}`
-        ctx.fillText(a.text, tx, ey - s * 0.25)
+        text(ctx, at, ey - s * 0.25 - big, tw, big, from, () => ctx.fillText(a.text, tx, ey - s * 0.25))
         if (a.sub !== '') {
           ctx.textBaseline = 'top'
           ctx.font = `400 ${small}px ${FONT}`
           ctx.fillStyle = hexA(a.textColor ?? '#ffffff', 0.8)
-          ctx.fillText(a.sub, tx, ey + s * 0.3)
+          text(ctx, at, ey + s * 0.3, tw, small, from, () => ctx.fillText(a.sub, tx, ey + s * 0.3))
         }
         ctx.restore()
       } else if (a.style === 'mappin') {

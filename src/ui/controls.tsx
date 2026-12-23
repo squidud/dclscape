@@ -151,9 +151,10 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
   const def = PARAM_MAP[id]
   const value = useStore(s => s.project.values[id])
   const keys = useStore(s => s.project.tracks[id])
-  const time = useStore(s => s.ui.time)
-  const setValue = useStore(s => s.setValue)
   const animated = (keys?.length ?? 0) > 0
+  // (only an animated value follows the clock)
+  const time = useStore(s => animated ? s.ui.time : 0)
+  const setValue = useStore(s => s.setValue)
   const onKey = keys?.find(k => Math.abs(k.t - time) < 1 / 60)
   // this value's keys either side of the playhead (jump buttons)
   const prevKey = animated ? keys!.filter(k => k.t < time - 1 / 60).reduce<number | null>((b, k) => b == null || k.t > b ? k.t : b, null) : null
@@ -182,7 +183,7 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
             e.preventDefault()
             const st = getState()
             if (onKey != null) st.removeKeys([`${id}:${onKey.id}`])
-            else st.addKey(id, time, shown)
+            else st.addKey(id, st.ui.time, shown)
           }}
         ><Diamond size={10} fill={onKey != null ? 'currentColor' : 'none'} /></button>
         {animated && <button className="keybtn keynav" disabled={nextKey == null} title="Next keyframe of this value"

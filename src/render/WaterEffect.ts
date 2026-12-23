@@ -34,20 +34,48 @@ uniform mat4 projInv;
 uniform sampler2D waterMap;
 uniform mat3 viewToEnu;
 uniform vec3 camEnu;
-uniform vec4 mapRect; // z: half size, w: has map
+uniform vec4 mapRect; // x, y: height of the mapped water, ± (0: unknown), z: half size, w: has map
 varying vec2 vUv;
 
-float mappedAt(vec2 uv) {
-  if (mapRect.w < 0.5) return 0.0;
+// xyz in the street map's frame, w: distance along the view axis (0: sky)
+vec4 mapPoint(vec2 uv) {
   float d = texture(depthBuffer, uv).r;
-  if (d >= 0.99999) return 0.0;
+  if (d >= 0.99999) return vec4(0.0);
   float vz = perspectiveDepthToViewZ(d, cameraNear, cameraFar);
   vec4 r = projInv * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
   vec3 dir = r.xyz / r.w;
-  vec3 pE = camEnu + viewToEnu * (dir * (vz / dir.z));
+  return vec4(camEnu + viewToEnu * (dir * (vz / dir.z)), -vz);
+}
+
+// dark ground at the height of the mapped water (waterLevel.ts; the earth curves away)
+float atLevel(vec2 uv) {
+  vec4 p = mapPoint(uv);
+  if (p.w <= 0.0) return 0.0;
+  float lum = dot(texture(inputBuffer, uv).rgb, vec3(0.2126, 0.7152, 0.0722));
+  return (1.0 - smoothstep(mapRect.y, mapRect.y + 0.8, abs(p.z + dot(p.xy, p.xy) / 12742000.0 - mapRect.x))) * (1.0 - smoothstep(0.24, 0.32, lum));
+}
+
+// w: the map's water, 0.5 where a bridge crosses it (or at a shoreline): what lies at the water's height is water
+float underDeck(float w, vec3 p) {
+  float at = mapRect.y <= 0.0 ? 0.0 : 1.0 - smoothstep(mapRect.y, mapRect.y + 0.8, abs(p.z + dot(p.xy, p.xy) / 12742000.0 - mapRect.x));
+  return mix(max(0.0, 2.0 * w - 1.0), min(1.0, 2.0 * w), at);
+}
+
+float mappedAt(vec2 uv) {
+  if (mapRect.w < 0.5) return 0.0;
+  vec4 p = mapPoint(uv);
+  if (p.w <= 0.0) return 0.0;
+  vec3 pE = p.xyz;
   vec2 m = pE.xy / (2.0 * mapRect.z) + 0.5;
-  if (m.x <= 0.0 || m.y <= 0.0 || m.x >= 1.0 || m.y >= 1.0) return 0.0;
-  return texture(waterMap, m).r;
+  if (m.x <= 0.0 || m.y <= 0.0 || m.x >= 1.0 || m.y >= 1.0) {
+    // past the map: at the height of the mapped water, and wide: still so 40 and 80 m to one side
+    if (mapRect.y <= 0.0 || mapRect.y > 3.3) return 0.0;
+    float here = atLevel(uv);
+    if (here <= 0.0) return 0.0;
+    vec2 s = vec2(40.0 / (p.w * 2.0 * projInv[0][0]), 0.0);
+    return here * max(min(atLevel(uv - s), atLevel(uv - 2.0 * s)), min(atLevel(uv + s), atLevel(uv + 2.0 * s)));
+  }
+  return underDeck(texture(waterMap, m).r, pE);
 }
 
 float waterAt(vec2 uv) {
@@ -164,6 +192,7 @@ uniform sampler2D dclShadow;
 uniform mat4 dclShadowView0;
 uniform mat4 dclShadowView1;
 uniform vec2 dclShadowRadius;
+uniform vec4 dclShadowShift;
 uniform float dclShadowTexel;
 // mapped water by kind (street map frame): r any, g river, b still, a harbour
 uniform sampler2D waterMap;
@@ -179,25 +208,36 @@ uniform float minorRadiusM;   // m: residential streets are mapped within this r
 uniform float urbanFarM;      // urban density beyond the mapped area
 uniform sampler2D normalBuffer; // view-space normals (glass facades)
 uniform float glassK;   // building glass reflectivity: 0 none, 1 physical, 2 mirror
+uniform vec3 glassMix;  // user scales: x sun glint, y brightness of what is mirrored, z the distant buildings' sheen
+#ifdef GLASS_MAP
+// test, dev server only: glass found by the window model (src/dev/glassMarks.ts); r: glass, g: weight, ba: the pane's facing
+uniform sampler2D glassMap;
+uniform sampler2D glassSky;    // the city and sky around the camera, every direction, in the map's frame
+uniform mat3 glassToView;
+uniform float glassGain;
+uniform float glassShow;
+#endif
 
 const float PI_ = 3.14159265;
 
-float shadowCascade(float slot, mat4 toSun, float radius, vec3 p, float slopeK) {
+// x: lit, y: how much this map counts here (as atmospherePatch.ts dclCascade)
+vec2 shadowCascade(float slot, mat4 toSun, float radius, vec2 shift, vec3 p, float slopeK) {
   vec3 q = (toSun * vec4(p, 1.0)).xyz;
   vec2 st = q.xy / (2.0 * radius) + 0.5;
-  if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) return -1.0;
+  if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) return vec2(1.0, 0.0);
   float o = texture(dclShadow, vec2((st.x + slot) * 0.5, st.y)).r;
   float texel = 2.0 * radius * dclShadowTexel;
-  return (o <= 0.0 || -q.z - (texel * (1.0 + 1.5 * slopeK) + 0.3) <= o) ? 1.0 : 0.0;
+  return vec2((o <= 0.0 || -q.z - (texel * (1.0 + 1.5 * slopeK) + 0.3) <= o) ? 1.0 : 0.0, smoothstep(0.465, 0.38, max(abs(st.x - 0.5 - shift.x), abs(st.y - 0.5 - shift.y))));
 }
 
 float sunVisible(vec3 p, float nl) {
   if (shadowOn <= 0.0) return 1.0;
   float c = clamp(abs(nl), 0.05, 1.0);
   float slopeK = min(sqrt(1.0 - c * c) / c, 12.0);
-  float v = shadowCascade(0.0, dclShadowView0, dclShadowRadius.x, p, slopeK);
-  if (v < 0.0) v = shadowCascade(1.0, dclShadowView1, dclShadowRadius.y, p, slopeK);
-  return v < 0.0 ? 1.0 : v;
+  vec2 n = shadowCascade(0.0, dclShadowView0, dclShadowRadius.x, dclShadowShift.xy, p, slopeK);
+  if (n.y >= 1.0) return n.x;
+  vec2 f = shadowCascade(1.0, dclShadowView1, dclShadowRadius.y, dclShadowShift.zw, p, slopeK);
+  return mix(mix(1.0, f.x, f.y), n.x, n.y);
 }
 
 #ifdef CLOUD_SHADOW
@@ -247,13 +287,15 @@ float cloudSunTransmittance(vec3 viewPos) {
 }
 #endif
 
+// whole-number hash of a cell: the same in the browser and the native engine (sin() of large numbers was not)
+float cellHash(vec2 p) { uvec2 q = uvec2(ivec2(floor(p + 0.5))) * uvec2(1597334673u, 3812015801u); return float((q.x ^ q.y) * 1597334673u) * 2.3283064e-10; }
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
-  float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
-  float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
-  float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
-  float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+  float a = cellHash(i);
+  float b = cellHash(i + vec2(1.0, 0.0));
+  float c = cellHash(i + vec2(0.0, 1.0));
+  float d = cellHash(i + vec2(1.0, 1.0));
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
 }
 
@@ -303,6 +345,49 @@ bool traceHit(vec3 p0, vec3 R, float dist, out vec3 col) {
   return false;
 }
 
+#ifdef GLASS_MAP
+// What a pane mirrors. First the surroundings: a panorama of the real city and sky around the camera
+// (src/dev/glassCity.ts). Steady, whatever the frame shows. The panorama is seen from the camera and the ray
+// starts at the wall: assume it meets something about 250 m on.
+vec3 mirrorAround(vec3 p, vec3 R) {
+  vec3 at = transpose(glassToView) * (p + R * 250.0);
+  vec3 r = normalize(at);
+  return texture(glassSky, vec2(atan(r.y, r.x) / 6.2831853 + 0.5, asin(clamp(r.z, -1.0, 1.0)) / 3.14159265 + 0.5)).rgb * glassGain;
+}
+// Then what stands in front of it, as far as the frame shows it. w: how much to trust it, falling to 0
+// towards the frame's edges, so nothing pops in or out as the camera moves.
+vec4 mirrorHit(vec3 p0, vec3 R, float dist) {
+  float t = max(1.5, dist * 0.012), was = 0.0;
+  for (int i = 0; i < 44; i++) {
+    vec3 p = p0 + R * t;
+    vec4 c = proj * vec4(p, 1.0);
+    vec2 s = c.xy / c.w * 0.5 + 0.5;
+    if (c.w <= 0.0 || s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) return vec4(0.0);
+    float d = readDepth(s);
+    if (d < 0.9999999 && p.z < viewAt(s, d).z) {
+      float a = was, b = t;
+      for (int k = 0; k < 6; k++) {
+        float m = 0.5 * (a + b);
+        c = proj * vec4(p0 + R * m, 1.0); s = c.xy / c.w * 0.5 + 0.5; d = readDepth(s);
+        if (d < 0.9999999 && (p0 + R * m).z < viewAt(s, d).z) b = m; else a = m;
+      }
+      p = p0 + R * b; c = proj * vec4(p, 1.0); s = c.xy / c.w * 0.5 + 0.5; d = readDepth(s);
+      float gap = viewAt(s, d).z - p.z;
+      vec3 nh = texture(normalBuffer, s).xyz;
+      // on the surface, and on its front (behind an edge there is no telling what the ray meets)
+      if (d < 0.9999999 && gap < 1.0 + 0.015 * b && nh != vec3(0.0)) {
+        float front = smoothstep(0.02, 0.2, -dot(normalize(nh * 2.0 - 1.0), R));
+        vec2 e = min(s, 1.0 - s);
+        return vec4(texture(inputBuffer, s).rgb, front * smoothstep(0.0, 0.16, min(e.x, e.y)) * (1.0 - texture(waterMask, s).r));
+      }
+    }
+    was = t;
+    t *= 1.13;
+  }
+  return vec4(0.0);
+}
+#endif
+
 vec3 unlitAt(vec2 p) { vec3 a = texture(waterMask, p).gba; return a * a; }
 float fgLum(vec2 p) { return dot(unlitAt(p), vec3(0.2126, 0.7152, 0.0722)); }
 ${FACADE_RECT_GLSL}
@@ -334,6 +419,14 @@ float facadeReflectionMask(vec2 uv, vec3 p, vec3 n, vec3 up, vec3 albedo) {
     if (d >= 0.9999999) continue;
     float planeGap = abs(dot(viewAt(probe, d) - p, n));
     float w = 1.0 - smoothstep(0.25, 0.75, planeGap);
+    // and facing the same way: tree canopies, roof clutter and building corners pass the
+    // plane test now and then, but their normals scatter (park trees took glass, 2026-12-18)
+    vec3 nP = texture(normalBuffer, probe).xyz;
+    if (nP == vec3(0.0)) continue;
+    nP = normalize(nP * 2.0 - 1.0);
+    vec3 nPh = nP - up * dot(nP, up);
+    // (loosely: a wall's own tile normals vary along its seams, and glass there must not break up)
+    w *= smoothstep(0.55, 0.8, dot(nPh, n) / max(length(nPh), 1e-4)) * (1.0 - smoothstep(0.4, 0.6, abs(dot(nP, up))));
     vec3 a = unlitAt(probe);
     float l = dot(a, luma);
     support += w;
@@ -347,13 +440,21 @@ float facadeReflectionMask(vec2 uv, vec3 p, vec3 n, vec3 up, vec3 albedo) {
   float mean = dot(meanColor, luma);
   float contrast = sqrt(max(lumSqSum / (1.0 + support) - mean * mean, 0.0)) / max(mean, 0.02);
   float blue = (meanColor.b - meanColor.r) / max(meanColor.b, 0.02);
+  // a green neighbourhood is foliage, whatever its normals do
+  if (meanColor.g > meanColor.r * 1.06 && meanColor.g > meanColor.b) return 0.0;
   // Distant curtain walls get a quiet, continuous reflection when their photo
   // is dark, cool and even. Once the individual windows resolve, use their edges.
   float closeUp = smoothstep(2.0, 3.5, min(lH, lV) / rs);
-  float curtain = 0.48 * smoothstep(0.02, 0.18, blue) * (1.0 - smoothstep(0.13, 0.34, mean));
+  // Up close a wall in shadow, lit by the blue sky, looks much like dark glass: stone
+  // there passed (mottled blobs on a shaded LaSalle St wall, 2026-12-18). The glass
+  // reads distinctly bluer than such stone, so close up the blue test is stricter.
+  float curtain = 0.48 * smoothstep(mix(0.02, 0.1, closeUp), mix(0.18, 0.3, closeUp), blue) * (1.0 - smoothstep(0.13, 0.34, mean));
   curtain *= (1.0 - smoothstep(0.06, 0.21, contrast)) * (1.0 - smoothstep(0.025, 0.09, lum - mean));
   vec4 pane = facadeWindowRect(uv, texelSize, uH, uV, rs, true);
-  return wall * max(curtain * mix(1.0, 0.35, closeUp), 0.9 * pane.x * smoothstep(0.0, 0.65, pane.y));
+  // the curtain stays even across the wall unless its own frames are measured here
+  // (dark glass towers broke into blotches where only the pane test passed)
+  float frames = closeUp * smoothstep(0.0, 0.65, pane.y) * (1.0 - pane.x);
+  return wall * max(curtain * mix(1.0, 0.35, frames), 0.9 * pane.x * smoothstep(0.0, 0.65, pane.y));
 }
 
 // Is there a building here? As the city lights decide it for the night windows (CityLights.ts):
@@ -396,19 +497,51 @@ vec3 glassFacade(vec3 inputColor, vec2 uv, float depth) {
   float cosV = dot(n, -V);
   if (cosV < 0.02) return inputColor;
   vec3 albedo = unlitAt(uv);
-  if (albedo.g > albedo.r * 1.12 && albedo.g > albedo.b) return inputColor; // trees
+  float known = 0.0, found = 0.0;
+  #ifdef GLASS_MAP
+  vec4 gm = texture(glassMap, uv);
+  known = smoothstep(0.02, 0.3, gm.g) * (1.0 - smoothstep(560.0, 650.0, dist));
+  found = smoothstep(0.05, 0.95, gm.r / max(gm.g, 1e-4));
+  if (known > 0.99 && found < 0.01) return inputColor;
+  #endif
+  if (known < 0.5 && albedo.g > albedo.r * 1.12 && albedo.g > albedo.b) return inputColor; // trees
   float built = builtUpAt(viewPos);
   if (built < 0.01) return inputColor;
+  #ifdef GLASS_MAP
+  // Too far off (or not looked at yet) to tell the windows: the whole wall gets the share of a mirror its
+  // windows would add up to, more where the photo is dark. Even by nature, so it can't come out in blotches.
+  float even = 0.0;
+  if (known < 0.99) {
+    float l = 0.0;
+    for (int i = 0; i < 9; i++) l += fgLum(uv + vec2(float(i % 3) - 1.0, float(i / 3) - 1.0) * texelSize * 2.5);
+    even = min(1.0, glassMix.z * mix(0.42, 0.1, smoothstep(0.03, 0.3, l / 9.0)));
+  }
+  float g = mix(even, found, known) * built * vert;
+  if (glassShow > 0.5) return mix(inputColor, vec3(dot(inputColor, vec3(0.3333))) * mix(vec3(2.2, 1.4, 0.2), vec3(3.0, 0.15, 0.1), known), 0.6 * g);
+  // the pane's own flat facing, not the bumpy photo mesh's
+  if (known > 0.0 && dot(gm.ba, gm.ba) > 1e-8) {
+    vec3 flatN = normalize(glassToView * vec3(gm.ba, 0.0));
+    if (dot(flatN, n) > 0.6) n = normalize(mix(n, flatN, known));
+    cosV = max(dot(n, -V), 0.02);
+  }
+  #else
   float g = facadeReflectionMask(uv, viewPos, n, upV, albedo) * built * vert;
+  #endif
   if (g < 0.01) return inputColor;
   float F = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
   float Fr = glassK <= 1.0 ? F * glassK : mix(F, 1.0, glassK - 1.0);
   // one mirror ray (jittered rays sparkled on the photogrammetry's noisy normals)
   vec3 p0 = viewPos + n * 0.3;
   vec3 R = reflect(V, n);
+  #ifdef GLASS_MAP
+  vec3 refl = mirrorAround(p0, R);
+  if (known > 0.01) { vec4 h = mirrorHit(p0, R, dist); refl = mix(refl, h.rgb, h.a * known); }
+  #else
   vec3 hit;
   // a ray toward the street that meets nothing on screen: the dark ground
   vec3 refl = traceHit(p0, R, dist, hit) ? hit : (dot(R, upV) < 0.0 ? inputColor * 0.6 : skyToward(R, inputColor * 1.5));
+  #endif
+  refl *= glassMix.y;
   vec3 glint = vec3(0.0);
   vec3 L = sunView;
   if (dot(L, upV) > 0.0 && dot(n, L) > 0.0) {
@@ -426,8 +559,13 @@ vec3 glassFacade(vec3 inputColor, vec2 uv, float depth) {
     #endif
   }
   // the photo already holds about the normal-incidence reflection: take that out
+  #ifdef GLASS_MAP
+  // (a dark pane keeps its colour: in shade the sum would take out more than there is)
+  vec3 body = max(inputColor - 0.04 * refl, 0.4 * inputColor) / 0.96;
+  #else
   vec3 body = max(inputColor - 0.04 * refl, vec3(0.0)) / 0.96;
-  vec3 glass = body * (1.0 - Fr) + refl * Fr + glint * min(glassK, 1.0);
+  #endif
+  vec3 glass = body * (1.0 - Fr) + refl * Fr + glint * min(glassK, 1.0) * glassMix.x;
   return mix(inputColor, glass, g);
 }
 
@@ -483,7 +621,8 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   if (mapRectM.w > 0.5) {
     vec3 pM = camEnuM + viewToEnuM * viewPos;
     vec2 mu = pM.xy / (2.0 * mapRectM.z) + 0.5;
-    if (mu.x > 0.0 && mu.y > 0.0 && mu.x < 1.0 && mu.y < 1.0) kindW = texture(waterMap, mu);
+    // past the map the same water goes on (no seam in the waves), turning to open water further out
+    kindW = texture(waterMap, clamp(mu, 0.001, 0.999)) * (1.0 - smoothstep(1.0, 3.0, max(abs(mu.x - 0.5), abs(mu.y - 0.5)) * 2.0));
   }
   float wRiver = kindW.g, wStill = kindW.b, wHarb = kindW.a;
   float wOpen = max(0.0, 1.0 - wRiver - wStill - wHarb);
@@ -492,6 +631,11 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   float lp = clamp(min(0.35 * windSpeed * windSpeed, lpMax), 0.5, 60.0) * mix(0.6, 1.0, min(waveHeight, 1.0)) * (1.0 + 0.25 * max(waveHeight - 1.0, 0.0));
   float sigma2 = (0.003 + 0.00512 * windSpeed) * waveHeight * waveHeight * sigK;
   const int NW = 24;
+// each wave's length factor, direction and phase: fixed numbers, because hashing them with
+// sin() gave the browser and the native engine different seas
+const float WAVE_LEN[24] = float[24](0.85000, 1.13363, 0.87643, 1.12612, 0.85242, 0.89421, 1.02773, 1.08800, 1.05241, 0.85722, 0.87700, 0.85102, 1.05270, 1.11782, 0.93150, 1.10518, 1.06636, 0.85959, 1.11134, 1.02639, 1.02176, 1.04957, 1.05435, 0.97165);
+const float WAVE_ANG[24] = float[24](-0.23425, 0.79207, 0.02797, -0.55063, 0.42387, -0.08921, -0.94589, 0.14223, -0.34453, 0.64253, -0.00269, -0.69319, 0.30471, -0.17353, 0.88957, 0.06461, -0.46815, 0.50381, -0.04729, -0.84630, 0.19944, -0.27470, 0.73372, 0.01103);
+const float WAVE_PH[24] = float[24](0.00000, 4.43424, 5.34110, 3.76211, 4.17471, 2.25045, 5.84238, 3.14839, 3.30327, 0.50452, 1.76230, 4.80314, 3.21271, 1.62090, 5.98418, 0.83692, 4.27810, 2.28560, 3.74966, 1.50769, 3.50431, 2.37051, 2.18384, 0.18243);
   float amp = sqrt(2.0 * sigma2 / float(NW));
   // the pixel's footprint on the water: dist * pxAngle across the line of
   // sight, stretched by 1/cosI along it. A wave is limited by the footprint
@@ -530,25 +674,34 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
       unresolved += a * a * 0.5 * (1.0 - vis);
     }
   }
+  vec2 chop = vec2(0.0);
+  float drawn = 0.0, all = 0.0;
   for (int i = 0; i < NW; i++) {
     float fi = float(i);
-    float lambda = lp * pow(0.84, fi) * mix(0.85, 1.15, fract(sin(fi * 3.17) * 917.3));
+    float lambda = lp * pow(0.84, fi) * WAVE_LEN[i];
     float k = 2.0 * PI_ / lambda;
     float w = sqrt(9.81 * k);
     // mostly downwind, short waves spread wider
     float spread = mix(0.8, 1.6, fi / float(NW - 1));
-    float ang = (fract(sin(fi * 12.9898) * 43758.5453) - 0.5) * 2.0 * spread;
+    float ang = WAVE_ANG[i] * spread;
     vec2 d = vec2(windDir.x * cos(ang) - windDir.y * sin(ang), windDir.x * sin(ang) + windDir.y * cos(ang));
-    float ph = fract(sin(fi * 78.233) * 12345.678) * 6.2831;
+    float ph = WAVE_PH[i];
     // a wave is drawn only if it spans >= ~5 pixels along its direction of
     // travel; finer ones would alias
     float cd = dot(d, vh);
     float foot = foot0 * sqrt(cd * cd * invCos2 + 1.0 - cd * cd);
     float vis = 1.0 - smoothstep(0.1, 0.2, foot / lambda);
     float a = amp * gust * mix(0.6, 1.3, fract(fi * 0.618 + 0.3));
-    slope += d * a * cos(k * dot(d, pw) - w * time + ph) * vis;
-    unresolved += a * a * 0.5 * (1.0 - vis);
+    chop += d * a * cos(k * dot(d, pw) - w * time + ph) * vis;
+    drawn += a * a * 0.5 * vis;
+    all += a * a * 0.5;
   }
+  // Far out only the few longest waves are still wide enough to draw, and a handful of
+  // waves alone reads as straight bars across the water. The drawn sea fades out with its
+  // share of the whole, and what it loses widens the reflections and the glint instead.
+  float seen = smoothstep(0.1, 0.55, drawn / max(all, 1e-9));
+  slope += chop * seen;
+  unresolved += all - drawn * seen;
   vec3 nE = normalize(vec3(-slope, 1.0));
   vec3 n = normalize(enuToView * nE);
   // never let a wave face away from the viewer
@@ -580,6 +733,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   vec3 nV = enuToView * vec3(0.0, 1.0, 0.0);
   vec3 p0 = viewPos + upV * 0.3;
   vec3 refl = vec3(0.0);
+  float seenW = 0.0;
   for (int j = 0; j < 4; j++) {
     float a = rot + float(j) * 1.5708;
     // stratified: ray j draws its radius from the j-th quarter of the distribution
@@ -589,9 +743,12 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     vec3 Rj = reflect(V, nj);
     if (dot(Rj, upV) < 0.0) Rj = reflect(Rj, upV);
     vec3 hit;
-    refl += traceHit(p0, Rj, dist, hit) ? hit : skyToward(Rj, inputColor.rgb * 1.5);
+    // a facet counts by how much of it the camera sees: at grazing angles mostly those tilted this way
+    float wj = max(dot(nj, -V), 0.0) + 1e-3;
+    refl += wj * (traceHit(p0, Rj, dist, hit) ? hit : skyToward(Rj, inputColor.rgb * 1.5));
+    seenW += wj;
   }
-  refl *= 0.25;
+  refl /= seenW;
 
   // --- sun glint (GGX) ------------------------------------------------------------
   vec3 L = sunView;
@@ -683,6 +840,7 @@ export class WaterEffect extends Effect {
         ['dclShadowView0', new Uniform(new Matrix4())],
         ['dclShadowView1', new Uniform(new Matrix4())],
         ['dclShadowRadius', new Uniform(new Vector2(1, 1))],
+        ['dclShadowShift', new Uniform(new Vector4())],
         ['dclShadowTexel', new Uniform(1 / 2048)],
         ['waterMap', new Uniform(null)],
         ['viewToEnuM', new Uniform(new Matrix3())],
@@ -696,6 +854,12 @@ export class WaterEffect extends Effect {
         ['urbanFarM', new Uniform(0)],
         ['normalBuffer', new Uniform(null)],
         ['glassK', new Uniform(1)],
+        ['glassMix', new Uniform(new Vector3(1, 1, 1))],
+        ['glassMap', new Uniform(null)],
+        ['glassShow', new Uniform(0)],
+        ['glassSky', new Uniform(null)],
+        ['glassToView', new Uniform(new Matrix3())],
+        ['glassGain', new Uniform(1)],
         ['cloudShadow', new Uniform(null)],
         ['cloudIntervals', new Uniform([])],
         ['cloudMatrices', new Uniform([])],
@@ -718,6 +882,8 @@ export class WaterEffect extends Effect {
     waveHeight: number; waveDirDeg: number; reflect?: number
     /** building glass: view-space normals and reflectivity (0 off) */
     normalBuffer?: Texture | null; glass?: number
+    /** test, dev server only: the window model's glass on screen (src/dev/glassMarks.ts), and whether to show it */
+    glassMap?: { map: Texture; sky: Texture; toView: Matrix3; gain: number } | null; glassShow?: boolean; glassMix?: [number, number, number]
     sunWorld: Vector3; sunE: { r: number; g: number; b: number }
     shadow: { [k: string]: Uniform } | null
     /** mapped water by kind, in the street map frame (uniform values shared with the city lights) */
@@ -769,6 +935,16 @@ export class WaterEffect extends Effect {
     this.set('reflectK', Math.max(0, o.reflect ?? 1))
     this.set('normalBuffer', o.normalBuffer ?? null)
     this.set('glassK', o.normalBuffer != null ? Math.max(0, o.glass ?? 1) : 0)
+    if ((o.glassMap != null) !== this.defines.has('GLASS_MAP')) {
+      if (o.glassMap != null) this.defines.set('GLASS_MAP', '1'); else this.defines.delete('GLASS_MAP')
+      this.setChanged()
+    }
+    this.set('glassMap', o.glassMap?.map ?? null)
+    this.set('glassSky', o.glassMap?.sky ?? null)
+    if (o.glassMap != null) this.set('glassToView', o.glassMap.toView)
+    this.set('glassGain', o.glassMap?.gain ?? 1)
+    this.u<Vector3>('glassMix').set(...(o.glassMix ?? [1, 1, 1]))
+    this.set('glassShow', o.glassShow === true ? 1 : 0)
     const fov = (cam.fov ?? 50) * Math.PI / 180
     this.set('pxAngle', 2 * Math.tan(fov / 2) / Math.max(1, o.height))
     this.set('strength', o.strength)
@@ -779,6 +955,7 @@ export class WaterEffect extends Effect {
       this.u<Matrix4>('dclShadowView0').copy(sh.dclShadowView0.value as Matrix4)
       this.u<Matrix4>('dclShadowView1').copy(sh.dclShadowView1.value as Matrix4)
       this.u<Vector2>('dclShadowRadius').copy(sh.dclShadowRadius.value as Vector2)
+      this.u<Vector4>('dclShadowShift').copy(sh.dclShadowShift.value as Vector4)
       this.set('dclShadowTexel', sh.dclShadowTexel.value)
     }
   }

@@ -579,6 +579,14 @@ function migrateOldCache(): Promise<void> {
  * own centre), so an area is downloaded once, ever. A stored area missing a layer
  * this version needs gets only that layer; if that fails it is used as it is.
  */
+/** the street map of an area this computer already has, or null; never asks the servers */
+export async function storedNetwork(lon0: number, lat0: number, seed: number): Promise<Network | null> {
+  await migrateOldCache()
+  const near = (await storedAreasNear(lon0, lat0, CACHE_REUSE_M))[0]
+  const stored = near != null ? await readStored<StoredArea>(near.name) : null
+  return stored == null ? null : buildNetwork(stored.elements, stored.lon, stored.lat, seed)
+}
+
 export async function fetchNetwork(lon0: number, lat0: number, seed: number, signal?: AbortSignal): Promise<Network> {
   await migrateOldCache()
   const near = (await storedAreasNear(lon0, lat0, CACHE_REUSE_M))[0]

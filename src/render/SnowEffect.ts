@@ -35,7 +35,8 @@ uniform vec3 camEnuM;
 uniform float amount;         // 0 none, 1 deep
 uniform float pxAngle;
 
-float sHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+// whole-number hash of a cell: the same in the browser and the native engine (sin() of large numbers was not)
+float sHash(vec2 p) { uvec2 q = uvec2(ivec2(floor(p + 0.5))) * uvec2(1597334673u, 3812015801u); return float((q.x ^ q.y) * 1597334673u) * 2.3283064e-10; }
 float sNoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
@@ -48,6 +49,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   vec3 nRaw = texture(normalBuffer, uv).xyz;
   if (nRaw == vec3(0.0)) return;
   float tiles = 1.0 - abs(texture(litMask, uv).r - litMaskTiles);
+  if (abs(inputColor.a - 0.25) < 0.02) tiles = 0.0; // vehicles (GroundTraffic.tsx MARK_LIT)
   if (tiles < 0.01) return;
   vec4 vp = projInv * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
   vec3 viewPos = vp.xyz / vp.w;

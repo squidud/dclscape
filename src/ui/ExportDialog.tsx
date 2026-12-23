@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FC } from 'react'
 
 import { useStore } from '../state/store'
-import { RESOLUTIONS } from '../lib/bodies'
+import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { formatTimecode } from '../lib/timeline'
 import { canEncodeH264, estimateEngine, hasEngineTimes, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
@@ -163,6 +163,7 @@ export const ExportDialog: FC = () => {
                 : useEngine
                   ? 'Renders on your GPU outside the browser: full map detail at any size, much faster after the first frame. The app first steps through the shot to record each frame.'
                   : 'The renderer in the viewport. Slower at high detail; use it if the native engine has a problem.'}</p>
+              {useEngine && getBody(p.bodyId).medium === 3 && <p className="hint">This camera's 1080i line combing on fast motion is only in the browser renderer. Everything else in its look is the same.</p>}
             </Section>
             <Section title="Quality">
               <Segmented value={quality} onChange={q => { const next = q as keyof typeof QUALITY; setQuality(next); setSamples(QUALITY[next].motionSamples) }} options={Object.entries(QUALITY).map(([k, v]) => ({ value: k, label: v.label }))} />

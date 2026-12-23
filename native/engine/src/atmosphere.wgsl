@@ -86,7 +86,9 @@ struct Atmos {
   sh: vec4<f32>,
   // far plane near cascade, far plane far cascade, near plane
   sh_far: vec4<f32>,
-  // x: STBN slice (the sub-frame) for the clouds
+  // near xy, far zw: the wanted centre from the map's own, in map widths
+  sh_shift: vec4<f32>,
+  // x: STBN slice (the sub-frame) for the clouds, y: light shaft marches per sub-frame
   cloud: vec4<f32>,
   // --- fallen snow (the app's SnowEffect) ---
   // x: amount (0 = none), y: radians per pixel
@@ -102,17 +104,21 @@ struct Atmos {
   flash1: vec4<f32>,
   // xyz the up direction at the camera
   up: vec4<f32>,
+  // x: windows found by the app's model are laid over the frame (glass.wgsl), y: even sheen of far walls
+  glass: vec4<f32>,
 }
+@group(0) @binding(16) var glass_marks: texture_2d<f32>;
+@group(0) @binding(17) var glass_panes: texture_2d<f32>;
 @group(0) @binding(14) var water_map: texture_2d<f32>;
 @group(0) @binding(12) var shadow0: texture_depth_2d;
 @group(0) @binding(13) var shadow1: texture_depth_2d;
 
-// 1 lit, 0 shadowed, -1 outside this map (the depth maps are reversed-Z ortho: z = (far - dist) / (far - near))
-fn dcl_cascade(slot: i32, to_sun: mat4x4<f32>, radius: f32, far: f32, pos: vec3<f32>, n: vec3<f32>, slopeK: f32) -> f32 {
+// x: 1 lit, 0 shadowed; y: how much this map counts here (0 outside, 1 well inside) (the depth maps are reversed-Z ortho: z = (far - dist) / (far - near))
+fn dcl_cascade(slot: i32, to_sun: mat4x4<f32>, radius: f32, far: f32, shift: vec2<f32>, pos: vec3<f32>, n: vec3<f32>, slopeK: f32) -> vec2<f32> {
   let texel = 2.0 * radius * at.sh.z;
   let q = (to_sun * vec4<f32>(pos + n * texel * 1.5, 1.0)).xyz;
   let st = q.xy / (2.0 * radius) + 0.5;
-  if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) { return -1.0; }
+  if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) { return vec2<f32>(1.0, 0.0); }
   let d = -q.z;
   let bias = texel * (0.75 + 1.5 * slopeK) + 0.2;
   let size = 1.0 / at.sh.z;
@@ -130,16 +136,20 @@ fn dcl_cascade(slot: i32, to_sun: mat4x4<f32>, radius: f32, far: f32, pos: vec3<
       if (z <= 0.0 || d - bias <= o) { lit += 1.0; }
     }
   }
-  let edge = smoothstep(0.5, 0.42, max(abs(st.x - 0.5), abs(st.y - 0.5)));
-  return mix(1.0, lit / 9.0, edge);
+  return vec2<f32>(lit / 9.0, 1.0 - smoothstep(0.38, 0.465, max(abs(st.x - 0.5 - shift.x), abs(st.y - 0.5 - shift.y))));
 }
 fn dcl_sun_visibility(pos: vec3<f32>, n: vec3<f32>, nl: f32) -> f32 {
   if (at.sh.w <= 0.0) { return 1.0; }
   let c = clamp(abs(nl), 0.05, 1.0);
   let slopeK = min(sqrt(1.0 - c * c) / c, 12.0);
-  var v = dcl_cascade(0, at.sh_view0, at.sh.x, at.sh_far.x, pos, n, slopeK);
-  if (v < 0.0) { v = dcl_cascade(1, at.sh_view1, at.sh.y, at.sh_far.y, pos, n, slopeK); }
-  return select(mix(1.0, v, at.sh.w), 1.0, v < 0.0);
+  // the sharp map blends into the wide one, and the wide one into no shadow at its far edge
+  let a = dcl_cascade(0, at.sh_view0, at.sh.x, at.sh_far.x, at.sh_shift.xy, pos, n, slopeK);
+  var v = a.x;
+  if (a.y < 1.0) {
+    let f = dcl_cascade(1, at.sh_view1, at.sh.y, at.sh_far.y, at.sh_shift.zw, pos, n, slopeK);
+    v = mix(mix(1.0, f.x, f.y), a.x, a.y);
+  }
+  return mix(1.0, v, at.sh.w);
 }
 @group(0) @binding(9) var light_map: texture_2d<f32>;
 @group(0) @binding(10) var bridge_map: texture_2d<f32>;
@@ -164,7 +174,11 @@ fn ground_at(uv: vec2<f32>) -> vec4<f32> {
 // ---- fallen snow: a port of the app's SnowEffect. Whitens the photo colour before it is
 // lit, on upward surfaces, broken up by world-anchored noise; not on open water, mapped
 // roads (plowed: wet, a little darker) or half of the tree canopy ----
-fn s_hash(p: vec2<f32>) -> f32 { return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453); }
+// whole-number hash of a cell: the same in the browser and the native engine (sin() of large numbers was not)
+fn s_hash(p: vec2<f32>) -> f32 {
+  let q = bitcast<vec2<u32>>(vec2<i32>(floor(p + 0.5))) * vec2<u32>(1597334673u, 3812015801u);
+  return f32((q.x ^ q.y) * 1597334673u) * 2.3283064e-10;
+}
 fn s_noise(p: vec2<f32>) -> f32 {
   let i = floor(p); let f = fract(p);
   let u = f * f * (3.0 - 2.0 * f);
@@ -376,8 +390,17 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
   var builtUp = mix(smoothstep(0.12, 0.4, uLoc), built, mapped);
   if (hasMap && inMap) { builtUp *= 1.0 - textureSampleLevel(bridge_map, lut_smp, mUv, 0.0).r; }
   let Eg = Emap + at.fill.rgb * (uLoc * (1.4 * (1.0 - mapped) + 0.15));
-  let atStreet = 1.0 - smoothstep(4.0, 12.0, hG);
+  var atStreet = 1.0 - smoothstep(4.0, 12.0, hG);
   let face = 0.4 * exp(-max(hG, 0.0) / 15.0);
+  if (hasMap && inMap && at.glow.w > 0.0) {
+    // a bridge's lamps light its deck, however high, and not the water far below it
+    let bridge = textureSampleLevel(bridge_map, lut_smp, mUv, 0.0).r;
+    let z_w = pE.z + dot(pE.xy, pE.xy) / 12742000.0 - at.fill.w;
+    let wet = min(1.0, 2.0 * textureSampleLevel(water_map, lut_smp, mUv, 0.0).r) * (1.0 - smoothstep(at.glow.w, at.glow.w + 0.8, abs(z_w)));
+    let over_water = z_w - at.glow.w;
+    let deck = smoothstep(2.0, 4.0, over_water) * (1.0 - smoothstep(75.0, 95.0, over_water));
+    atStreet = mix(atStreet, max(atStreet * (1.0 - wet), deck), bridge);
+  }
   var E = Eg * mix(face, atStreet, smoothstep(0.35, 0.75, nE.z)) * at.c0.w;
   let water = step(albedo.r + 0.02, albedo.b) * step(albedo.g * 0.6, albedo.b) * (1.0 - smoothstep(0.12, 0.3, lumA)) * smoothstep(0.75, 0.9, nE.z);
   E *= 1.0 - 0.95 * water;
@@ -385,7 +408,16 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
 
   let vertical = 1.0 - smoothstep(0.18, 0.32, abs(nE.z));
   let leafy = step(albedo.r * 1.12, albedo.g) * step(albedo.b, albedo.g);
-  if (vertical > 0.0 && hG > 3.0 && leafy < 0.5 && water < 0.5 && builtUp > 0.01) {
+  // windows found by the app's model (CityLights.ts GLASS_MAP)
+  var known = 0.0; var glassHere = 0.0;
+  var gm = vec4<f32>(0.0);
+  if (at.glass.x > 0.5) {
+    gm = textureLoad(glass_marks, g_px, 0);
+    known = smoothstep(0.02, 0.3, gm.g) * (1.0 - smoothstep(560.0, 650.0, dist));
+    glassHere = clamp(gm.r / max(gm.g, 1e-4), 0.0, 1.0);
+  }
+  // (a wall known to have no window here has no light either)
+  if (vertical > 0.0 && hG > 3.0 && (leafy < 0.5 || known > 0.5) && water < 0.5 && builtUp > 0.01 && (known < 0.99 || glassHere > 0.004)) {
     let q = pE.xy + at.c2.xy;
     let along = select(q.x, q.y, abs(nE.x) > abs(nE.y));
     let blk = floor(q / 40.0);
@@ -401,16 +433,33 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     let halfWin = select(vec2<f32>(0.22, 0.22), vec2<f32>(0.38, 0.23), office > 0.5);
     let cWin = vec2<f32>(0.5, 0.56);
     let inW = smoothstep(halfWin + fw, halfWin - fw, abs(cf - cWin));
-    let win = inW.x * inW.y;
+    var win = inW.x * inW.y;
     // the photo's pane, when measured: lit state and colour from the cell of its centre
     let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
     let p0 = enu_to_px(pE);
     let uH = enu_to_px(pE + vec3<f32>(-nh.y, nh.x, 0.0) * 0.5) - p0;
     let uV = enu_to_px(pE + vec3<f32>(0.0, 0.0, 0.5)) - p0;
-    let fr = facade_window_rect(uH, uV, max(1.0, at.c3.z / 720.0), false);
+    var fr = vec4<f32>(0.0);
+    if (known <= 0.99) { fr = facade_window_rect(uH, uV, max(1.0, at.c3.z / 720.0), false); }
     if (fr.y > 0.5) {
       let qc = pE.xy + vec2<f32>(-nh.y, nh.x) * fr.z + at.c2.xy;
       ci = floor(vec2<f32>(select(qc.x, qc.y, abs(nE.x) > abs(nE.y)) / bay, (hAbs + fr.w) / floorH));
+    }
+    // each of the model's panes is lit or dark as a whole, by the cell its middle is in; where the glass
+    // runs on (a band of windows, a glass wall) the drawn grid divides it, that way only
+    var share = 1.0;
+    if (known > 0.0) {
+      let pn = textureLoad(glass_panes, g_px, 0);
+      let has = step(vec2<f32>(0.5), pn.ba / max(gm.g, 1e-4));
+      let to_mid = pn.rg / max(pn.ba, vec2<f32>(1e-4)) * has;
+      let qc = pE.xy + vec2<f32>(-nh.y, nh.x) * to_mid.x + at.c2.xy;
+      let cg = vec2<f32>(select(qc.x, qc.y, abs(nE.x) > abs(nE.y)) / bay, (hAbs + to_mid.y) / floorH);
+      let gap = mix(inW, vec2<f32>(1.0), has);
+      if (known > 0.5) { ci = floor(cg); }
+      let open = mix(2.0 * halfWin, vec2<f32>(1.0), has);
+      share = open.x * open.y * glassHere;
+      win = mix(win, gap.x * gap.y * smoothstep(0.05, 0.95, glassHere), known);
+      fr.y *= 1.0 - known;
     }
     let rw = hash2(ci + blk * 13.17);
     let act = r4 * r4 * 2.2;
@@ -441,17 +490,17 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     let lod0 = floor(lodF); let lodT = lodF - lod0;
     let cs = vec2<f32>(exp2(lod0), exp2(max(0.0, lod0 - 1.0)));
     let n = cs.y;
-    let h = hash2(floor(cell / cs) * 1.731 + blk * 3.1 + lod0 * 7.0);
-    let fr0 = select(clamp(occ + (h - 0.5) * 3.4 * 0.76 * sqrt(pF * (1.0 - pF) / n), 0.0, 1.0), mix(0.04, 0.8, floorOn), n < 1.5);
+    let h = select(hash2(floor(cell / cs) * 1.731 + blk * 3.1 + lod0 * 7.0), rw, lod0 < 0.5);
+    let fr0 = select(clamp(occ + (h - 0.5) * 3.4 * sqrt(0.5776 * pF * (1.0 - pF) / n + 0.0384 / (n * cs.x)), 0.0, 1.0), mix(step(h, 0.04 * cs.x) / cs.x, 0.8, floorOn), n < 1.5);
     let cs1 = vec2<f32>(exp2(lod0 + 1.0), exp2(lod0));
     let n1 = cs1.y;
     let h1 = hash2(floor(cell / cs1) * 1.731 + blk * 3.1 + (lod0 + 1.0) * 7.0);
-    let fr1 = select(clamp(occ + (h1 - 0.5) * 3.4 * 0.76 * sqrt(pF * (1.0 - pF) / n1), 0.0, 1.0), mix(0.04, 0.8, floorOn), n1 < 1.5);
+    let fr1 = select(clamp(occ + (h1 - 0.5) * 3.4 * sqrt(0.5776 * pF * (1.0 - pF) / n1 + 0.0384 / (n1 * cs1.x)), 0.0, 1.0), mix(step(h1, 0.04 * cs1.x) / cs1.x, 0.8, floorOn), n1 < 1.5);
     let frac_ = mix(fr0, fr1, lodT);
     let avg = smoothstep(0.3, 0.8, fpx);
     var one = Lw * win * lit * bright;
     one = mix(one, Lw * fr.x * lit * bright, fr.y);
-    let mean = Lw * (4.0 * halfWin.x * halfWin.y) * frac_ * 0.95;
+    let mean = Lw * mix(4.0 * halfWin.x * halfWin.y, share, known) * frac_ * 0.95;
     let glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA));
     L += mix(one, mean, avg) * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;
   }
@@ -714,9 +763,10 @@ fn GetSkyRadianceToPointRaw(camera_in: vec3<f32>, point_in: vec3<f32>, shadow_le
     let dcl_dg = DistanceToBottomAtmosphereBoundary(r, mu);
     let dcl_Tg = GetTransmittance(r, mu, dcl_dg, true);
     let dcl_k = clamp((vec3<f32>(1.0) - transmittance) / max(vec3<f32>(1.0) - dcl_Tg, vec3<f32>(1e-6)), vec3<f32>(0.0), vec3<f32>(1.0));
-    let dcl_w = 1.0 - smoothstep(2000.0, 5000.0, r - BOTTOM_RADIUS);
-    scattering = mix(scattering, dcl_S * dcl_k, dcl_w);
-    single_mie_scattering = mix(single_mie_scattering, dcl_M * dcl_k, dcl_w);
+    // no direct sun on the last shadow_length of the ray (under clouds)
+    let dcl_ks = clamp((vec3<f32>(1.0) - shadow_transmittance) / max(vec3<f32>(1.0) - dcl_Tg, vec3<f32>(1e-6)), vec3<f32>(0.0), vec3<f32>(1.0));
+    scattering = (dcl_S - higher_order_scattering) * dcl_ks + higher_order_scattering * dcl_k;
+    single_mie_scattering = dcl_M * dcl_ks;
   }
   // Hack to avoid rendering artifacts when the sun is below the horizon.
   single_mie_scattering = single_mie_scattering * smoothstep(0.0, 0.01, mu_s);
@@ -724,12 +774,25 @@ fn GetSkyRadianceToPointRaw(camera_in: vec3<f32>, point_in: vec3<f32>, shadow_le
   return Radiance(l, transmittance);
 }
 
+// after sunset, the haze in front of near things above the horizon (atmospherePatch.ts dclNearHaze)
+fn near_haze(sky: Radiance, camera: vec3<f32>, up: vec3<f32>, h: vec3<f32>, r: f32, d: f32, sun: vec3<f32>) -> Radiance {
+  let w = (1.0 - smoothstep(-0.02, 0.02, dot(up, sun))) * (1.0 - smoothstep(8.0, 25.0, d)); // (lengths here are kilometres)
+  if (w <= 0.0) { return sky; }
+  let rl = max(r, BOTTOM_RADIUS + 0.2);
+  let mu = -SafeSqrt(1.0 - (BOTTOM_RADIUS * BOTTOM_RADIUS) / (rl * rl)) - 0.03;
+  let cam = up * rl;
+  let v = mu * up + SafeSqrt(1.0 - mu * mu) * h;
+  let low = GetSkyRadianceToPointRaw(cam, cam + v * DistanceToBottomAtmosphereBoundary(rl, mu) * 0.999, 0.0, sun);
+  let near = low.l * clamp((vec3<f32>(1.0) - sky.t) / max(vec3<f32>(1.0) - low.t, vec3<f32>(1e-6)), vec3<f32>(0.0), vec3<f32>(1.0));
+  return Radiance(mix(sky.l, near, w), sky.t);
+}
+
 // the app's wrapper (atmospherePatch.ts: horizon band), then * SKY_L
 fn GetSkyLuminanceToPoint(camera: vec3<f32>, point: vec3<f32>, shadow_length: f32, sun_direction: vec3<f32>) -> Radiance {
   let r = length(camera);
   let d = length(point - camera);
   var o: Radiance;
-  if (r >= TOP_RADIUS || d < 1.0) {
+  if (r >= TOP_RADIUS || d < 0.001) {
     o = GetSkyRadianceToPointRaw(camera, point, shadow_length, sun_direction);
   } else {
     let up = camera / r;
@@ -739,14 +802,15 @@ fn GetSkyLuminanceToPoint(camera: vec3<f32>, point: vec3<f32>, shadow_length: f3
     let band = 0.018;
     let blend = 0.012;
     let muSky = muH + 0.006;
+    var h = v - mu * up;
+    let hl = length(h);
+    if (hl > 1e-6) { h = h / hl; } else { h = normalize(cross(up, vec3<f32>(0.0, 0.0, 1.0))); }
     if (mu >= muSky || mu < muH - band - blend) {
       o = GetSkyRadianceToPointRaw(camera, point, shadow_length, sun_direction);
+      if (mu >= muSky) { o = near_haze(o, camera, up, h, r, d, sun_direction); }
     } else {
-      var h = v - mu * up;
-      let hl = length(h);
-      if (hl > 1e-6) { h = h / hl; } else { h = normalize(cross(up, vec3<f32>(0.0, 0.0, 1.0))); }
       let vSky = muSky * up + SafeSqrt(1.0 - muSky * muSky) * h;
-      let sky = GetSkyRadianceToPointRaw(camera, camera + vSky * d, shadow_length, sun_direction);
+      let sky = near_haze(GetSkyRadianceToPointRaw(camera, camera + vSky * d, shadow_length, sun_direction), camera, up, h, r, d, sun_direction);
       let k = smoothstep(muH - band - blend, muH - band, mu);
       if (k >= 1.0) {
         o = sky;
@@ -849,7 +913,13 @@ fn facade_reflection_mask(rel: vec3<f32>, pE: vec3<f32>, nh: vec3<f32>, albedo: 
     let sample_rel = rel_at(px);
     if (sample_rel.w < 0.5) { continue; }
     let gap = abs(dot(to_enu(sample_rel.xyz - rel), nh));
-    let w = 1.0 - smoothstep(0.25, 0.75, gap);
+    // and facing the same way (WaterEffect.ts), loosely: tree canopies and roof clutter pass
+    // the plane test now and then, but their normals scatter; a wall's vary only along seams
+    let nn_p = textureLoad(g_normal, px, 0);
+    if (nn_p.w <= 0.5 || all(nn_p.xyz == vec3<f32>(0.0))) { continue; }
+    let nP = normalize(to_enu(nn_p.xyz));
+    let along = dot(nP.xy, nh.xy) / max(length(nP.xy), 1e-4);
+    let w = (1.0 - smoothstep(0.25, 0.75, gap)) * smoothstep(0.55, 0.8, along) * (1.0 - smoothstep(0.4, 0.6, abs(nP.z)));
     let a = textureLoad(g_albedo, px, 0).rgb;
     let l = dot(a, luma);
     support += w;
@@ -863,11 +933,33 @@ fn facade_reflection_mask(rel: vec3<f32>, pE: vec3<f32>, nh: vec3<f32>, albedo: 
   let mean = dot(mean_color, luma);
   let contrast = sqrt(max(lum_sq_sum / (1.0 + support) - mean * mean, 0.0)) / max(mean, 0.02);
   let blue = (mean_color.b - mean_color.r) / max(mean_color.b, 0.02);
+  // a green neighbourhood is foliage, whatever its normals do
+  if (mean_color.g > mean_color.r * 1.06 && mean_color.g > mean_color.b) { return 0.0; }
   let close_up = smoothstep(2.0, 3.5, min(lH, lV) / rs);
-  var curtain = 0.48 * smoothstep(0.02, 0.18, blue) * (1.0 - smoothstep(0.13, 0.34, mean));
+  // close up, shaded stone lit by the blue sky looks much like dark glass: a stricter blue test
+  var curtain = 0.48 * smoothstep(mix(0.02, 0.1, close_up), mix(0.18, 0.3, close_up), blue) * (1.0 - smoothstep(0.13, 0.34, mean));
   curtain *= (1.0 - smoothstep(0.06, 0.21, contrast)) * (1.0 - smoothstep(0.025, 0.09, lum - mean));
   let pane = facade_window_rect(uH, uV, rs, true);
-  return wall * max(curtain * mix(1.0, 0.35, close_up), 0.9 * pane.x * smoothstep(0.0, 0.65, pane.y));
+  // the curtain stays even across the wall unless its own frames are measured here
+  let frames = close_up * smoothstep(0.0, 0.65, pane.y) * (1.0 - pane.x);
+  return wall * max(curtain * mix(1.0, 0.35, frames), 0.9 * pane.x * smoothstep(0.0, 0.65, pane.y));
+}
+
+// dark ground at the height of the mapped water (as WaterEffect.ts atLevel)
+fn at_water_level(px: vec2<i32>) -> f32 {
+  let q = clamp(px, vec2<i32>(0), vec2<i32>(at.piece.zw) - 1);
+  let r = rel_at(q);
+  if (r.w < 0.5) { return 0.0; }
+  let p = to_enu(r.xyz - at.enu_rel.xyz);
+  let lum = dot(textureLoad(g_albedo, q, 0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+  return (1.0 - smoothstep(at.glow.w, at.glow.w + 0.8, abs(p.z + dot(p.xy, p.xy) / 12742000.0 - at.fill.w))) * (1.0 - smoothstep(0.24, 0.32, lum));
+}
+
+// w: the map's water, 0.5 where a bridge crosses it: what lies at the water's height is water (as WaterEffect.ts underDeck)
+fn under_deck(w: f32, p: vec3<f32>) -> f32 {
+  var here = 0.0;
+  if (at.glow.w > 0.0) { here = 1.0 - smoothstep(at.glow.w, at.glow.w + 0.8, abs(p.z + dot(p.xy, p.xy) / 12742000.0 - at.fill.w)); }
+  return mix(max(0.0, 2.0 * w - 1.0), min(1.0, 2.0 * w), here);
 }
 
 fn water_at(px: vec2<i32>, up: vec3<f32>) -> f32 {
@@ -886,7 +978,19 @@ fn water_at(px: vec2<i32>, up: vec3<f32>) -> f32 {
     if (r.w > 0.5) {
       let pE = to_enu(r.xyz - at.enu_rel.xyz);
       let m = pE.xy / (2.0 * at.c2.w) + 0.5;
-      if (m.x > 0.0 && m.y > 0.0 && m.x < 1.0 && m.y < 1.0) { mappedV = textureSampleLevel(water_map, lut_smp, m, 0.0).r; }
+      if (m.x > 0.0 && m.y > 0.0 && m.x < 1.0 && m.y < 1.0) { mappedV = under_deck(textureSampleLevel(water_map, lut_smp, m, 0.0).r, pE); }
+      // past the map: at the height of the mapped water, and wide: still so 40 and 80 m to one side
+      // (as WaterEffect.ts mappedAt)
+      else if (at.glow.w > 0.0 && at.glow.w <= 3.3) {
+        mappedV = at_water_level(px);
+        if (mappedV > 0.0) {
+          // 40 m across the view here, in pixels
+          let right = normalize(cross(normalize(r.xyz - at.cam_rel.xyz), up)) * 40.0;
+          let a = at.vp * vec4<f32>(r.xyz, 1.0); let b = at.vp * vec4<f32>(r.xyz + right, 1.0);
+          let s = vec2<i32>(i32(round((b.x / b.w - a.x / a.w) * 0.5 * at.piece.z)), 0);
+          mappedV *= max(min(at_water_level(px - s), at_water_level(px - 2 * s)), min(at_water_level(px + s), at_water_level(px + 2 * s)));
+        }
+      }
     }
   }
   let mapped = smoothstep(0.4, 0.9, mappedV) * (1.0 - smoothstep(0.38, 0.55, lum));
@@ -905,6 +1009,8 @@ struct LightOut {
   @location(0) color: vec4<f32>,
   // view-axis distance (m) for the lens blur; 1e9 = sky
   @location(1) vz: vec4<f32>,
+  // glass on facades, added up over the sub-frames: rg its facing (ENU), b how far it is known (the model's), a how much; weighted by a
+  @location(2) glass: vec4<f32>,
 }
 
 @fragment fn fs_light(@builtin(position) p: vec4<f32>) -> LightOut {
@@ -947,7 +1053,8 @@ struct LightOut {
   var radiance: vec3<f32>;
   // glass on facades for the water pass (as WaterEffect.ts glassFacade): weight, facade azimuth (ENU)
   var glass_w = 0.0;
-  var glass_az = 0.0;
+  var glass_n = vec2<f32>(1.0, 0.0);
+  var glass_known = 0.0;
   if (clouds_on && cl.color.a == 1.0) {
     radiance = cl.color.rgb;
     if (depth <= 0.0) { radiance += city_light(vec3<f32>(0.0), ray, vec3<f32>(0.0), vec3<f32>(0.0), true) + flash_sky(ray); }
@@ -974,11 +1081,35 @@ struct LightOut {
       let dirE = normalize(to_enu(ray));
       let cosV = dot(nh, -dirE);
       let leafy = photo.g > photo.r * 1.12 && photo.g > photo.b;
-      if (vert > 0.01 && cosV > 0.02 && !leafy) {
+      let model = at.glass.x > 0.5;
+      var gm = vec4<f32>(0.0);
+      if (model) {
+        gm = textureLoad(glass_marks, px, 0);
+        glass_known = smoothstep(0.02, 0.3, gm.g) * (1.0 - smoothstep(560.0, 650.0, length(rel - at.cam_rel.xyz)));
+      }
+      if (vert > 0.01 && cosV > 0.02 && (!leafy || glass_known >= 0.5)) {
         let pE = to_enu(rel - at.enu_rel.xyz);
         let built = built_up_at(pE);
-        if (built > 0.01) { glass_w = facade_reflection_mask(rel, pE, nh, photo) * built * vert; }
-        glass_az = atan2(nh.y, nh.x);
+        glass_n = nh.xy;
+        if (built > 0.01 && model) {
+          // too far off (or not looked at) to tell the windows: the whole wall gets the share of a mirror its
+          // windows would add up to, more where the photo is dark (WaterEffect.ts GLASS_MAP)
+          var even = 0.0;
+          if (glass_known < 0.99) {
+            var l = 0.0;
+            for (var i = 0; i < 9; i++) {
+              let q = clamp(px + vec2<i32>(vec2<f32>(f32(i % 3) - 1.0, f32(i / 3) - 1.0) * 2.5), vec2<i32>(0), vec2<i32>(at.piece.zw) - 1);
+              l += dot(textureLoad(g_albedo, q, 0).rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            }
+            even = min(1.0, at.glass.y * mix(0.42, 0.1, smoothstep(0.03, 0.3, l / 9.0)));
+          }
+          glass_w = mix(even, smoothstep(0.05, 0.95, gm.r / max(gm.g, 1e-4)), glass_known) * built * vert;
+          // the pane's own flat facing, not the bumpy photo mesh's
+          if (glass_known > 0.0 && dot(gm.ba, gm.ba) > 1e-8) {
+            let f = normalize(gm.ba);
+            if (dot(f, nh.xy) > 0.6) { glass_n = normalize(mix(nh.xy, f, glass_known)); }
+          }
+        } else if (built > 0.01) { glass_w = facade_reflection_mask(rel, pE, nh, photo) * built * vert; }
       }
     }
     // fallen snow on the tiles' colours, before lighting (the app's SnowEffect runs before
@@ -1037,7 +1168,8 @@ struct LightOut {
   // g: the water mask (the app's WaterMaskPass r) for the water pass
   var wm = 0.0;
   if (depth > 0.0 && at.misc.w <= 0.5) { wm = water_mask(px); }
-  o.vz = vec4<f32>(select(1e9, 0.5 / depth, depth > 0.0), wm, glass_w, glass_az);
+  o.vz = vec4<f32>(select(1e9, 0.5 / depth, depth > 0.0), wm, 0.0, 0.0);
+  o.glass = vec4<f32>(glass_n, glass_known, 1.0) * glass_w * at.misc.z;
   return o;
 }
 

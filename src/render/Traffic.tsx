@@ -17,6 +17,7 @@ import { stableGround } from '../lib/stableGround'
 import { ecefToGeo, enu, geoToECEF, offsetGeo } from '../lib/geo'
 import { K_CAL } from '../lib/exposure'
 import { AIR_CELL, BIRD_CELL, SPECIES, cellAircraft, cellBirds, placedAircraft, placedFlock, type Aircraft, type AircraftKind, type BirdPose } from '../sim/traffic'
+import { lightVisibilityM } from './PrecipPass'
 import { MAX_LIGHTS, MAX_TRAIL_VERTS, skyTraffic } from './SkyTrafficPass'
 import { aircraftModel } from './aircraftModels'
 
@@ -164,7 +165,7 @@ export const Traffic: FC = () => {
 
     const cosRef = Math.cos(Math.floor(camGeo.lat / 5) * 5 * Math.PI / 180 + 2.5 * Math.PI / 180)
     // ground level for the sky traffic, fixed in the world (see stableGround)
-    const gStable = stableGround(camGeo.lon, camGeo.lat, camGeo.alt, runtime.agl, !runtime.exportMode)
+    const gStable = stableGround(camGeo.lon, camGeo.lat, camGeo.alt, runtime.agl, !runtime.exportMode || runtime.groundSnap, runtime.tilesBusy?.() === false)
     if (gStable != null) groundRef.current = gStable
     const ground = groundRef.current ?? camGeo.alt - Math.max(0, runtime.agl)
 
@@ -244,7 +245,7 @@ export const Traffic: FC = () => {
       }
 
       // atmosphere: Koschmieder visibility from haze / fog / rain
-      const vis = 80000 * Math.pow(1 - Math.min(0.97, v.haze ?? 0), 2) * (1 - 0.95 * (v.fog ?? 0)) * (1 - 0.7 * (v.rain ?? 0)) * (1 - 0.8 * (v.snow ?? 0)) + 1200
+      const vis = lightVisibilityM(v, 1200)
       const beta = 3.912 / vis
       const H = runtime.composer?.inputBuffer?.height ?? 1080
       const omegaPx = Math.pow((2 * Math.tan((cam.fov * Math.PI) / 360)) / H, 2)

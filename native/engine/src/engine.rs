@@ -31,6 +31,10 @@ pub struct Job {
     /// camera to tileset frame, column-major (three.js elements)
     pub camera: Vec<f64>,
     pub vfov_deg: f64,
+    /// the lens of every sub-frame: [vertical field of view (degrees), shift x, shift y]; without it
+    /// `vfov_deg` holds for the whole shot (zooms and focus breathing were lost, 2026-12-23)
+    #[serde(default)]
+    pub lenses: Option<Vec<Vec<[f64; 3]>>>,
     pub width: u32,
     pub height: u32,
     pub error_target: f64,
@@ -111,6 +115,9 @@ pub struct Job {
     /// shape_detail.bin and core/stbn.bin (clouds are drawn only when this is given)
     #[serde(default)]
     pub cloud_assets: Option<String>,
+    /// windows found by the app's model, and what they mirror (test, dev builds of the app only)
+    #[serde(default)]
+    pub glass: Option<crate::glass::GlassJob>,
 }
 
 /// live water (the app's WaterEffect.sync inputs that the engine can't derive itself)
@@ -134,7 +141,14 @@ pub struct WaterJob {
     /// building glass reflectivity (glassReflect): 0 none, 1 physical, 2 mirror
     #[serde(default = "one")]
     pub glass: f64,
+    /// user scales: sun glint, brightness of what is mirrored, sheen of the distant buildings
+    #[serde(default = "ones3")]
+    pub glass_mix: [f64; 3],
+    /// the panorama the panes mirror, dimmed by fog, rain and cloud (the app's glassGain)
+    #[serde(default = "one")]
+    pub glass_gain: f64,
 }
+fn ones3() -> [f64; 3] { [1.0; 3] }
 
 /// the app's aerial perspective values for one frame (AerialPerspectiveEffect uniforms)
 #[derive(Deserialize, serde::Serialize, Clone)]
@@ -192,6 +206,9 @@ pub struct ShadowJob {
     pub radius: [f64; 2],
     /// each sun camera's far plane (its near is 1 m)
     pub far: [f64; 2],
+    /// how far each map's wanted centre is from its own (near xy, far xy, in map widths): the hand-over follows it
+    #[serde(default)]
+    pub shift: [f64; 4],
     pub on: f64,
 }
 
@@ -225,6 +242,8 @@ pub struct CityJob {
     pub pat_off: [f64; 2],
     pub minor_radius: f64,
     pub map_half: f64,
+    /// height of the mapped water in the map's frame, and half its range (0: unknown)
+    pub water_z: [f64; 2],
     pub ground_z: f64,
     pub ground_on: bool,
     pub glow_color: [f64; 3],
@@ -261,6 +280,18 @@ pub struct CameraJob {
     #[serde(default)] pub dof: Option<DofJob>,
     /// the app's GlareParams (None = no glare pass)
     #[serde(default)] pub glare: Option<GlareJob>,
+    /// a consumer camera's own processing (None = off)
+    #[serde(default)] pub codec: Option<CodecJob>,
+}
+
+/// in-camera codec (bodies.ts codec): compression, noise reduction, oversharpening, 4:2:0 chroma, punch
+#[derive(Deserialize, serde::Serialize, Clone, Copy, Debug)]
+pub struct CodecJob {
+    #[serde(default)] pub comp: f64,
+    #[serde(default)] pub nr: f64,
+    #[serde(default)] pub sharp: f64,
+    #[serde(default)] pub c420: f64,
+    #[serde(default)] pub punch: f64,
 }
 
 #[derive(Deserialize, serde::Serialize, Clone)]
@@ -584,27 +615,30 @@ fn log(status: &Status, s: String) {
     *status.lock() = s;
 }
 
-fn cam_infos(cams: &[DMat4], piece: &Rect, job: &Job) -> Vec<CamInfo> {
-    let vf = job.vfov_deg.to_radians();
-    let proj = gpu::projection(vf, job.width as f64 / job.height as f64, 0.5);
-    let sse_den = 2.0 * (vf * 0.5).tan() / job.height as f64;
-    cams.iter().map(|c| {
+fn cam_infos(cams: &[DMat4], lenses: &[gpu::Lens; 2], piece: &Rect, job: &Job) -> Vec<CamInfo> {
+    cams.iter().zip(lenses).map(|(c, l)| {
+        let proj = gpu::projection(*l, job.width as f64 / job.height as f64, 0.5);
+        let sse_den = 2.0 * (l.vfov * 0.5).tan() / job.height as f64;
         let vp = gpu::crop(piece, job.width, job.height, (0.0, 0.0)) * proj * c.inverse();
-        CamInfo { position: c.w_axis.truncate(), sse_den, planes: tileset::frustum_planes(&vp), ortho_px: 0.0 }
+        CamInfo { position: c.w_axis.truncate(), sse_den, planes: tileset::frustum_planes(&vp), ortho_px: 0.0, enough: 0.0 }
     }).collect()
 }
 
 /// The app's two sun-shadow maps: each cascade's tiles chosen for its own ortho camera at 1/256
-/// of its width (the app loads the near one at 1/64 and also draws whatever the main camera has
-/// loaded, which is full detail where the camera looks), drawn depth-only in batches; tiles not
+/// of its width, but where the picture's own cameras look, the picture's tiles, down to the app's
+/// limits (SunShadows.ts update): a finer (or coarser) version of the drawn tile can lie a metre above
+/// it (water does), and shaded it as a dark square. Drawn depth-only in batches; tiles not
 /// already on the GPU are uploaded without textures and dropped again, like the occlusion probe.
-fn render_shadows(st: &mut Store, g: &mut Gpu, sh: &gpu::ShadowFrame, job: &Job, net: &Net, ch: &Chans, status: &Status, frame: u64, f: u32) -> anyhow::Result<(usize, usize)> {
+fn render_shadows(st: &mut Store, g: &mut Gpu, sh: &gpu::ShadowFrame, view: &dyn Fn(f64) -> Vec<CamInfo>, job: &Job, net: &Net, ch: &Chans, status: &Status, frame: u64, f: u32) -> anyhow::Result<(usize, usize)> {
     let mut counts = (0usize, 0usize);
     for k in 0..2 {
         let vp = sh.vp(k);
         let pos = sh.view[k].inverse().w_axis.truncate();
-        let cams = [CamInfo { position: pos, sse_den: 0.0, planes: tileset::frustum_planes(&vp), ortho_px: 2.0 * sh.radius[k] / (256.0 * job.error_target) }];
-        let cand = st.settle(&cams, job.error_target, net, ch, status, &format!("frame {f} sun shadow {}", if k == 0 { "near" } else { "far" }))?;
+        let planes = tileset::frustum_planes(&vp);
+        let mut cams = vec![CamInfo { position: pos, sse_den: 0.0, planes, ortho_px: 2.0 * sh.radius[k] / (256.0 * job.error_target), enough: 0.0 }];
+        cams.extend(view(if k == 0 { (sh.radius[0] * 0.25).max(40.0) } else { sh.radius[0] * 0.75 }));
+        let mut cand = st.settle(&cams, job.error_target, net, ch, status, &format!("frame {f} sun shadow {}", if k == 0 { "near" } else { "far" }))?;
+        cand.retain(|t| st.tree.nodes[*t as usize].obb().in_frustum(&planes));
         g.shadow_clear(k);
         let (on, off): (Vec<u32>, Vec<u32>) = cand.iter().partition(|t| g.has_tile(**t));
         if !on.is_empty() { g.shadow_draw(k, &on, &vp); }
@@ -1133,6 +1167,9 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         g.set_city_maps((&l, c.light.w, c.light.h), (&b, c.bridge.w, c.bridge.h), (&gr, c.ground.w, c.ground.h), c.water.as_ref().zip(wt.as_ref()).map(|(w, d)| (d.as_slice(), w.w, w.h)),
             c.road.as_ref().zip(rd.as_ref()).map(|(w, d)| (d.as_slice(), w.w, w.h)));
     }
+    if let (Some(g), Some(j)) = (gpu.as_mut(), job.glass.clone()) {
+        g.glass = Some(crate::glass::Glass::new(&g.device, j)?);
+    }
     if let (Some(g), Some(d)) = (gpu.as_mut(), job.cloud_assets.as_ref()) {
         let a = crate::clouds::CloudAssets::load(d)?;
         let (dev, q) = (g.device.clone(), g.queue.clone());
@@ -1181,7 +1218,6 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     };
     let full = match job.region { Some([x, y, w, h]) => Rect { x, y, w, h }, None => Rect { x: 0, y: 0, w: job.width, h: job.height } };
     let mut pieces = vec![full];
-    let vfov = job.vfov_deg.to_radians();
     let mut summary = Vec::new();
     let mut seen_ever: HashSet<u32> = HashSet::new();
     let mut prev: HashSet<u32> = HashSet::new();
@@ -1203,12 +1239,20 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             Some(_) => [subs[0], subs[subs.len() - 1]],
             None => [cam_at(f as f64), cam_at(f as f64 + job.shutter)],
         };
+        let lenses: Vec<gpu::Lens> = match job.lenses.as_ref().and_then(|v| v.get(f as usize)).filter(|v| v.len() == subs.len()) {
+            Some(v) => v.iter().map(|l| gpu::Lens { vfov: l[0].to_radians(), shift: [l[1], l[2]] }).collect(),
+            None => vec![gpu::Lens { vfov: job.vfov_deg.to_radians(), shift: [0.0; 2] }; subs.len()],
+        };
+        let end_lenses = [lenses[0], lenses[lenses.len() - 1]];
+        // passes over the averaged frame use the last sub-frame's camera and depth: its lens too
+        let last_lens = end_lenses[1];
+        let vfov = last_lens.vfov;
         let frame = f as u64 + 1;
         for k in st.disk.expire() {
             st.tree.nodes[k as usize].state = State::Unloaded;
             if let Some((d, _)) = st.dec.remove(&k) { st.dec_bytes -= d.ram_bytes; }
         }
-        let draw_all = st.settle(&cam_infos(&ends, &full, &job), job.error_target, &net, &ch, &status, &format!("frame {f} settle"))?;
+        let draw_all = st.settle(&cam_infos(&ends, &end_lenses, &full, &job), job.error_target, &net, &ch, &status, &format!("frame {f} settle"))?;
         let t_settle = t_frame.elapsed().as_secs_f64();
         if job.index_only {
             let cur: HashSet<u32> = draw_all.iter().copied().collect();
@@ -1229,6 +1273,14 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             log(&status, format!("frame {f}: GPU memory had drifted, dropped all tiles to start clean (now {} MB real)", g.vram_mb().0));
         }
         g.begin_frame(subs[0].w_axis.truncate());
+        {
+            let (dev, q, o) = (g.device.clone(), g.queue.clone(), g.origin());
+            if let Some(gl) = g.glass.as_mut() {
+                let ts = Instant::now();
+                let n = gl.frame(&dev, &q, f as usize, subs[0].w_axis.truncate(), o)?;
+                log(&status, format!("frame {f}: {n} wall looks with windows {:.1}s", ts.elapsed().as_secs_f64()));
+            }
+        }
         g.sub_cams = subs.clone();
         if g.traffic.is_some() {
             let (dev, q, o) = (g.device.clone(), g.queue.clone(), g.origin());
@@ -1237,9 +1289,11 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         // texture level each image needs this frame: the GPU samples level log2(texels per pixel);
         // keep one finer level for trilinear blending and density spread
         let positions: Vec<DVec3> = subs.iter().map(|c| c.w_axis.truncate()).collect();
-        let tv = (vfov * 0.5).tan();
+        let tv = lenses.iter().map(|l| (l.vfov * 0.5).tan()).fold(f64::INFINITY, f64::min);
         let th = tv * job.width as f64 / job.height as f64;
-        let cos2 = 1.0 / (1.0 + tv * tv + th * th);
+        // (the farthest corner, which a shifted lens moves out)
+        let sh = lenses.iter().fold([0f64; 2], |a, l| [a[0].max(l.shift[0].abs()), a[1].max(l.shift[1].abs())]);
+        let cos2 = 1.0 / (1.0 + (tv * (1.0 + sh[1])).powi(2) + (th * (1.0 + sh[0])).powi(2));
         let px_angle = 2.0 * tv / job.height as f64 * cos2;
         let mip_skip = job.mip_skip;
         let mut atmos = match &job.atmosphere {
@@ -1257,6 +1311,8 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                     unlit: false,
                     pre_exposure: a.pre_exposure,
                     glass_reflections: a.water.as_ref().is_some_and(|w| w.glass > 0.0),
+                    glass_found: g.glass.is_some(),
+                    glass_far: a.water.as_ref().map_or(1.0, |w| w.glass_mix[2]),
                     city: a.city.as_ref().filter(|c| c.enu_to_tiles.len() == 16).map(|c| {
                         let m = DMat4::from_cols_slice(&c.enu_to_tiles);
                         gpu::CityFrame {
@@ -1268,7 +1324,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                             // radians per pixel of this render (the app's is per preview pixel)
                             px_angle: 2.0 * (vfov / 2.0).tan() / job.height as f64,
                             frame_h: job.height as f64,
-                            pat_off: c.pat_off, minor_radius: c.minor_radius, map_half: c.map_half, ground_z: c.ground_z, ground_on: c.ground_on,
+                            pat_off: c.pat_off, minor_radius: c.minor_radius, map_half: c.map_half, water_z: c.water_z, ground_z: c.ground_z, ground_on: c.ground_on,
                             glow: c.glow_color, fill: c.fill_color,
                         }
                     }).unwrap_or_default(),
@@ -1288,7 +1344,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                     flash: [[0.0; 8]; 32],
                     px_angle: 2.0 * (vfov / 2.0).tan() / job.height as f64,
                     shadow: a.shadow.as_ref().filter(|s| s.on > 0.0 && s.view0.len() == 16 && s.view1.len() == 16).map(|s| gpu::ShadowFrame {
-                        view: [DMat4::from_cols_slice(&s.view0), DMat4::from_cols_slice(&s.view1)], radius: s.radius, far: s.far, on: s.on,
+                        view: [DMat4::from_cols_slice(&s.view0), DMat4::from_cols_slice(&s.view1)], radius: s.radius, far: s.far, shift: s.shift, on: s.on,
                     }),
                 }
             }
@@ -1309,7 +1365,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         }
         let water_u = match &job.atmosphere {
             Some(v) if !v.is_empty() => v[(f as usize).min(v.len() - 1)].water.as_ref().filter(|w| w.strength > 0.0 || w.glass > 0.0)
-                .map(|w| water_uniforms(w, subs.last().unwrap(), g.origin(), &atmos, vfov, job.width, job.height)),
+                .map(|w| water_uniforms(w, subs.last().unwrap(), g.origin(), &atmos, last_lens, job.width, job.height, g.glass.as_ref().filter(|x| x.mirror.is_some()).map(|x| x.axes()))),
             _ => None,
         };
         {
@@ -1331,7 +1387,9 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         }
         if let Some(sh) = atmos.shadow {
             let ts = Instant::now();
-            let n = render_shadows(&mut st, g, &sh, &job, &net, &ch, &status, frame, f)?;
+            // the picture's cameras, at no more detail than it has `dist` metres away
+            let view = |dist: f64| cam_infos(&ends, &end_lenses, &full, &job).into_iter().map(|c| CamInfo { enough: c.sse_den * job.error_target * dist, ..c }).collect();
+            let n = render_shadows(&mut st, g, &sh, &view, &job, &net, &ch, &status, frame, f)?;
             log(&status, format!("frame {f}: sun shadows {:.1}s, {} + {} tiles", ts.elapsed().as_secs_f64(), n.0, n.1));
         }
         let mut levels: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -1343,8 +1401,8 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                 log(&status, format!("frame {f} piece {}/{}: GPU memory past 85% of what Windows allows, dropped all tiles ({} MB real now)", i + 1, pieces.len(), g.vram_mb().0));
             }
             let (pw, ph) = (p.w + 2 * MARGIN, p.h + 2 * MARGIN);
-            let cand = st.settle(&cam_infos(&ends, &p, &job), job.error_target, &net, &ch, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()))?;
-            let vps: Vec<DMat4> = subs.iter().enumerate().map(|(s, c)| gpu::sample_vp(&p, job.width, job.height, vfov, c, s)).collect();
+            let cand = st.settle(&cam_infos(&ends, &end_lenses, &p, &job), job.error_target, &net, &ch, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()))?;
+            let vps: Vec<DMat4> = subs.iter().enumerate().map(|(s, c)| gpu::sample_vp(&p, job.width, job.height, lenses[s], c, s)).collect();
             let obbs: HashMap<u32, tileset::Obb> = cand.iter().map(|c| (*c, st.tree.nodes[*c as usize].obb())).collect();
             let lv_of = |d: &Decoded, id: u32| -> Vec<u32> {
                 let obb = &obbs[&id];
@@ -1522,14 +1580,15 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                     fringe: d.fringe, highlight_threshold: d.highlight_threshold, samples: d.quality,
                 }),
                 glare: c.glare.as_ref().map(glare_frame),
+                codec: c.codec,
                 water: water_u,
             }
         });
         if let Some(wu) = water_u.as_ref() { g.apply_water(wu); }
-        if let Some((verts, time, scale)) = bolts.take() { g.apply_bolts(&verts, vfov, time, scale); }
-        if g.traffic.is_some() { g.apply_sky_traffic(vfov, atmos.sun, atmos.pre_exposure as f32); }
+        if let Some((verts, time, scale)) = bolts.take() { g.apply_bolts(&verts, last_lens, time, scale); }
+        if g.traffic.is_some() { g.apply_sky_traffic(&lenses, atmos.sun, atmos.pre_exposure as f32); }
         if let Some(p) = job.atmosphere.as_ref().filter(|v| !v.is_empty()).and_then(|v| v[(f as usize).min(v.len() - 1)].precip.as_ref()).filter(|p| p.rain.max(p.snow) > 0.001) {
-            g.apply_precip(p, subs.last().unwrap(), vfov);
+            g.apply_precip(p, subs.last().unwrap(), last_lens);
         }
         if let Some([lw, lh]) = job.label_depth {
             let z = g.read_label_depth(lw.max(1), lh.max(1));
@@ -1634,7 +1693,7 @@ pub(crate) fn enu_at(p: DVec3) -> [DVec3; 3] {
 }
 
 /// the app's WaterEffect.sync, for this frame's last sub-frame camera (`cam`: camera -> tileset frame)
-fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame, vfov: f64, width: u32, height: u32) -> crate::water::WaterU {
+fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame, lens: gpu::Lens, width: u32, height: u32, around: Option<[DVec3; 3]>) -> crate::water::WaterU {
     let f4 = |v: DVec3, x: f64| [v.x as f32, v.y as f32, v.z as f32, x as f32];
     let pos = cam.w_axis.truncate();
     let rot = [cam.x_axis.truncate().normalize(), cam.y_axis.truncate().normalize(), cam.z_axis.truncate().normalize()];
@@ -1648,7 +1707,7 @@ fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame,
     // rows of view -> ENU: row i = (e_i . cam_x, e_i . cam_y, e_i . cam_z)
     let row = |ei: DVec3| DVec3::new(ei.dot(rot[0]), ei.dot(rot[1]), ei.dot(rot[2]));
     let ce = pos - anchor;
-    let tv = (vfov * 0.5).tan();
+    let tv = (lens.vfov * 0.5).tan();
     let dir = w.wave_dir_deg.to_radians();
     let c = &a.city;
     let (m2e, cam_m, rect) = if c.has_map {
@@ -1674,14 +1733,16 @@ fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame,
         m2e2: f4(m2e[2], 0.0),
         cam_enu_m: f4(cam_m, if w.ocean { 1.0 } else { 0.0 }),
         map_rect: rect,
-        cr0: f4(rot[0], 0.0),
-        cr1: f4(rot[1], 0.0),
+        cr0: f4(rot[0], lens.shift[0]),
+        cr1: f4(rot[1], lens.shift[1]),
         cr2: f4(rot[2], 0.0),
         cam_rel: f4(pos - origin, sh.map(|s| s.on).unwrap_or(0.0)),
         sh_view0: shm(0),
         sh_view1: shm(1),
         sh: [sh.map(|s| s.radius[0]).unwrap_or(1.0) as f32, sh.map(|s| s.radius[1]).unwrap_or(1.0) as f32, 1.0 / gpu::SHADOW_SIZE as f32, (2.0 * tv / height as f64) as f32],
         sh_far: [sh.map(|s| s.far[0]).unwrap_or(2.0) as f32, sh.map(|s| s.far[1]).unwrap_or(2.0) as f32, 1.0, 0.0],
-        glass: [w.glass.max(0.0) as f32, 0.0, 0.0, 0.0],
+        sh_shift: sh.map(|s| s.shift.map(|x| x as f32)).unwrap_or([0.0; 4]),
+        glass: [w.glass.max(0.0) as f32, w.glass_mix[0].max(0.0) as f32, w.glass_mix[1].max(0.0) as f32, if around.is_some() { (w.glass_gain * a.pre_exposure) as f32 } else { 0.0 }],
+        g2e: around.map_or([[0.0; 4]; 3], |m| m.map(|x| f4(row(x), 0.0))),
     }
 }

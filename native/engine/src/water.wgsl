@@ -25,7 +25,7 @@ struct WaterU {
   m2e2: vec4<f32>,
   cam_enu_m: vec4<f32>,
   map_rect: vec4<f32>,
-  // columns of view -> world rotation; camera relative to the frame origin (w: shadowOn)
+  // columns of view -> world rotation (cr0.w, cr1.w: a tilt-shift lens's shift); camera relative to the frame origin (w: shadowOn)
   cr0: vec4<f32>,
   cr1: vec4<f32>,
   cr2: vec4<f32>,
@@ -36,9 +36,19 @@ struct WaterU {
   sh: vec4<f32>,
   // far near cascade, far far cascade, near plane
   sh_far: vec4<f32>,
-  // x: building glass reflectivity (0 none, 1 physical, 2 mirror)
+  sh_shift: vec4<f32>,
+  // x: building glass reflectivity (0 none, 1 physical, 2 mirror); user scales: y sun glint, z brightness of what is
+  // mirrored; w: > 0 there is a panorama of the surroundings (times this)
   glass: vec4<f32>,
+  // rows of view -> the panorama's frame (east, north, up)
+  g2e0: vec4<f32>,
+  g2e1: vec4<f32>,
+  g2e2: vec4<f32>,
 }
+// the frame's glass (atmosphere.wgsl LightOut.glass) and what is around the camera, every direction
+@group(0) @binding(7) var glass_tex: texture_2d<f32>;
+@group(0) @binding(8) var mirror_tex: texture_2d<f32>;
+@group(0) @binding(9) var mirror_smp: sampler;
 
 @group(0) @binding(0) var<uniform> u: WaterU;
 @group(0) @binding(1) var frame_tex: texture_2d<f32>;
@@ -70,28 +80,29 @@ fn color_at(uv: vec2<f32>) -> vec3<f32> {
 fn is_sky(z: f32) -> bool { return z >= 1e8; }
 fn view_at(uv: vec2<f32>, z: f32) -> vec3<f32> {
   let n = uv * 2.0 - 1.0;
-  return vec3<f32>(n.x * u.tan.x * z, n.y * u.tan.y * z, -z);
+  return vec3<f32>((n.x + u.cr0.w) * u.tan.x * z, (n.y + u.cr1.w) * u.tan.y * z, -z);
 }
 // view position -> uv and clip w (w <= 0: behind)
 fn project(p: vec3<f32>) -> vec3<f32> {
   let w = -p.z;
   if (w <= 0.0) { return vec3<f32>(0.0, 0.0, w); }
-  return vec3<f32>(p.x / (u.tan.x * w) * 0.5 + 0.5, p.y / (u.tan.y * w) * 0.5 + 0.5, w);
+  return vec3<f32>((p.x / (u.tan.x * w) - u.cr0.w) * 0.5 + 0.5, (p.y / (u.tan.y * w) - u.cr1.w) * 0.5 + 0.5, w);
 }
 fn to_enu(v: vec3<f32>) -> vec3<f32> { return vec3<f32>(dot(u.v2e0.xyz, v), dot(u.v2e1.xyz, v), dot(u.v2e2.xyz, v)); }
 fn from_enu(e: vec3<f32>) -> vec3<f32> { return u.v2e0.xyz * e.x + u.v2e1.xyz * e.y + u.v2e2.xyz * e.z; }
 
-fn shadow_cascade(slot: i32, to_sun: mat4x4<f32>, radius: f32, far: f32, pw: vec3<f32>, slopeK: f32) -> f32 {
+fn shadow_cascade(slot: i32, to_sun: mat4x4<f32>, radius: f32, far: f32, shift: vec2<f32>, pw: vec3<f32>, slopeK: f32) -> vec2<f32> {
   let q = (to_sun * vec4<f32>(pw, 1.0)).xyz;
   let st = q.xy / (2.0 * radius) + 0.5;
-  if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) { return -1.0; }
+  if (st.x < 0.003 || st.y < 0.003 || st.x > 0.997 || st.y > 0.997) { return vec2<f32>(1.0, 0.0); }
   let size = 1.0 / u.sh.z;
   let px = vec2<i32>(clamp(floor(vec2<f32>(st.x, 1.0 - st.y) * size), vec2<f32>(0.0), vec2<f32>(size - 1.0)));
   var z = 0.0;
   if (slot == 0) { z = textureLoad(shadow0, px, 0); } else { z = textureLoad(shadow1, px, 0); }
   let o = far - z * (far - u.sh_far.z);
   let texel = 2.0 * radius * u.sh.z;
-  return select(0.0, 1.0, z <= 0.0 || -q.z - (texel * (1.0 + 1.5 * slopeK) + 0.3) <= o);
+  let lit = select(0.0, 1.0, z <= 0.0 || -q.z - (texel * (1.0 + 1.5 * slopeK) + 0.3) <= o);
+  return vec2<f32>(lit, 1.0 - smoothstep(0.38, 0.465, max(abs(st.x - 0.5 - shift.x), abs(st.y - 0.5 - shift.y))));
 }
 fn sun_visible(p: vec3<f32>, nl: f32) -> f32 {
   if (u.cam_rel.w <= 0.0) { return 1.0; }
@@ -99,9 +110,10 @@ fn sun_visible(p: vec3<f32>, nl: f32) -> f32 {
   let pw = u.cr0.xyz * p.x + u.cr1.xyz * p.y + u.cr2.xyz * p.z + u.cam_rel.xyz;
   let c = clamp(abs(nl), 0.05, 1.0);
   let slopeK = min(sqrt(1.0 - c * c) / c, 12.0);
-  var v = shadow_cascade(0, u.sh_view0, u.sh.x, u.sh_far.x, pw, slopeK);
-  if (v < 0.0) { v = shadow_cascade(1, u.sh_view1, u.sh.y, u.sh_far.y, pw, slopeK); }
-  return select(v, 1.0, v < 0.0);
+  let n = shadow_cascade(0, u.sh_view0, u.sh.x, u.sh_far.x, u.sh_shift.xy, pw, slopeK);
+  if (n.y >= 1.0) { return n.x; }
+  let f = shadow_cascade(1, u.sh_view1, u.sh.y, u.sh_far.y, u.sh_shift.zw, pw, slopeK);
+  return mix(mix(1.0, f.x, f.y), n.x, n.y);
 }
 
 // the clouds' shadow on the water (the AP's ground cloud shadow, clouds_ground.wgsl): the
@@ -113,13 +125,23 @@ fn cloud_t(p: vec3<f32>, frag: vec2<f32>) -> f32 {
   return clouds_ground_transmittance(pos_km, pw, c_ign(frag), frag, 0.0);
 }
 
+// each wave's length factor, direction and phase: fixed numbers, because hashing them with
+// sin() gave the browser and the native engine different seas
+var<private> WAVE_LEN: array<f32, 24> = array<f32, 24>(0.85000, 1.13363, 0.87643, 1.12612, 0.85242, 0.89421, 1.02773, 1.08800, 1.05241, 0.85722, 0.87700, 0.85102, 1.05270, 1.11782, 0.93150, 1.10518, 1.06636, 0.85959, 1.11134, 1.02639, 1.02176, 1.04957, 1.05435, 0.97165);
+var<private> WAVE_ANG: array<f32, 24> = array<f32, 24>(-0.23425, 0.79207, 0.02797, -0.55063, 0.42387, -0.08921, -0.94589, 0.14223, -0.34453, 0.64253, -0.00269, -0.69319, 0.30471, -0.17353, 0.88957, 0.06461, -0.46815, 0.50381, -0.04729, -0.84630, 0.19944, -0.27470, 0.73372, 0.01103);
+var<private> WAVE_PH: array<f32, 24> = array<f32, 24>(0.00000, 4.43424, 5.34110, 3.76211, 4.17471, 2.25045, 5.84238, 3.14839, 3.30327, 0.50452, 1.76230, 4.80314, 3.21271, 1.62090, 5.98418, 0.83692, 4.27810, 2.28560, 3.74966, 1.50769, 3.50431, 2.37051, 2.18384, 0.18243);
+// whole-number hash of a cell: the same in the browser and the native engine (sin() of large numbers was not)
+fn cell_hash(p: vec2<f32>) -> f32 {
+  let q = bitcast<vec2<u32>>(vec2<i32>(floor(p + 0.5))) * vec2<u32>(1597334673u, 3812015801u);
+  return f32((q.x ^ q.y) * 1597334673u) * 2.3283064e-10;
+}
 fn vnoise(p: vec2<f32>) -> f32 {
   let i = floor(p); let f = fract(p);
   let w = f * f * (3.0 - 2.0 * f);
-  let a = fract(sin(dot(i, vec2<f32>(127.1, 311.7))) * 43758.5453);
-  let b = fract(sin(dot(i + vec2<f32>(1.0, 0.0), vec2<f32>(127.1, 311.7))) * 43758.5453);
-  let c = fract(sin(dot(i + vec2<f32>(0.0, 1.0), vec2<f32>(127.1, 311.7))) * 43758.5453);
-  let d = fract(sin(dot(i + vec2<f32>(1.0, 1.0), vec2<f32>(127.1, 311.7))) * 43758.5453);
+  let a = cell_hash(i);
+  let b = cell_hash(i + vec2<f32>(1.0, 0.0));
+  let c = cell_hash(i + vec2<f32>(0.0, 1.0));
+  let d = cell_hash(i + vec2<f32>(1.0, 1.0));
   return mix(mix(a, b, w.x), mix(c, d, w.x), w.y) * 2.0 - 1.0;
 }
 
@@ -156,25 +178,91 @@ fn trace_hit(p0: vec3<f32>, R: vec3<f32>, dist: f32) -> Hit {
   return Hit(false, vec3<f32>(0.0));
 }
 
-// Glass on building facades (WaterEffect.ts glassFacade): the light pass found the windows
-// in the facade photo (vz b: weight, a: the facade's azimuth in ENU); they reflect the city
-// and the sky by Fresnel and catch the sun.
-fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, fp: vec2<f32>) -> vec3<f32> {
+// What a pane mirrors (WaterEffect.ts mirrorAround, mirrorHit). First the surroundings: the panorama is seen from
+// the camera and the ray starts at the wall, so assume it meets something about 250 m on.
+fn mirror_around(p: vec3<f32>, R: vec3<f32>) -> vec3<f32> {
+  let at = p + R * 250.0;
+  let r = normalize(vec3<f32>(dot(u.g2e0.xyz, at), dot(u.g2e1.xyz, at), dot(u.g2e2.xyz, at)));
+  return textureSampleLevel(mirror_tex, mirror_smp, vec2<f32>(atan2(r.y, r.x) / 6.2831853 + 0.5, asin(clamp(r.z, -1.0, 1.0)) / 3.14159265 + 0.5), 0.0).rgb * u.glass.w;
+}
+// the surface's facing at a point of the frame, from the distances around it (the flatter side of each pair)
+fn facing_at(uv: vec2<f32>) -> vec3<f32> {
+  let t = vec2<f32>(1.5) / u.tan.zw;
+  let z = vz_at(uv);
+  let p = view_at(uv, z);
+  let x0 = uv - vec2<f32>(t.x, 0.0); let x1 = uv + vec2<f32>(t.x, 0.0); let y0 = uv - vec2<f32>(0.0, t.y); let y1 = uv + vec2<f32>(0.0, t.y);
+  let zx0 = vz_at(x0); let zx1 = vz_at(x1); let zy0 = vz_at(y0); let zy1 = vz_at(y1);
+  let dx = select(p - view_at(x0, zx0), view_at(x1, zx1) - p, abs(zx1 - z) < abs(zx0 - z));
+  let dy = select(p - view_at(y0, zy0), view_at(y1, zy1) - p, abs(zy1 - z) < abs(zy0 - z));
+  let n = cross(dx, dy);
+  return n / max(length(n), 1e-9) * select(1.0, -1.0, dot(n, p) > 0.0);
+}
+// Then what stands in front of it, as far as the frame shows it. w: how much to trust it, falling to 0 towards the
+// frame's edges, so nothing pops in or out as the camera moves.
+fn mirror_hit(p0: vec3<f32>, R: vec3<f32>, dist: f32) -> vec4<f32> {
+  var t = max(1.5, dist * 0.012);
+  var was = 0.0;
+  for (var i = 0; i < 44; i++) {
+    let p = p0 + R * t;
+    let c = project(p);
+    if (c.z <= 0.0 || c.x < 0.0 || c.y < 0.0 || c.x > 1.0 || c.y > 1.0) { return vec4<f32>(0.0); }
+    let z = vz_at(c.xy);
+    if (!is_sky(z) && -p.z > z) {
+      var a = was; var b = t;
+      for (var k = 0; k < 6; k++) {
+        let m = 0.5 * (a + b);
+        let q = p0 + R * m;
+        let zq = vz_at(project(q).xy);
+        if (!is_sky(zq) && -q.z > zq) { b = m; } else { a = m; }
+      }
+      let q = p0 + R * b;
+      let s = project(q).xy;
+      let zq = vz_at(s);
+      // on the surface, and on its front (behind an edge there is no telling what the ray meets)
+      if (!is_sky(zq) && -q.z - zq < 1.0 + 0.015 * b) {
+        let front = smoothstep(0.02, 0.2, -dot(facing_at(s), R));
+        let e = min(s, 1.0 - s);
+        return vec4<f32>(color_at(s), front * smoothstep(0.0, 0.16, min(e.x, e.y)) * (1.0 - mask_at(s)));
+      }
+    }
+    was = t;
+    t *= 1.13;
+  }
+  return vec4<f32>(0.0);
+}
+
+// Glass on building facades (WaterEffect.ts glassFacade): the light pass found the windows, in the
+// facade photo or by the app's model (gl a: weight, rg: facing in ENU, b: by the model); they reflect
+// the city and the sky by Fresnel and catch the sun.
+fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, gl: vec4<f32>, fp: vec2<f32>) -> vec3<f32> {
   let glassK = u.glass.x;
-  let g = zc.b;
+  let g = min(gl.a, 1.0);
+  let known = clamp(gl.b / gl.a, 0.0, 1.0);
   let viewPos = view_at(uv, zc.r);
   let dist = length(viewPos);
   let V = viewPos / dist;
   let upV = from_enu(vec3<f32>(0.0, 0.0, 1.0));
-  let n = normalize(from_enu(vec3<f32>(cos(zc.a), sin(zc.a), 0.0)));
-  let cosV = dot(n, -V);
-  if (cosV < 0.02) { return inputColor; }
+  let n = normalize(from_enu(vec3<f32>(gl.xy / gl.a + vec2<f32>(1e-6, 0.0), 0.0)));
+  var cosV = dot(n, -V);
+  if (cosV < 0.02) {
+    if (known <= 0.0) { return inputColor; }
+    cosV = 0.02;
+  }
   let F = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
   let Fr = select(mix(F, 1.0, glassK - 1.0), F * glassK, glassK <= 1.0);
   let R = reflect(V, n);
-  let hit = trace_hit(viewPos + n * 0.3, R, dist);
-  let miss = select(sky_toward(R, inputColor * 1.5), inputColor * 0.6, dot(R, upV) < 0.0);
-  let refl = select(miss, hit.col, hit.ok);
+  let p0 = viewPos + n * 0.3;
+  let around = u.glass.w > 0.0;
+  var refl: vec3<f32>;
+  if (around) {
+    refl = mirror_around(p0, R);
+    if (known > 0.01) { let h = mirror_hit(p0, R, dist); refl = mix(refl, h.rgb, h.a * known); }
+  } else {
+    let hit = trace_hit(p0, R, dist);
+    let miss = select(sky_toward(R, inputColor * 1.5), inputColor * 0.6, dot(R, upV) < 0.0);
+    refl = select(miss, hit.col, hit.ok);
+  }
+  refl *= u.glass.z;
   var glint = vec3<f32>(0.0);
   let L = u.sun_view.xyz;
   let sunE = u.sun_e.xyz;
@@ -189,8 +277,9 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, fp: vec2<f3
     glint = sunE * Fh * D * nl / (4.0 * cosV * max(nl, 0.05)) * sun_visible(viewPos, nl);
     glint = min(glint, vec3<f32>(2e4) * max(sunE.r, 1e-3)) * cloud_t(viewPos, fp);
   }
-  let body = max(inputColor - 0.04 * refl, vec3<f32>(0.0)) / 0.96;
-  let glass = body * (1.0 - Fr) + refl * Fr + glint * min(glassK, 1.0);
+  // (a dark pane keeps its colour: in shade the sum would take out more than there is)
+  let body = max(inputColor - 0.04 * refl, select(vec3<f32>(0.0), 0.4 * inputColor, around)) / 0.96;
+  let glass = body * (1.0 - Fr) + refl * Fr + glint * min(glassK, 1.0) * u.glass.y;
   return mix(inputColor, glass, g);
 }
 
@@ -204,7 +293,10 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, fp: vec2<f3
   var m = zc.g * strength;
   if (is_sky(zc.r)) { return out0; }
   if (m < 0.01) {
-    if (u.glass.x > 0.0 && zc.b > 0.01) { return vec4<f32>(glass_facade(inputColor, uv, zc, fp.xy), 1.0); }
+    if (u.glass.x > 0.0) {
+      let gl = textureLoad(glass_tex, px, 0);
+      if (gl.a > 0.01) { return vec4<f32>(glass_facade(inputColor, uv, zc, gl, fp.xy), 1.0); }
+    }
     return out0;
   }
   let viewPos = view_at(uv, zc.r);
@@ -237,7 +329,8 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, fp: vec2<f3
   if (u.map_rect.w > 0.5) {
     let pM = u.cam_enu_m.xyz + vec3<f32>(dot(u.m2e0.xyz, viewPos), dot(u.m2e1.xyz, viewPos), dot(u.m2e2.xyz, viewPos));
     let mu = pM.xy / (2.0 * u.map_rect.z) + 0.5;
-    if (mu.x > 0.0 && mu.y > 0.0 && mu.x < 1.0 && mu.y < 1.0) { kindW = textureSampleLevel(water_map, smp, mu, 0.0); }
+    // past the map the same water goes on, turning to open water further out (as WaterEffect.ts)
+    kindW = textureSampleLevel(water_map, smp, clamp(mu, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0) * (1.0 - smoothstep(1.0, 3.0, max(abs(mu.x - 0.5), abs(mu.y - 0.5)) * 2.0));
   }
   let ocean = u.cam_enu_m.w;
   let windDir = u.wind.xy; let windSpeed = u.wind.z; let waveHeight = u.wind.w;
@@ -278,22 +371,29 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, fp: vec2<f3
       unresolved += a * a * 0.5 * (1.0 - vis);
     }
   }
+  var chop = vec2<f32>(0.0);
+  var drawn = 0.0; var whole = 0.0;
   for (var i = 0; i < NW; i++) {
     let fi = f32(i);
-    let lambda = lp * pow(0.84, fi) * mix(0.85, 1.15, fract(sin(fi * 3.17) * 917.3));
+    let lambda = lp * pow(0.84, fi) * WAVE_LEN[i];
     let k = 2.0 * PI_ / lambda;
     let w = sqrt(9.81 * k);
     let spread = mix(0.8, 1.6, fi / f32(NW - 1));
-    let ang = (fract(sin(fi * 12.9898) * 43758.5453) - 0.5) * 2.0 * spread;
+    let ang = WAVE_ANG[i] * spread;
     let d = vec2<f32>(windDir.x * cos(ang) - windDir.y * sin(ang), windDir.x * sin(ang) + windDir.y * cos(ang));
-    let ph = fract(sin(fi * 78.233) * 12345.678) * 6.2831;
+    let ph = WAVE_PH[i];
     let cd = dot(d, vh);
     let foot = foot0 * sqrt(cd * cd * invCos2 + 1.0 - cd * cd);
     let vis = 1.0 - smoothstep(0.1, 0.2, foot / lambda);
     let a = amp * gust * mix(0.6, 1.3, fract(fi * 0.618 + 0.3));
-    slope += d * a * cos(k * dot(d, pw) - w * time + ph) * vis;
-    unresolved += a * a * 0.5 * (1.0 - vis);
+    chop += d * a * cos(k * dot(d, pw) - w * time + ph) * vis;
+    drawn += a * a * 0.5 * vis;
+    whole += a * a * 0.5;
   }
+  // the drawn sea fades out with its share of the whole (as WaterEffect.ts)
+  let seen = smoothstep(0.1, 0.55, drawn / max(whole, 1e-9));
+  slope += chop * seen;
+  unresolved += whole - drawn * seen;
   let nE = normalize(vec3<f32>(-slope, 1.0));
   var n = normalize(from_enu(nE));
   if (dot(n, -V) < 0.02) { n = normalize(n + upV * (0.02 - dot(n, -V)) * 2.0); }
@@ -311,6 +411,7 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, fp: vec2<f3
   let nV = from_enu(vec3<f32>(0.0, 1.0, 0.0));
   let p0 = viewPos + upV * 0.3;
   var refl = vec3<f32>(0.0);
+  var seenW = 0.0;
   for (var j = 0; j < 4; j++) {
     let a = rot + f32(j) * 1.5708;
     let q = (f32(j) + fract(r2 + f32(j) * 0.618)) / 4.0;
@@ -319,9 +420,12 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, fp: vec2<f3
     var Rj = reflect(V, nj);
     if (dot(Rj, upV) < 0.0) { Rj = reflect(Rj, upV); }
     let hit = trace_hit(p0, Rj, dist);
-    refl += select(sky_toward(Rj, inputColor * 1.5), hit.col, hit.ok);
+    // a facet counts by how much of it the camera sees (as WaterEffect.ts)
+    let wj = max(dot(nj, -V), 0.0) + 1e-3;
+    refl += wj * select(sky_toward(Rj, inputColor * 1.5), hit.col, hit.ok);
+    seenW += wj;
   }
-  refl *= 0.25;
+  refl /= seenW;
 
   let L = u.sun_view.xyz;
   var glint = vec3<f32>(0.0);

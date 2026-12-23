@@ -7,8 +7,7 @@
 // - stage A runs once on the frame's averaged sub-frames instead of on every
 //   sub-frame. Everything in it is linear except halation, so only halation
 //   differs (on moving highlights).
-// - not yet ported: in-camera codec, tape and ENG media (medium 2 and 3),
-//   interlaced fields, viewport overlays.
+// - not ported: interlaced fields (an ENG camera's combing on motion), viewport overlays.
 
 struct CamU {
   // x exposure, y aspect, z distortion, w mumps
@@ -29,6 +28,10 @@ struct CamU {
   b1: vec4<f32>,
   // x medium, y srgb out, z width, w height
   b2: vec4<f32>,
+  // in-camera codec: x on, y compression, z noise reduction, w oversharpening
+  b3: vec4<f32>,
+  // x 4:2:0 chroma, y punch, z macroblock size (px)
+  b4: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> cu: CamU;
@@ -120,6 +123,8 @@ fn readAcc(uv: vec2<f32>) -> vec3<f32> {
   let a = tex_at(uv);
   return a.rgb / max(a.a, 1e-6);
 }
+// output pixel (gl_FragCoord floor)
+fn readAt(px: vec2<f32>) -> vec3<f32> { return readAcc((px + 0.5) * cu.a2.zw); }
 fn softFilmic(x: vec3<f32>) -> vec3<f32> { return x * (1.0 + x / 16.0) / (1.0 + x); }
 fn srgbEnc(c: f32) -> f32 { return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, 12.92 * c, c <= 0.0031308); }
 
@@ -203,6 +208,7 @@ fn encodeLog(c: vec3<f32>, curve: i32) -> vec3<f32> {
   // gl_FragCoord (bottom-left origin)
   let frag = vec2<f32>(pos.x, cu.b2.w - pos.y);
   var c = readAcc(vUv);
+  let scene = c;
   let sharpen = cu.b0.z;
   if (sharpen > 0.0) {
     let b = (readAcc(vUv + vec2<f32>(texel.x, 0.0)) + readAcc(vUv - vec2<f32>(texel.x, 0.0)) +
@@ -228,9 +234,75 @@ fn encodeLog(c: vec3<f32>, curve: i32) -> vec3<f32> {
     let sigma = grain * sqrt(0.00004 + 0.0025 * max(c, vec3<f32>(0.0))) * vec3<f32>(1.15, 1.0, 1.35);
     c = max(c + n * sigma, vec3<f32>(0.0));
   }
+  // consumer in-camera processing (see CameraPass.ts for the steps)
+  let codec = cu.b3.x > 0.5 && mode == 0;
+  let comp = cu.b3.y;
+  let time = cu.b0.w;
+  let px = floor(frag);
+  var flatness = 1.0;
+  if (codec) {
+    let nb = (readAt(px + vec2<f32>(1.0, 0.0)) + readAt(px - vec2<f32>(1.0, 0.0)) + readAt(px + vec2<f32>(0.0, 1.0)) + readAt(px - vec2<f32>(0.0, 1.0))
+            + readAt(px + vec2<f32>(2.0, 1.0)) + readAt(px - vec2<f32>(2.0, 1.0)) + readAt(px + vec2<f32>(1.0, -2.0)) + readAt(px - vec2<f32>(1.0, -2.0))) / 8.0;
+    let diff = abs(log2((lum(scene) + 1e-4) / (lum(nb) + 1e-4)));
+    c = mix(c, nb, cu.b3.z * (1.0 - smoothstep(0.05, 0.5, diff)));
+    if (cu.b4.x > 0.5) {
+      let b0 = floor(px / 2.0) * 2.0;
+      let bc = (readAt(b0) + readAt(b0 + vec2<f32>(1.0, 0.0)) + readAt(b0 + vec2<f32>(0.0, 1.0)) + readAt(b0 + vec2<f32>(1.0, 1.0))) * 0.25;
+      c = max(lum(c), 0.0) * bc / max(lum(bc), 1e-5);
+    }
+    if (comp > 0.0) {
+      let B = cu.b4.z;
+      let o0 = floor(px / B) * B;
+      let c00 = readAt(o0);
+      let c10 = readAt(o0 + vec2<f32>(B - 1.0, 0.0));
+      let c01 = readAt(o0 + vec2<f32>(0.0, B - 1.0));
+      let c11 = readAt(o0 + vec2<f32>(B - 1.0));
+      let f = (px - o0) / max(B - 1.0, 1.0);
+      let bil = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+      let mean = lum((c00 + c10 + c01 + c11) * 0.25) + 1e-4;
+      let v = abs(log2((lum(c00) + 1e-4) / mean)) + abs(log2((lum(c11) + 1e-4) / mean)) + abs(log2((lum(c10) + 1e-4) / mean)) + abs(log2((lum(c01) + 1e-4) / mean));
+      flatness = 1.0 - smoothstep(0.1, 0.9, v);
+      c = mix(c, bil, comp * flatness * 0.85);
+      c *= 1.0 + (hash3(vec3<f32>(px, floor(time * 24.0))) - 0.5) * comp * (1.0 - flatness) * 0.12;
+    }
+  }
   if (medium == 1) {
     let mono = dot(c, vec3<f32>(0.24, 0.67, 0.09));
     c = vec3<f32>(max(0.0, mono - 0.009) * 1.12);
+  } else if (medium == 3 && mode == 0) {
+    // 2009 HD news camera: slightly soft horizontally, 4:2:0 chroma, CCD smear
+    let hx = vec2<f32>(0.5 / 1440.0, 0.0);
+    let l3 = c * 0.5 + (readAcc(vUv + hx) + readAcc(vUv - hx)) * 0.25;
+    let cx = vec2<f32>(1.0 / 960.0, 0.0);
+    let ch = c * 0.5 + (readAcc(vUv + cx) + readAcc(vUv - cx)) * 0.25;
+    c = max(vec3<f32>(lum(l3)) + (ch - lum(ch)) * 1.08, vec3<f32>(0.0));
+    var sm = 0.0;
+    for (var k = 0; k < 64; k++) {
+      sm += max(lum(readAcc(vec2<f32>(vUv.x, (f32(k) + 0.5) / 64.0))) - clipLevel * 4.0, 0.0);
+    }
+    c += vec3<f32>(0.95, 0.97, 1.0) * clipLevel * 0.09 * (1.0 - exp(-sm / 64.0 * 0.05 / clipLevel));
+  } else if (medium == 2 && mode == 0) {
+    // composite SD tape: ~340 lines, soft and slightly shifted colour, timebase wobble
+    let line = floor((1.0 - vUv.y) * 480.0);
+    let uv = vUv + vec2<f32>((hash3(vec3<f32>(line, floor(time * 29.97), 17.0)) - 0.5) * 0.0004, 0.0);
+    var acc = vec3<f32>(0.0);
+    var wsum = 0.0;
+    for (var j = -1; j <= 1; j++) {
+      for (var i = -3; i <= 3; i++) {
+        let w = (4.0 - abs(f32(i))) * (2.0 - abs(f32(j)));
+        acc += readAcc(uv + vec2<f32>(f32(i) * 0.5 / 330.0, f32(j) * 0.5 / 340.0)) * w;
+        wsum += w;
+      }
+    }
+    var ch = vec3<f32>(0.0);
+    var cs = 0.0;
+    for (var i = -4; i <= 4; i++) {
+      let w = 5.0 - abs(f32(i));
+      ch += readAcc(uv - vec2<f32>(1.0 / 500.0, 0.0) + vec2<f32>(f32(i) * 0.25 / 70.0, 0.0)) * w;
+      cs += w;
+    }
+    ch /= cs;
+    c = max(vec3<f32>(lum(acc / wsum)) + (ch - lum(ch)) * 0.85, vec3<f32>(0.0));
   }
   var o: vec3<f32>;
   if (mode == 1) {
@@ -238,7 +310,44 @@ fn encodeLog(c: vec3<f32>, curve: i32) -> vec3<f32> {
     o = encodeLog(max(gamut * c, vec3<f32>(-0.05)), i32(cu.b1.z));
   } else {
     o = toDisplay(c);
+    let zero = vec3<f32>(0.0);
+    let one = vec3<f32>(1.0);
+    if (codec) {
+      if (cu.b3.w > 0.0) {
+        let bl = toDisplay((readAt(px + vec2<f32>(2.0, 0.0)) + readAt(px - vec2<f32>(2.0, 0.0)) + readAt(px + vec2<f32>(0.0, 2.0)) + readAt(px - vec2<f32>(0.0, 2.0))) * 0.25);
+        o = clamp(o + (o - bl) * cu.b3.w * 1.4, zero, one);
+      }
+      let punch = cu.b4.y;
+      if (punch > 0.0) {
+        o = mix(vec3<f32>(lum(o)), o, 1.0 + punch * 0.45);
+        o = clamp((o - 0.04 * punch) / (1.0 - 0.08 * punch), zero, one);
+        o = mix(o, o * o * (3.0 - 2.0 * o), punch * 0.5);
+      }
+    }
     if (cu.b2.y > 0.5) { o = vec3<f32>(srgbEnc(o.r), srgbEnc(o.g), srgbEnc(o.b)); }
+    if (medium == 3) {
+      let bl = toDisplay((readAt(px + vec2<f32>(1.5, 0.0)) + readAt(px - vec2<f32>(1.5, 0.0)) + readAt(px + vec2<f32>(0.0, 1.5)) + readAt(px - vec2<f32>(0.0, 1.5))) * 0.25);
+      let d = o - bl;
+      o = clamp(o + d * smoothstep(0.035, 0.11, abs(lum(d))) * 0.7, zero, one);
+      let n = hash3(vec3<f32>(floor(vUv * vec2<f32>(1440.0, 1080.0)), floor(time * 59.94))) - 0.5;
+      o = clamp(o + n * (1.0 - 0.7 * smoothstep(0.15, 0.7, lum(o))) * min(grain, 2.0) * 0.012, zero, one);
+    } else if (medium == 2) {
+      let row = floor((1.0 - vUv.y) * 480.0);
+      let tf = floor(time * 29.97);
+      let nx = vUv.x * 330.0;
+      let n0 = hash3(vec3<f32>(floor(nx), row, tf));
+      let n1 = hash3(vec3<f32>(floor(nx) + 1.0, row, tf));
+      let streak = mix(n0, n1, smoothstep(0.0, 1.0, fract(nx))) - 0.5;
+      let shade = 1.0 - 0.6 * smoothstep(0.2, 0.8, lum(o));
+      o = clamp(o + streak * shade * min(grain, 2.0) * 0.010, zero, one);
+      let cx = floor(vUv.x * 40.0);
+      let cn = vec2<f32>(hash3(vec3<f32>(cx, row, tf + 3.0)), hash3(vec3<f32>(cx, row, tf + 7.0))) - 0.5;
+      o = clamp(o + vec3<f32>(cn.x, -0.5 * (cn.x + cn.y), cn.y) * shade * min(grain, 2.0) * 0.006, zero, one);
+    }
+    if (codec) {
+      let steps = mix(255.0, mix(255.0, 48.0, comp), flatness);
+      o = floor(o * steps + 0.5) / steps;
+    }
   }
   return vec4<f32>(o, 1.0);
 }

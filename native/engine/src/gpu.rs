@@ -16,6 +16,15 @@ use wgpu::util::DeviceExt;
 
 pub const MARGIN: u32 = 4;
 
+/// the bits of a half float (positive values)
+pub fn f16_bits(v: f32) -> u16 {
+    if v.is_nan() || v <= 0.0 { return 0; }
+    if v >= 65504.0 { return 0x7bff; }
+    if v < 6.103_515_6e-5 { return (v * 16_777_216.0).round() as u16; }
+    let b = v.to_bits() + 0x1000; // round to nearest
+    ((b >> 13) - (112 << 10)) as u16
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rect {
     pub x: u32,
@@ -96,6 +105,9 @@ pub struct AtmosFrame {
     pub pre_exposure: f64,
     pub city: CityFrame,
     pub glass_reflections: bool,
+    /// windows found by the app's model (glass.rs) are recorded; the even sheen of the walls too far off for them
+    pub glass_found: bool,
+    pub glass_far: f64,
     /// rows of the star catalogue -> tileset-frame rotation; None = no stars
     pub stars: Option<[DVec3; 3]>,
     /// radiance of a magnitude -2 star per covered pixel, and the point size in pixels
@@ -119,6 +131,7 @@ pub struct ShadowFrame {
     pub view: [DMat4; 2],
     pub radius: [f64; 2],
     pub far: [f64; 2],
+    pub shift: [f64; 4],
     /// dclShadowOn: fades the shadows in as the sun rises past -1 degree
     pub on: f64,
 }
@@ -158,6 +171,7 @@ pub struct CityFrame {
     pub pat_off: [f64; 2],
     pub minor_radius: f64,
     pub map_half: f64,
+    pub water_z: [f64; 2],
     pub ground_z: f64,
     pub ground_on: bool,
     pub glow: [f64; 3],
@@ -190,6 +204,7 @@ pub struct CameraFrame {
     pub time: f64,
     pub dof: Option<crate::dof::DofFrame>,
     pub glare: Option<crate::glare::GlareFrame>,
+    pub codec: Option<crate::engine::CodecJob>,
     /// live water this frame (uniforms built in engine.rs from the frame's last sub-frame camera)
     pub water: Option<crate::water::WaterU>,
 }
@@ -207,6 +222,8 @@ struct CamU {
     b0: [f32; 4],
     b1: [f32; 4],
     b2: [f32; 4],
+    b3: [f32; 4],
+    b4: [f32; 4],
 }
 
 const CAMERA_SHADER: &str = include_str!("camera.wgsl");
@@ -243,6 +260,7 @@ struct AtmosUbo {
     sh_view1: [f32; 16],
     sh: [f32; 4],
     sh_far: [f32; 4],
+    sh_shift: [f32; 4],
     cloud: [f32; 4],
     snow: [f32; 4],
     snow0: [f32; 4],
@@ -252,6 +270,7 @@ struct AtmosUbo {
     flash0: [f32; 4],
     flash1: [f32; 4],
     up: [f32; 4],
+    glass: [f32; 4],
 }
 
 const ATMOS_SHADER: &str = include_str!("atmosphere.wgsl");
@@ -279,6 +298,7 @@ pub struct Gpu {
     pub adapter_name: String,
     color_pipeline: wgpu::RenderPipeline,
     depth_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
     accum_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
     preview_pipeline: wgpu::RenderPipeline,
@@ -303,6 +323,12 @@ pub struct Gpu {
     view_z: wgpu::Texture,
     dof: Option<crate::dof::Dof>,
     water: Option<crate::water::Water>,
+    /// the windows the app's model found (test, dev builds only)
+    pub glass: Option<crate::glass::Glass>,
+    /// the frame's glass, over its sub-frames: rg which way it faces (east, north), b how far it is known, a how much
+    glass_acc: wgpu::Texture,
+    /// stands in for the maps when there are none
+    no_glass: wgpu::TextureView,
     precip: Option<crate::precip::Precip>,
     bolts: Option<crate::lightning::Bolts>,
     /// the app's particle seeds for the rain / snow (none = the engine's own)
@@ -452,9 +478,17 @@ pub fn jitter(s: usize) -> (f64, f64) {
 }
 
 /// reversed-Z, infinite far: depth = near / -z
-pub fn projection(vfov_rad: f64, aspect: f64, near: f64) -> DMat4 {
-    let f = 1.0 / (vfov_rad * 0.5).tan();
-    DMat4::from_cols_array(&[f / aspect, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, near, 0.0])
+/// what the lens shows at one moment: vertical field of view (radians; a zoom or focus breathing
+/// changes it during the shot) and a tilt-shift lens's shift (three's projection elements 8 and 9)
+#[derive(Clone, Copy, Debug)]
+pub struct Lens {
+    pub vfov: f64,
+    pub shift: [f64; 2],
+}
+
+pub fn projection(lens: Lens, aspect: f64, near: f64) -> DMat4 {
+    let f = 1.0 / (lens.vfov * 0.5).tan();
+    DMat4::from_cols_array(&[f / aspect, 0.0, 0.0, 0.0, 0.0, f, 0.0, 0.0, lens.shift[0], lens.shift[1], 0.0, -1.0, 0.0, 0.0, near, 0.0])
 }
 
 /// clip-space crop from the full frame to a piece (with margin), plus a jitter in pixels
@@ -472,8 +506,8 @@ pub fn crop(r: &Rect, w: u32, h: u32, jitter: (f64, f64)) -> DMat4 {
 }
 
 /// the full view-projection of one sub-frame of a piece (world -> clip of the piece target)
-pub fn sample_vp(piece: &Rect, w: u32, h: u32, vfov: f64, cam: &DMat4, s: usize) -> DMat4 {
-    crop(piece, w, h, jitter(s)) * projection(vfov, w as f64 / h as f64, 0.5) * cam.inverse()
+pub fn sample_vp(piece: &Rect, w: u32, h: u32, lens: Lens, cam: &DMat4, s: usize) -> DMat4 {
+    crop(piece, w, h, jitter(s)) * projection(lens, w as f64 / h as f64, 0.5) * cam.inverse()
 }
 
 fn padded_row(bytes: u32) -> u32 {
@@ -523,6 +557,8 @@ impl Gpu {
         let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&cam_layout], push_constant_ranges: &[pc_range] });
         let full_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&one_tex_layout], push_constant_ranges: &[wgpu::PushConstantRange { stages: wgpu::ShaderStages::FRAGMENT, range: 0..16 }] });
         let depth_state = wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth32Float, depth_write_enabled: true, depth_compare: wgpu::CompareFunction::Greater, stencil: Default::default(), bias: Default::default() };
+        // only the fronts of surfaces, as in the app: loose scraps of the photo mesh showed their dark backs
+        // on the streets (the shadow maps take both sides, also as in the app)
         let color_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("tiles"),
             layout: Some(&color_layout),
@@ -532,14 +568,14 @@ impl Gpu {
                 compilation_options: Default::default(),
                 buffers: &[wgpu::VertexBufferLayout { array_stride: VERTEX_SIZE as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x2, 2 => Float32x2] }],
             },
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             depth_stencil: Some(depth_state.clone()),
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[Some(wgpu::TextureFormat::Rgba16Float.into()), Some(wgpu::TextureFormat::Rgba16Float.into()), Some(wgpu::TextureFormat::R32Uint.into())] }),
             multiview: None,
             cache: None,
         });
-        let depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let depth_of = |cull: Option<wgpu::Face>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("tiles depth"),
             layout: Some(&depth_layout),
             vertex: wgpu::VertexState {
@@ -548,13 +584,14 @@ impl Gpu {
                 compilation_options: Default::default(),
                 buffers: &[wgpu::VertexBufferLayout { array_stride: VERTEX_SIZE as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3] }],
             },
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            depth_stencil: Some(depth_state),
+            primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
+            depth_stencil: Some(depth_state.clone()),
             multisample: Default::default(),
             fragment: None,
             multiview: None,
             cache: None,
         });
+        let (depth_pipeline, shadow_pipeline) = (depth_of(Some(wgpu::Face::Back)), depth_of(None));
         let add = wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add } };
         let full = |entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -596,9 +633,12 @@ impl Gpu {
         let final_tex = device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[wgpu::TextureFormat::Rgba8Unorm] });
         let cam_a = tex2d(width, height, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
         let view_z = tex2d(width, height, wgpu::TextureFormat::Rgba32Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+        let glass_acc = tex2d(width, height, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING);
+        let no_glass = Self::city_tex(&device, &queue, 1, 1, wgpu::TextureFormat::Rgba16Float, &[0u8; 8]);
         let frame_readback = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (padded_row(width * 4) * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         Ok(Gpu {
-            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, accum_pipeline, final_pipeline, preview_pipeline, preview_path: None, preview_at: None, preview_label: String::new(), light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
+            glass: None, glass_acc, no_glass,
+            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, shadow_pipeline, accum_pipeline, final_pipeline, preview_pipeline, preview_path: None, preview_at: None, preview_label: String::new(), light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
             targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, fixed: std::sync::atomic::AtomicU64::new(0), draws: 0, clock: 0, origin: DVec3::ZERO,
         })
     }
@@ -815,7 +855,9 @@ impl Gpu {
         self.origin = origin;
         let mut enc = self.device.create_command_encoder(&Default::default());
         let v = self.accum.create_view(&Default::default());
-        enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &v, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
+        let gv = self.glass_acc.create_view(&Default::default());
+        let clear = |view| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } });
+        enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[clear(&v), clear(&gv)], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
         self.queue.submit([enc.finish()]);
     }
 
@@ -860,6 +902,8 @@ impl Gpu {
                 t2(11, false),
                 t2(14, true),
                 t2(15, true),
+                t2(16, false),
+                t2(17, false),
                 t3(8),
                 wgpu::BindGroupLayoutEntry { binding: 12, visibility: frag, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 13, visibility: frag, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
@@ -873,7 +917,7 @@ impl Gpu {
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_light"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend: Some(add), write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba32Float, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_light"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend: Some(add), write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba32Float, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend: Some(add), write_mask: wgpu::ColorWrites::ALL })] }),
             multiview: None,
             cache: None,
         });
@@ -965,6 +1009,12 @@ impl Gpu {
             b0: [c.grain as f32, (w / 2400.0).max(1.0), c.sharpen as f32, c.time as f32],
             b1: [c.dynamic_range as f32, c.mode as f32, c.curve as f32, c.transform as f32],
             b2: [c.medium as f32, if c.mode == 0 { 1.0 } else { 0.0 }, w, h],
+            b3: c.codec.map_or([0.0; 4], |k| [1.0, k.comp as f32, k.nr as f32, k.sharp as f32]),
+            // macroblocks are 8 px at the camera's native width (Effects.tsx)
+            b4: c.codec.map_or([0.0; 4], |k| {
+                let native = if k.comp > 0.7 { 1280.0 } else if k.comp > 0.4 { 1920.0 } else { 3840.0 };
+                [k.c420 as f32, k.punch as f32, (8.0 * w / native).round().max(4.0), 0.0]
+            }),
         };
         self.queue.write_buffer(&self.cam_ubuf, 0, bytemuck::bytes_of(&u));
         let smp = self.device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
@@ -1049,7 +1099,7 @@ impl Gpu {
         ];
     }
 
-    fn light_bind(&self, color: &wgpu::TextureView, normal: &wgpu::TextureView, depth: &wgpu::TextureView) -> wgpu::BindGroup {
+    fn light_bind(&self, color: &wgpu::TextureView, normal: &wgpu::TextureView, depth: &wgpu::TextureView, marks: &[wgpu::TextureView; 2]) -> wgpu::BindGroup {
         let v: Vec<wgpu::TextureView> = self.luts.iter().map(|t| t.create_view(&Default::default())).collect();
         fn tv(b: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> { wgpu::BindGroupEntry { binding: b, resource: wgpu::BindingResource::TextureView(view) } }
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1072,6 +1122,8 @@ impl Gpu {
                 tv(15, &self.city_views[4]),
                 tv(12, &self.shadow_views[0]),
                 tv(13, &self.shadow_views[1]),
+                tv(16, &marks[0]),
+                tv(17, &marks[1]),
             ],
         })
     }
@@ -1108,8 +1160,8 @@ impl Gpu {
             c1: [c.occupancy as f32, c.beta as f32, c.sky_glow as f32, c.px_angle as f32],
             c2: [c.pat_off[0] as f32, c.pat_off[1] as f32, c.minor_radius as f32, c.map_half as f32],
             c3: [c.ground_z as f32, if c.ground_on { 1.0 } else { 0.0 }, c.frame_h as f32, u8::from(a.glass_reflections) as f32],
-            glow: [c.glow[0] as f32, c.glow[1] as f32, c.glow[2] as f32, 0.0],
-            fill: [c.fill[0] as f32, c.fill[1] as f32, c.fill[2] as f32, 0.0],
+            glow: [c.glow[0] as f32, c.glow[1] as f32, c.glow[2] as f32, c.water_z[1] as f32],
+            fill: [c.fill[0] as f32, c.fill[1] as f32, c.fill[2] as f32, c.water_z[0] as f32],
             vp: rel.as_mat4().to_cols_array(),
             inner: [piece.x as f32, piece.y as f32, piece.w as f32, piece.h as f32],
             star0: f4(a.stars.map(|r| r[0]).unwrap_or(DVec3::X), 0.0),
@@ -1120,7 +1172,10 @@ impl Gpu {
             sh_view1: a.shadow.map(|s| (s.view[1] * DMat4::from_translation(self.origin)).as_mat4().to_cols_array()).unwrap_or([0.0; 16]),
             sh: a.shadow.map(|s| [s.radius[0] as f32, s.radius[1] as f32, 1.0 / SHADOW_SIZE as f32, s.on as f32]).unwrap_or([1.0, 1.0, 1.0 / SHADOW_SIZE as f32, 0.0]),
             sh_far: a.shadow.map(|s| [s.far[0] as f32, s.far[1] as f32, 1.0, 0.0]).unwrap_or([2.0, 2.0, 1.0, 0.0]),
-            cloud: [slice as f32, 0.0, 0.0, 0.0],
+            sh_shift: a.shadow.map(|s| s.shift.map(|x| x as f32)).unwrap_or([0.0; 4]),
+            // light shafts: at least 16 marches per frame between the sub-frames (one alone is grainy;
+            // the app smooths them over time)
+            cloud: [slice as f32, (16.0 * weight).ceil().clamp(1.0, 16.0), 0.0, 0.0],
             snow: [a.snow as f32, a.px_angle as f32, 0.0, 0.0],
             snow0: f4(snow_enu[0], 0.0),
             snow1: f4(snow_enu[1], 0.0),
@@ -1129,6 +1184,7 @@ impl Gpu {
             flash0: { let f = a.flash[slice.min(31)]; [f[0], f[1], f[2], f[3]] },
             flash1: { let f = a.flash[slice.min(31)]; [f[4], f[5], f[6], 0.0] },
             up: f4(crate::engine::enu_at(cam)[2], 0.0),
+            glass: [u8::from(a.glass_found && self.glass.is_some()) as f32, a.glass_far as f32, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.atmos_buf, 0, bytemuck::bytes_of(&ubo));
     }
@@ -1149,7 +1205,11 @@ impl Gpu {
     /// referenced alive - Mac run 7, 2026-12-11: +2 bundles and ~12 MB per piece, which with the
     /// leaked tile buffers pushed a 4K Tokyo frame past the 14.4 GB limit.
     fn record(&self, rp: &mut wgpu::RenderPass<'_>, draw: &[u32], depth_only: bool) -> u64 {
-        rp.set_pipeline(if depth_only { &self.depth_pipeline } else { &self.color_pipeline });
+        self.record_with(rp, draw, depth_only, if depth_only { &self.depth_pipeline } else { &self.color_pipeline })
+    }
+
+    fn record_with(&self, rp: &mut wgpu::RenderPass<'_>, draw: &[u32], depth_only: bool, pipeline: &wgpu::RenderPipeline) -> u64 {
+        rp.set_pipeline(pipeline);
         rp.set_bind_group(0, &self.cam_bind, &[]);
         let origin = self.origin;
         let mut n = 0u64;
@@ -1242,7 +1302,13 @@ impl Gpu {
         let (color, normal, id, depth) = { let t = self.targets.as_ref().unwrap(); (t.color.create_view(&Default::default()), t.normal.create_view(&Default::default()), t.id.create_view(&Default::default()), t.depth.create_view(&Default::default())) };
         let accum_view = self.accum.create_view(&Default::default());
         let vz_view = self.view_z.create_view(&Default::default());
-        let light_bind = self.light_bind(&color, &normal, &depth);
+        let glass = atmos.glass_found && self.glass.is_some();
+        let marks = if glass {
+            let (tw, th) = self.targets.as_ref().map(|t| (t.w, t.h)).unwrap();
+            self.glass.as_mut().unwrap().views(&self.device, tw, th)
+        } else { [self.no_glass.clone(), self.no_glass.clone()] };
+        let glass_view = self.glass_acc.create_view(&Default::default());
+        let light_bind = self.light_bind(&color, &normal, &depth, &marks);
         let clouds_bind = self.clouds.light_bind(&self.device);
         let n = vps.len() as u32;
         let mut seen = HashSet::new();
@@ -1273,8 +1339,12 @@ impl Gpu {
                     n_draws += t.draw(&mut rp, s);
                 }
             }
+            if let (true, Some(gl)) = (glass, self.glass.as_ref()) {
+                gl.draw(&self.device, &self.queue, &mut enc, &(*vp * DMat4::from_translation(self.origin)), cams[s], self.origin, atmos.px_angle, pw, ph, &depth, &normal);
+            }
             {
-                let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &accum_view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } }), Some(wgpu::RenderPassColorAttachment { view: &vz_view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
+                let add_to = |view| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } });
+                let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[add_to(&accum_view), add_to(&vz_view), add_to(&glass_view)], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
                 rp.set_viewport(piece.x as f32, piece.y as f32, piece.w as f32, piece.h as f32, 0.0, 1.0);
                 rp.set_pipeline(&self.light_pipeline);
                 rp.set_bind_group(0, &light_bind, &[]);
@@ -1375,7 +1445,7 @@ impl Gpu {
         {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[], depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.shadow_views[k], depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }), timestamp_writes: None, occlusion_query_set: None });
             rp.set_viewport(0.0, 0.0, SHADOW_SIZE as f32, SHADOW_SIZE as f32, 0.0, 1.0);
-            n = self.record(&mut rp, draw, true);
+            n = self.record_with(&mut rp, draw, true, &self.shadow_pipeline);
         }
         self.queue.submit([enc.finish()]);
         self.draws += n;
@@ -1577,46 +1647,48 @@ impl Gpu {
         let zv = self.view_z.create_view(&Default::default());
         let w = self.water.as_ref().unwrap();
         let cb = self.clouds.light_bind(&self.device);
-        w.run(&self.device, &self.queue, &mut enc, &av, &zv, &self.city_views[3], &self.shadow_views[0], &self.shadow_views[1], &cb, wu);
+        let gv = self.glass_acc.create_view(&Default::default());
+        let mirror = self.glass.as_ref().and_then(|g| g.mirror.as_ref()).unwrap_or(&self.no_glass);
+        w.run(&self.device, &self.queue, &mut enc, &av, &zv, &gv, mirror, &self.city_views[3], &self.shadow_views[0], &self.shadow_views[1], &cb, wu);
         enc.copy_texture_to_texture(w.out.as_image_copy(), self.accum.as_image_copy(), wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 });
         self.queue.submit([enc.finish()]);
     }
 
     /// lightning channels added into the averaged frame (after the water), `scale` = cdUnits x pre-exposure
-    pub fn apply_bolts(&mut self, verts: &[f32], vfov: f64, time: f64, scale: f64) {
+    pub fn apply_bolts(&mut self, verts: &[f32], lens: Lens, time: f64, scale: f64) {
         if verts.is_empty() { return; }
         if self.bolts.is_none() { self.bolts = Some(crate::lightning::Bolts::new(&self.device, self.width, self.height)); }
         let mut enc = self.device.create_command_encoder(&Default::default());
         let av = self.accum.create_view(&Default::default());
         let zv = self.view_z.create_view(&Default::default());
-        self.bolts.as_ref().unwrap().run(&self.device, &self.queue, &mut enc, &av, &zv, verts, vfov, self.width, self.height, time, scale);
+        self.bolts.as_ref().unwrap().run(&self.device, &self.queue, &mut enc, &av, &zv, verts, lens, self.width, self.height, time, scale);
         self.queue.submit([enc.finish()]);
     }
 
     /// rain / falling snow over the averaged frame (after the water), `cam` the last sub-frame camera
     /// the app's SkyTrafficPass: aircraft / vehicle lights and contrails of every sub-frame
-    pub fn apply_sky_traffic(&mut self, vfov: f64, sun: DVec3, pre_exposure: f32) {
+    pub fn apply_sky_traffic(&mut self, lenses: &[Lens], sun: DVec3, pre_exposure: f32) {
         let Some(t) = self.traffic.as_mut() else { return };
         if t.sky.is_none() { t.sky = Some(crate::traffic::SkyTraffic::new(&self.device, self.width, self.height)); }
         let t = self.traffic.as_ref().unwrap();
         let (w, h) = (self.width, self.height);
-        let proj = projection(vfov, w as f64 / h as f64, 0.5);
         let vps: Vec<DMat4> = self.sub_cams.iter().enumerate().map(|(s, c)| {
             let j = jitter(s);
+            let proj = projection(lenses[s.min(lenses.len() - 1)], w as f64 / h as f64, 0.5);
             DMat4::from_translation(DVec3::new(2.0 * j.0 / w as f64, -2.0 * j.1 / h as f64, 0.0)) * proj * c.inverse()
         }).collect();
         if vps.is_empty() { return; }
         let av = self.accum.create_view(&Default::default());
         let zv = self.view_z.create_view(&Default::default());
         let sky = t.sky.as_ref().unwrap();
-        if sky.run(&self.device, &self.queue, &av, &zv, &t.sky_samples(), &vps, &self.sub_cams, self.origin, sun, vfov, pre_exposure, w, h) {
+        if sky.run(&self.device, &self.queue, &av, &zv, &t.sky_samples(), &vps, &self.sub_cams, self.origin, sun, lenses[lenses.len() / 2].vfov, pre_exposure, w, h) {
             let mut enc = self.device.create_command_encoder(&Default::default());
             enc.copy_texture_to_texture(sky.out.as_image_copy(), self.accum.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
             self.queue.submit([enc.finish()]);
         }
     }
 
-    pub fn apply_precip(&mut self, p: &crate::precip::PrecipJob, cam: &DMat4, vfov: f64) {
+    pub fn apply_precip(&mut self, p: &crate::precip::PrecipJob, cam: &DMat4, lens: Lens) {
         if self.precip.is_none() {
             self.precip = Some(crate::precip::Precip::new(&self.device, self.width, self.height, self.precip_seeds.as_deref()));
         }
@@ -1625,7 +1697,7 @@ impl Gpu {
         let zv = self.view_z.create_view(&Default::default());
         let (w, h) = (self.width, self.height);
         let pr = self.precip.as_mut().unwrap();
-        pr.run(&self.device, &self.queue, &mut enc, &av, &zv, cam, vfov, w, h, p);
+        pr.run(&self.device, &self.queue, &mut enc, &av, &zv, cam, lens, w, h, p);
         enc.copy_texture_to_texture(pr.out.as_image_copy(), self.accum.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
         self.queue.submit([enc.finish()]);
     }
@@ -1737,9 +1809,14 @@ mod shader_tests {
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
     #[test]
+    fn half_floats() {
+        for (v, b) in [(0.0f32, 0u16), (1.0, 0x3c00), (0.5, 0x3800), (65504.0, 0x7bff), (2.0, 0x4000), (6.103_515_6e-5, 0x0400), (1.0 / 3.0, 0x3555)] { assert_eq!(super::f16_bits(v), b, "{v}"); }
+    }
+    #[test]
     fn atmosphere_and_precip_shaders_validate() {
         check("atmosphere", &format!("{}\n{}\n{}\n{}", super::ATMOS_SHADER, crate::clouds::COMMON, crate::clouds::GROUND, crate::clouds::LIGHT));
         check("precip", include_str!("precip.wgsl"));
+        check("glass", include_str!("glass.wgsl"));
         check("water", &format!("{}\n{}\n{}", include_str!("water.wgsl"), crate::clouds::COMMON, crate::clouds::GROUND));
     }
 }

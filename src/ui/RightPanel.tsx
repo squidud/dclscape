@@ -1,5 +1,5 @@
 import { Bird, Box, ChevronDown, ChevronRight, Circle, Copy, Eye, EyeOff, Move, Plane, Square, Tag, Trash2 } from 'lucide-react'
-import { fmtFocus, fmtHeight } from '../state/settings'
+import { fmtFocus, fmtHeight, useSettings } from '../state/settings'
 import { placedLifeMenu, removePlacedLife } from './menus'
 import { useEffect, useState, type FC } from 'react'
 
@@ -18,12 +18,13 @@ import { dofLimits, fmtDist } from '../lib/optics'
 import { Vector3 } from 'three'
 import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { LensThumb } from './LensModel'
+import { Live, useLive, useUi } from './live'
 import { SPECIES, flockSizeRange, type PlacedLife } from '../sim/traffic'
 import { AIRCRAFT_TYPES, cancelPlacing, startPlacing } from './lifePlacement'
 import { groundStatus } from '../render/GroundTraffic'
 import { snowVisibilityM } from '../render/PrecipPass'
 import { captureWireframe, duplicateAnnotation, removeAnnotation, updateAnnotation } from './annotationActions'
-import { LABEL_PRESETS, outlineLook, type Annotation, type AnnotationStyle, type OutlineLook } from '../render/annotations'
+import { LABEL_PRESETS, outlineLook, type Annotation, type AnnotationAnim, type AnnotationStyle, type OutlineLook } from '../render/annotations'
 
 export function useRuntime(): typeof runtime {
   const [, force] = useState(0)
@@ -143,12 +144,11 @@ const DofBar: FC = () => {
 }
 
 const CameraTab: FC = () => {
-  const ui = useStore(s => s.ui)
+  const focusPick = useStore(s => s.ui.focusPick)
   const p = useStore(s => s.project)
   const set = useStore(s => s.set)
   const body = getBody(p.bodyId)
   const lens = getLens(p.lensId, p.customLenses)
-  const rt = useRuntime()
   const zoom = lens.focalMax > lens.focalMin
   return (
     <>
@@ -192,12 +192,12 @@ const CameraTab: FC = () => {
         ]} />
         <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => fmtFocus(v)} hint="Turning the focus ring switches to manual focus. Press F (or the Focus tool) and click the view to focus on a point; Ctrl+click works any time." onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
         <div className="btn-row">
-          <button className={ui.focusPick ? 'on' : ''} onClick={() => getState().setUI({ focusPick: !ui.focusPick })}>{ui.focusPick ? 'Click the view…' : 'Pick focus (F)'}</button>
+          <button className={focusPick ? 'on' : ''} onClick={() => getState().setUI({ focusPick: !focusPick })}>{focusPick ? 'Click the view…' : 'Pick focus (F)'}</button>
           <button onClick={() => focusOnSubject()} title="Pull focus to the target subject">Focus on subject</button>
           {p.focusMode === 'auto' && (p.afPoint[0] !== 0 || p.afPoint[1] !== 0) && <button onClick={() => set(() => ({ afPoint: [0, 0] }), false)}>Centre AF</button>}
         </div>
         <DofBar />
-        <p className="hint">Focused at {fmtFocus(rt.autoFocus)} · HFOV {(rt.fovH * 180 / Math.PI).toFixed(1)}°{rt.sensorCrop ? ' · lens image circle smaller than sensor: cropping' : ''}</p>
+        <p className="hint"><Live>{() => `Focused at ${fmtFocus(runtime.autoFocus)} · HFOV ${(runtime.fovH * 180 / Math.PI).toFixed(1)}°${runtime.sensorCrop ? ' · lens image circle smaller than sensor: cropping' : ''}`}</Live></p>
       </Section>
       <Section title="Camera Position">
         <Segmented value={p.aimMode} onChange={m => {
@@ -226,7 +226,7 @@ const CameraTab: FC = () => {
         <div className="btnrow">
           <button className="primary" onClick={keyCameraPose}>◆ Key Camera</button>
         </div>
-        <p className="hint">AGL {fmtHeight(rt.agl)}</p>
+        <p className="hint"><Live>{() => `AGL ${fmtHeight(runtime.agl)}`}</Live></p>
       </Section>
     </>
   )
@@ -303,7 +303,7 @@ const PlatformControls: FC = () => {
 const MotionTab: FC = () => {
   const p = useStore(s => s.project)
   const set = useStore(s => s.set)
-  const ui = useStore(s => s.ui)
+  const ui = useUi()
   const setUI = useStore(s => s.setUI)
   return (
     <>
@@ -331,10 +331,35 @@ function dayLabel(d: number, y: number): string {
   return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]}`
 }
 
+const times = (v: number): string => (v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : `${v.toFixed(2)}×`)
+
+/** building glass: what the windows reflect (the model's part: test, dev server only) */
+const GlassSection: FC = () => {
+  const s = useSettings()
+  const model = import.meta.env.DEV && s.glassModel
+  const state = import.meta.env.DEV ? (window as unknown as { __dclGlass?: { stats: { state: string } } }).__dclGlass?.stats.state ?? 'not loaded' : ''
+  return (
+    <Section title="Building Glass">
+        <ParamRow id="glassReflect" label="Reflectivity" min={0} max={2} step={0.01} format={v => (v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : v > 1.99 ? 'Mirror' : `${v.toFixed(2)}×`)} hint="How much building glass reflects the city, the sky and the sun. Windows are found in the buildings' own photos (or whole glass facades, from afar). 1 is physically correct for the viewing angle, 0 shows the photo only, 2 is a mirror" />
+        <ParamRow id="glassMirror" label="Brightness" min={0} max={2} step={0.01} format={times} hint="How bright the mirrored city and sky are, without changing how much of the window's own colour shows." />
+        <ParamRow id="glassGlint" label="Sun glints" min={0} max={2} step={0.01} format={times} hint="The sun's own flash in windows that face it." />
+        {model && <ParamRow id="glassFar" label="Distant buildings" min={0} max={2} step={0.01} format={times} hint="The soft sheen on buildings too far away (past about 650 m) to find their windows." />}
+        {import.meta.env.DEV && <>
+          <Row label="Find real windows" hint="Local test, not in released versions: a small model finds the glass in the map's photos. Off: the old rule."><Toggle value={s.glassModel} onChange={b => s.setSettings({ glassModel: b })} /></Row>
+          {s.glassModel && <>
+            <Row label="Light real windows" hint="At night, light the windows it found instead of a drawn pattern"><Toggle value={s.glassLights} onChange={b => s.setSettings({ glassLights: b })} /></Row>
+            <Row label="Show windows" hint="Paints what it found red, in the viewport only"><Toggle value={s.glassModelShow} onChange={b => s.setSettings({ glassModelShow: b })} /></Row>
+            {state !== 'ready' && <p className="hint">Window model: {state}</p>}
+          </>}
+        </>}
+    </Section>
+  )
+}
+
 const EnvironmentTab: FC = () => {
   const p = useStore(s => s.project)
   const set = useStore(s => s.set)
-  const rt = useRuntime()
+  const snow = useLive(() => runtime.values?.snow ?? null)
   return (
     <>
       <Section title="Sun & Sky">
@@ -343,10 +368,10 @@ const EnvironmentTab: FC = () => {
         <Row label="Year"><input type="number" value={p.year} onChange={e => set(() => ({ year: parseInt(e.target.value) || 2026 }))} /></Row>
         <Row label="Stars & moon"><Toggle value={p.stars} onChange={b => set(() => ({ stars: b }))} /></Row>
         <Row label="Building shadows" hint="Buildings cast shadows that follow the sun, instead of only the shadows baked into the map photos"><Toggle value={p.sunShadows ?? true} onChange={b => set(() => ({ sunShadows: b }))} /></Row>
-        <ParamRow id="glassReflect" label="Building reflectivity" min={0} max={2} step={0.01} format={v => (v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : v > 1.99 ? 'Mirror' : `${v.toFixed(2)}×`)} hint="How much building glass reflects the city, the sky and the sun. Windows are found in the buildings' own photos (or whole glass facades, from afar). 1 is physically correct for the viewing angle, 0 shows the photo only, 2 is a mirror" />
         <Row label="City lights" hint="Street lights from the real road network, lit windows and urban sky glow after dark. 100% is physically based; density follows how built-up the area is."><Slider value={p.cityLights ?? 1} reset={1} min={0} max={4} onChange={x => set(() => ({ cityLights: x }), false)} format={x => `${Math.round(x * 100)}%`} /></Row>
-        <p className="hint">Sun elevation {rt.sunElevation.toFixed(1)}°</p>
+        <p className="hint"><Live>{() => `Sun elevation ${runtime.sunElevation.toFixed(1)}°`}</Live></p>
       </Section>
+      <GlassSection />
       <Section title="Clouds">
         <Row label="Cloud type">
           <Select value={p.cloudType} onChange={c => set(() => ({ cloudType: c as typeof p.cloudType }))} options={[
@@ -367,8 +392,8 @@ const EnvironmentTab: FC = () => {
         <ParamRow id="fog" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <ParamRow id="rain" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <ParamRow id="snow" step={0.01} format={v => `${Math.round(v * 100)}%`} />
-        <ParamRow id="snowVis" log step={0.01} format={v => { const amt = rt.values?.snow ?? p.values.snow ?? 0; if (amt <= 0) return 'No snowfall'; const m = snowVisibilityM(amt, v); return `${m >= 1000 ? `${(m / 1000).toFixed(m < 10000 ? 1 : 0)} km` : `${Math.round(m / 10) * 10} m`}${v <= 1.01 && v >= 0.99 ? ' · natural' : ''}` }} disabled={(p.values.snow ?? 0) <= 0 && !(rt.values?.snow > 0)} hint="How far you can see through the falling snow, at the current snowfall. 1x is how weather reports grade snow (heavy snow: about 400 m). Higher thins the haze the snow puts over the frame; the flakes near the camera stay as they are" />
-        <ParamRow id="snowFlakes" step={0.01} format={v => v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : `${v.toFixed(2)}×`} disabled={(p.values.snow ?? 0) <= 0 && !(rt.values?.snow > 0)} hint="How many snowflakes are drawn near the camera. 1x is their real number for the snowfall; the haze is set by Snow visibility" />
+        <ParamRow id="snowVis" log step={0.01} format={v => { const amt = snow ?? p.values.snow ?? 0; if (amt <= 0) return 'No snowfall'; const m = snowVisibilityM(amt, v); return `${m >= 1000 ? `${(m / 1000).toFixed(m < 10000 ? 1 : 0)} km` : `${Math.round(m / 10) * 10} m`}${v <= 1.01 && v >= 0.99 ? ' · natural' : ''}` }} disabled={(p.values.snow ?? 0) <= 0 && !((snow ?? 0) > 0)} hint="How far you can see through the falling snow, at the current snowfall. 1x is how weather reports grade snow (heavy snow: about 400 m). Higher thins the haze the snow puts over the frame; the flakes near the camera stay as they are" />
+        <ParamRow id="snowFlakes" step={0.01} format={v => v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : `${v.toFixed(2)}×`} disabled={(p.values.snow ?? 0) <= 0 && !((snow ?? 0) > 0)} hint="How many snowflakes are drawn near the camera. 1x is their real number for the snowfall; the haze is set by Snow visibility" />
         <ParamRow id="snowCover" step={0.01} format={v => v === 0 ? 'None' : v < 0.25 ? `Dusting · ${Math.round(v * 100)}%` : v < 0.6 ? `Covered · ${Math.round(v * 100)}%` : `Deep · ${Math.round(v * 100)}%`} />
         <ParamRow id="lightning" step={0.01} format={v => v === 0 ? 'Off' : `${Math.round(v * 100)}% · ~${Math.max(1, Math.round(60 * Math.pow(v, 1.5) * 0.5))}/min`} />
         <ParamRow id="wind" step={0.01} format={v => `${Math.round(v * 100)}%`} />
@@ -502,6 +527,7 @@ const OutlineLookRows: FC<{ a: Annotation }> = ({ a }) => {
   </>
 }
 const OUTLINES: { value: 'box' | 'wire' | 'simple'; label: string }[] = [{ value: 'box', label: 'Box' }, { value: 'simple', label: 'Main edges' }, { value: 'wire', label: 'Wireframe' }]
+const ANIMS = [{ value: 'fade', label: 'Fade' }, { value: 'draw', label: 'Draw' }, { value: 'rise', label: 'Rise' }, { value: 'pop', label: 'Pop' }]
 const LabelsSection: FC = () => {
   const list = useStore(s => s.project.annotations) ?? []
   const burn = useStore(s => s.project.labelsBurn ?? true)
@@ -542,7 +568,7 @@ const LabelsSection: FC = () => {
               {(a.textColor != null || a.boxColor != null) && <button onClick={() => updateAnnotation(a.id, { textColor: undefined, boxColor: undefined })}>Reset</button>}
             </div>
           </Row>
-          {list.length > 1 && <Row label=" " hint="Give every label and outline this one's text style, size, colours, fade and outline look (house style)"><button onClick={() => { for (const b of list) if (b.id !== a.id) updateAnnotation(b.id, { style: a.style, fade: a.fade, textSize: a.textSize, textColor: a.textColor, boxColor: a.boxColor, ...(a.look != null && b.box != null ? { look: { ...a.look } } : {}) }) }}>Apply style to all</button></Row>}
+          {list.length > 1 && <Row label=" " hint="Give every label and outline this one's text style, size, colours, fade and outline look (house style)"><button onClick={() => { for (const b of list) if (b.id !== a.id) updateAnnotation(b.id, { style: a.style, fade: a.fade, anim: a.anim, textSize: a.textSize, textColor: a.textColor, boxColor: a.boxColor, ...(a.look != null && b.box != null ? { look: { ...a.look } } : {}) }) }}>Apply style to all</button></Row>}
           <Row label="Shown from">
             <div className="btnrow tight"><TimeField value={a.t0} empty="start" onChange={v => updateAnnotation(a.id, { t0: v })} /><button onClick={() => updateAnnotation(a.id, { t0: getState().ui.time })}>Playhead</button>{a.t0 != null && <button onClick={() => updateAnnotation(a.id, { t0: null })}>Clear</button>}</div>
           </Row>
@@ -556,7 +582,8 @@ const LabelsSection: FC = () => {
           </>}
           {a.box != null && <OutlineLookRows a={a} />}
           {a.box != null && <Row label="Behind objects" hint="Hide the lines wherever something in the scene is in front of them (including the building itself), so the outline looks drawn into the space."><Toggle value={a.occlude ?? false} onChange={b => updateAnnotation(a.id, { occlude: b })} /></Row>}
-          <Row label="Fade" hint="Fade in before 'Shown from' and out after 'Until'. 0 cuts."><Slider value={a.fade ?? 0.25} reset={0.25} min={0} max={2} step={0.05} onChange={v => updateAnnotation(a.id, { fade: v }, false)} format={v => (v < 0.01 ? 'Cut' : `${v.toFixed(2)} s`)} /></Row>
+          <Row label="Animation" hint="How it appears at 'Shown from' and, in reverse, leaves at 'Until'. Draw: the lines draw themselves and the text wipes in. Rise: the text slides up into place. Pop: it grows from its point."><Segmented value={a.anim ?? 'fade'} onChange={v => updateAnnotation(a.id, { anim: v as AnnotationAnim, ...(v !== 'fade' && (a.fade ?? 0.25) < 0.4 ? { fade: 0.6 } : {}) })} options={ANIMS} /></Row>
+          <Row label="Length" hint="How long that takes, before 'Shown from' and after 'Until'. 0 cuts."><Slider value={a.fade ?? 0.25} reset={0.25} min={0} max={2} step={0.05} onChange={v => updateAnnotation(a.id, { fade: v }, false)} format={v => (v < 0.01 ? 'Cut' : `${v.toFixed(2)} s`)} /></Row>
           {a.box != null && (a.outline ?? 'box') === 'box' && <Row label="Box height"><Slider value={a.box.top - a.box.base} min={3} max={600} log onChange={v => updateAnnotation(a.id, { box: { ...a.box!, top: a.box!.base + v }, alt: a.box!.base + v }, false)} format={v => fmtHeight(v)} /></Row>}
           </>}
         </div>

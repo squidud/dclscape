@@ -149,6 +149,8 @@ const Tiles: FC = () => {
     if (tiles == null) return
     runtime.tiles = tiles
     tiles.errorTarget = 8
+    // tiles loaded for the sun's shadow cameras sit in the same group: don't draw the ones out of the picture
+    ;(tiles as unknown as { autoDisableRendererCulling: boolean }).autoDisableRendererCulling = false
     // The library's default cache (0.3-0.4 GB) is smaller than one view of
     // Google's city tiles, so anything off screen was evicted at once and had
     // to stream in again when the camera turned back. Keep ~2-3 GB resident.

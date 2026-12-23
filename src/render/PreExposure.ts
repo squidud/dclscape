@@ -21,7 +21,10 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   // the blur, glare and metering passes.
   vec3 c = inputColor.rgb * gain;
   // NaN/Inf by their bits: Windows' shader compiler may drop isnan()/isinf() (warning X3577)
-  if (any(greaterThanEqual(floatBitsToUint(c) & uvec3(0x7fffffffu), uvec3(0x7f800000u)))) c = vec3(0.0);
+  // Too bright to hold stays bright (capped below); only a value that isn't a number goes to black.
+  uvec3 b = floatBitsToUint(c);
+  if (any(greaterThan(b & uvec3(0x7fffffffu), uvec3(0x7f800000u)))) c = vec3(0.0);
+  else c = mix(c, vec3(30000.0), equal(b, uvec3(0x7f800000u)));
   outputColor = vec4(min(c, vec3(30000.0)), inputColor.a);
 }
 `
