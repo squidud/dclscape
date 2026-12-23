@@ -25,8 +25,8 @@ import { MeterPass } from './MeterPass'
 import { LIGHTING_MASK_LAYER } from './World'
 import { getState, useStore } from '../state/store'
 import { getSettings } from '../state/settings'
-import type { GlassMarksPass } from '../dev/glassMarks'
-import type { SkySource } from '../dev/glassSky'
+import type { GlassMarksPass } from '../glass/glassMarks'
+import type { SkySource } from '../glass/glassSky'
 import { runtime } from '../state/runtime'
 import { RESOLUTIONS, getBody } from '../lib/bodies'
 import { getLens, hexToRgb, lensCa } from '../lib/lenses'
@@ -104,18 +104,17 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const water = useMemo(() => new WaterEffect(), [])
   const waterPass = useMemo(() => new EffectPass(camera, water), [camera, water])
   useEffect(() => () => { waterMask.dispose(); waterPass.dispose() }, [waterMask, waterPass])
-  // test, dev server only: the window model finds the glass (never in a build)
+  // the window model finds the glass (its code and files load after the app is up)
   const [glassMarks, setGlassMarks] = useState<GlassMarksPass | null>(null)
   useEffect(() => {
-    if (!import.meta.env.DEV) return
     let pass: GlassMarksPass | null = null, gone = false
-    void import('../dev/glassMarks').then(m => {
+    void import('../glass/glassMarks').then(m => {
       if (gone) return
       pass = new m.GlassMarksPass(camera)
       ;(window as unknown as { __dclGlass?: GlassMarksPass }).__dclGlass = pass
       runtime.glass = pass
       setGlassMarks(pass)
-    })
+    }).catch((e: unknown) => { console.warn('glass model: could not load', e) })
     return () => { gone = true; if (runtime.glass === pass) runtime.glass = null; pass?.dispose(); setGlassMarks(null) }
   }, [camera])
   // fallen snow: whitens the tiles' colours before they are lit

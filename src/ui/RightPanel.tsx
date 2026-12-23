@@ -333,24 +333,22 @@ function dayLabel(d: number, y: number): string {
 
 const times = (v: number): string => (v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : `${v.toFixed(2)}×`)
 
-/** building glass: what the windows reflect (the model's part: test, dev server only) */
+/** building glass: what the windows reflect */
 const GlassSection: FC = () => {
   const s = useSettings()
-  const model = import.meta.env.DEV && s.glassModel
-  const state = import.meta.env.DEV ? (window as unknown as { __dclGlass?: { stats: { state: string } } }).__dclGlass?.stats.state ?? 'not loaded' : ''
+  const model = s.glassModel
+  const state = (window as unknown as { __dclGlass?: { stats: { state: string } } }).__dclGlass?.stats.state ?? 'loading'
   return (
     <Section title="Building Glass">
         <ParamRow id="glassReflect" label="Reflectivity" min={0} max={2} step={0.01} format={v => (v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : v > 1.99 ? 'Mirror' : `${v.toFixed(2)}×`)} hint="How much building glass reflects the city, the sky and the sun. Windows are found in the buildings' own photos (or whole glass facades, from afar). 1 is physically correct for the viewing angle, 0 shows the photo only, 2 is a mirror" />
         <ParamRow id="glassMirror" label="Brightness" min={0} max={2} step={0.01} format={times} hint="How bright the mirrored city and sky are, without changing how much of the window's own colour shows." />
         <ParamRow id="glassGlint" label="Sun glints" min={0} max={2} step={0.01} format={times} hint="The sun's own flash in windows that face it." />
         {model && <ParamRow id="glassFar" label="Distant buildings" min={0} max={2} step={0.01} format={times} hint="The soft sheen on buildings too far away (past about 650 m) to find their windows." />}
-        {import.meta.env.DEV && <>
-          <Row label="Find real windows" hint="Local test, not in released versions: a small model finds the glass in the map's photos. Off: the old rule."><Toggle value={s.glassModel} onChange={b => s.setSettings({ glassModel: b })} /></Row>
-          {s.glassModel && <>
-            <Row label="Light real windows" hint="At night, light the windows it found instead of a drawn pattern"><Toggle value={s.glassLights} onChange={b => s.setSettings({ glassLights: b })} /></Row>
-            <Row label="Show windows" hint="Paints what it found red, in the viewport only"><Toggle value={s.glassModelShow} onChange={b => s.setSettings({ glassModelShow: b })} /></Row>
-            {state !== 'ready' && <p className="hint">Window model: {state}</p>}
-          </>}
+        <Row label="Find real windows" hint="A small model finds the windows in the view, on your own graphics card. Off: a simpler rule by colour."><Toggle value={s.glassModel} onChange={b => s.setSettings({ glassModel: b })} /></Row>
+        {s.glassModel && <>
+          <Row label="Light real windows" hint="At night, light the windows it found instead of a drawn pattern"><Toggle value={s.glassLights} onChange={b => s.setSettings({ glassLights: b })} /></Row>
+          <Row label="Show windows" hint="Paints what it found red, in the viewport only"><Toggle value={s.glassModelShow} onChange={b => s.setSettings({ glassModelShow: b })} /></Row>
+          {state !== 'ready' && <p className="hint">Window model: {state}</p>}
         </>}
     </Section>
   )

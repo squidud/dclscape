@@ -519,7 +519,7 @@ float fgLum(vec2 p) { return dot(texture(albedoBuffer, p).rgb, vec3(0.2126, 0.71
 vec2 enuToUv(vec3 p) { vec4 c = projMat * vec4(transpose(viewToEnu) * (p - camEnu), 1.0); return c.xy / c.w * 0.5 + 0.5; }
 ${FACADE_RECT_GLSL}
 #ifdef GLASS_MAP
-// test, dev server only: the windows found by the window model (src/dev/glassMarks.ts)
+// the windows found by the window model (src/glass/glassMarks.ts)
 uniform sampler2D glassMap;   // r: glass, g: weight (0: not looked at)
 uniform sampler2D glassPanes; // rg: where the window's middle is (m along the wall and up), ba: it has one that way
 uniform float glassOn;
@@ -838,7 +838,7 @@ export class CityLightsEffect extends Effect {
     t.minFilter = LinearFilter; t.magFilter = LinearFilter
     return t
   })()
-  /** test, dev server only: the windows found by the window model (src/dev/glassMarks.ts), or none */
+  /** the windows found by the window model (src/glass/glassMarks.ts), or none */
   useGlass(g: { map: Texture; panes: Texture } | null): void {
     if ((g != null) !== this.defines.has('GLASS_MAP')) {
       if (g != null) this.defines.set('GLASS_MAP', '1'); else this.defines.delete('GLASS_MAP')

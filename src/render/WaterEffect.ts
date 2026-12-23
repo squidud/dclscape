@@ -210,7 +210,7 @@ uniform sampler2D normalBuffer; // view-space normals (glass facades)
 uniform float glassK;   // building glass reflectivity: 0 none, 1 physical, 2 mirror
 uniform vec3 glassMix;  // user scales: x sun glint, y brightness of what is mirrored, z the distant buildings' sheen
 #ifdef GLASS_MAP
-// test, dev server only: glass found by the window model (src/dev/glassMarks.ts); r: glass, g: weight, ba: the pane's facing
+// glass found by the window model (src/glass/glassMarks.ts); r: glass, g: weight, ba: the pane's facing
 uniform sampler2D glassMap;
 uniform sampler2D glassSky;    // the city and sky around the camera, every direction, in the map's frame
 uniform mat3 glassToView;
@@ -347,7 +347,7 @@ bool traceHit(vec3 p0, vec3 R, float dist, out vec3 col) {
 
 #ifdef GLASS_MAP
 // What a pane mirrors. First the surroundings: a panorama of the real city and sky around the camera
-// (src/dev/glassCity.ts). Steady, whatever the frame shows. The panorama is seen from the camera and the ray
+// (src/glass/glassCity.ts). Steady, whatever the frame shows. The panorama is seen from the camera and the ray
 // starts at the wall: assume it meets something about 250 m on.
 vec3 mirrorAround(vec3 p, vec3 R) {
   vec3 at = transpose(glassToView) * (p + R * 250.0);
@@ -882,7 +882,7 @@ export class WaterEffect extends Effect {
     waveHeight: number; waveDirDeg: number; reflect?: number
     /** building glass: view-space normals and reflectivity (0 off) */
     normalBuffer?: Texture | null; glass?: number
-    /** test, dev server only: the window model's glass on screen (src/dev/glassMarks.ts), and whether to show it */
+    /** the window model's glass on screen (src/glass/glassMarks.ts), and whether to show it */
     glassMap?: { map: Texture; sky: Texture; toView: Matrix3; gain: number } | null; glassShow?: boolean; glassMix?: [number, number, number]
     sunWorld: Vector3; sunE: { r: number; g: number; b: number }
     shadow: { [k: string]: Uniform } | null

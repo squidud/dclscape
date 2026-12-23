@@ -240,7 +240,7 @@ export class EngineUploads {
     return { light, bridge, ground, water, road }
   }
 
-  /** windows found by the window model, and what they mirror frame by frame (test, dev server only) */
+  /** windows found by the window model, and what they mirror frame by frame */
   async glass(): Promise<Any> {
     const r = runtime.glass?.on === true ? runtime.glass.recorded() : null
     if (r == null || r.looks.length === 0) return null

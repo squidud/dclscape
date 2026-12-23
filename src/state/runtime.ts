@@ -7,7 +7,7 @@ import type { EffectComposer } from 'postprocessing'
 import type { ExposureResult } from '../lib/exposure'
 import type { ParamValues } from '../lib/timeline'
 
-/** test, dev server only: the windows found by the window model, kept for an export (src/dev/glassMarks.ts) */
+/** the windows found by the window model, kept for an export (src/glass/glassMarks.ts) */
 export interface GlassRecord {
   on: boolean
   record: () => void

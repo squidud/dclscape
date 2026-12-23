@@ -1,8 +1,6 @@
 import react from '@vitejs/plugin-react'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import { patchAerialPerspective, patchAtmosphere } from './atmospherePatch.ts'
 
@@ -71,28 +69,10 @@ function osmDevStore(): Plugin {
   }
 }
 
-// TEST ONLY: the small window model for the building reflections (src/dev/glassMarks.ts), kept outside
-// the repo in ~/.dclscape/glassmodel. Dev server only, so a build can never contain it.
-function glassModelFiles(): Plugin {
-  return {
-    name: 'dclscape-glass-model',
-    apply: 'serve',
-    configureServer(server) {
-      server.middlewares.use('/__glass', (req, res) => {
-        const name = (req.url ?? '').replace(/^\/+/, '').split('?')[0]
-        try {
-          if (!/^[SML]\.(json|bin)$/.test(name)) throw new Error('no such file')
-          res.end(readFileSync(join(homedir(), '.dclscape', 'glassmodel', name)))
-        } catch { res.statusCode = 404; res.end() }
-      })
-    },
-  }
-}
-
 const APP_VERSION = (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }).version
 
 export default defineConfig({
-  plugins: [atmospherePatch(), react(), osmDevStore(), glassModelFiles()],
+  plugins: [atmospherePatch(), react(), osmDevStore()],
   define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
   optimizeDeps: {
     esbuildOptions: {

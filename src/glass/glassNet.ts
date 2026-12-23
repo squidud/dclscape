@@ -1,6 +1,5 @@
-// TEST ONLY (dev server): runs the small window model (tools/glassmark/small.py) on the GPU as WebGPU
-// compute shaders, the same ones as tools/glassmark/speed.html. The model's files are not in the repo:
-// the dev server hands them out from ~/.dclscape/glassmodel (vite.config.ts), so no build contains them.
+// Runs the small window model (public/glass, made with tools/glassmark/small.py) on the graphics card: as WebGPU
+// compute shaders, or where the web view has no WebGPU, with WebGL 2 (glassNetGl.ts) in a worker.
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any
@@ -8,7 +7,7 @@ type Any = any
 /** picture size: 60 x 45 m of wall at 8 pixels a metre */
 export const NW = 480, NH = 360
 
-interface Step { op: 'conv' | 'upadd' | 'upcat'; in: string; out: string; big?: string; co: number; k: number; stride: number; dil: number; relu: boolean; w?: number; b?: number }
+export interface Step { op: 'conv' | 'upadd' | 'upcat'; in: string; out: string; big?: string; co: number; k: number; stride: number; dil: number; relu: boolean; w?: number; b?: number }
 interface Tensor { w: number; h: number; c: number; b: Any }
 
 const HEAD = 'struct P { iw:u32, ih:u32, ic:u32, ow:u32, oh:u32, oc:u32, w:u32, b:u32 }; @group(0) @binding(0) var<uniform> p: P;'
@@ -33,12 +32,43 @@ const MAP_READ = 1, COPY_SRC = 4, COPY_DST = 8, UNIFORM = 64, STORAGE = 128
 /** picture (RGBA bytes, top row first) -> how likely each pixel is glass, 0-255 */
 export type GlassNet = (rgba: Uint8Array) => Promise<Uint8Array>
 
-export async function loadGlassNet(size = 'S', onLost?: (why: string) => void): Promise<GlassNet> {
+export async function loadGlassNet(onLost?: (why: string) => void): Promise<GlassNet> {
+  const file = async (f: string): Promise<Response> => { const r = await fetch(`${import.meta.env.BASE_URL}glass/${f}`); if (!r.ok) throw new Error(`model file ${f} is missing`); return r }
+  const steps = await (await file('windows.json')).json() as Step[]
+  const weights = await (await file('windows.bin')).arrayBuffer()
+  // (dev: ?glassgl tries the WebGL way)
+  if (!(import.meta.env.DEV && location.search.includes('glassgl'))) {
+    try { return await gpuNet(steps, weights, onLost) } catch (e) { console.info('glass model: WebGL instead of WebGPU,', e instanceof Error ? e.message : e) }
+  }
+  return await workerNet(steps, weights, onLost)
+}
+
+/** WebGL 2 in a worker, so the picture doesn't stutter; on this thread where a worker can't draw */
+async function workerNet(steps: Step[], weights: ArrayBuffer, onLost?: (why: string) => void): Promise<GlassNet> {
+  const worker = new Worker(new URL('./glassNetGl.worker.ts', import.meta.url), { type: 'module' })
+  const waits = new Map<number, { ok: (o: Uint8Array) => void; no: (e: Error) => void }>()
+  let id = 0
+  const problem = await new Promise<string | null>(done => {
+    worker.onerror = e => { done(e.message); for (const w of waits.values()) w.no(new Error(e.message)); waits.clear() }
+    worker.onmessage = (e: MessageEvent<{ ready?: boolean; id?: number; out?: Uint8Array; error?: string }>) => {
+      const d = e.data
+      if (d.id == null) { done(d.ready === true ? null : d.error ?? 'failed'); return }
+      const w = waits.get(d.id)
+      waits.delete(d.id)
+      if (d.out != null) w?.ok(d.out); else { w?.no(new Error(d.error)); onLost?.(d.error ?? 'failed') }
+    }
+    worker.postMessage({ steps, weights, width: NW, height: NH })
+  })
+  if (problem == null) return rgba => new Promise((ok, no) => { waits.set(++id, { ok, no }); worker.postMessage({ id, rgba }) })
+  worker.terminate()
+  const { glassNetGl } = await import('./glassNetGl')
+  const net = glassNetGl(document.createElement('canvas'), steps, weights, NW, NH)
+  return async rgba => net(rgba)
+}
+
+async function gpuNet(steps: Step[], weights: ArrayBuffer, onLost?: (why: string) => void): Promise<GlassNet> {
   const adapter = await (navigator as Any).gpu?.requestAdapter({ powerPreference: 'high-performance' })
   if (adapter == null) throw new Error('no WebGPU here')
-  const file = async (f: string): Promise<Response> => { const r = await fetch(`/__glass/${f}`); if (!r.ok) throw new Error(`model file ${f} is missing`); return r }
-  const steps = await (await file(`${size}.json`)).json() as Step[]
-  const weights = await (await file(`${size}.bin`)).arrayBuffer()
   const dev: Any = await adapter.requestDevice()
   void dev.lost.then((i: Any) => onLost?.(String(i.message)))
   dev.addEventListener('uncapturederror', (e: Any) => console.error('glass model:', e.error.message))

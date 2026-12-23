@@ -134,6 +134,12 @@ npm start        # run the desktop app in development
 npm run build    # build the installer for this platform
 ```
 
+## Building windows
+
+DCLScape finds the windows on buildings in the view with a small model that runs on your own graphics card, to give them reflections and night lights. Nothing it finds is saved or sent anywhere. Turn it off with **Simulation → Building Glass → Find real windows**.
+
+The model was made from the City of Melbourne 3D Textured Mesh 2018 (City of Melbourne, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) and the 3D Photo-realistic Model of Kowloon (Planning Department, Hong Kong SAR Government, through [DATA.GOV.HK](https://data.gov.hk/)), with [DINOv3](https://ai.meta.com/dinov3/) by Meta. The model files come under the [DINOv3 License](public/glass/LICENSE-DINOv3.md).
+
 ## Using your images and videos
 
 DCLScape is not affiliated with or endorsed by Google Maps, Cesium, or other tile providers. Your use of their content is subject to the [Google Maps terms](https://maps.google.com/help/terms_maps/), [Google Privacy Policy](https://policies.google.com/privacy), [Map Tiles policies](https://developers.google.com/maps/documentation/tile/policies) and, if you use ion, the [Cesium ion terms](https://cesium.com/legal/terms-of-service/).

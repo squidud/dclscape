@@ -133,7 +133,7 @@ export const Hud: FC = () => {
         <div className="hud-loads">
           {ui.tilesPending > 0 && <TilesLoad pending={ui.tilesPending} peak={ui.tilesPeak} />}
           <GroundLoad />
-          {import.meta.env.DEV && <GlassLoad />}
+          <GlassLoad />
         </div>
       )}
       {needsKey && (
@@ -147,7 +147,7 @@ export const Hud: FC = () => {
   )
 }
 
-/** Test, dev server only: walls whose windows the window model hasn't found yet (they have an even sheen until then). */
+/** Walls whose windows the window model hasn't found yet (they have an even sheen until then). */
 const GlassLoad: FC = () => {
   const s = (window as unknown as { __dclGlass?: { ready: boolean; stats: { looks: number; waiting: number } } }).__dclGlass
   if (s?.ready !== true || s.stats.waiting < 3) return null

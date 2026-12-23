@@ -29,11 +29,11 @@ export interface AppSettings {
   checkUpdates: boolean
   /** say so when a place has no 3D buildings on the map */
   coverageAlert: boolean
-  /** test, dev server only: the window model finds the glass for building reflections (src/dev/glassMarks.ts) */
+  /** the window model finds the glass for building reflections (src/glass/glassMarks.ts) */
   glassModel: boolean
-  /** test, dev server only: show what it found in red */
+  /** show what it found in red */
   glassModelShow: boolean
-  /** test, dev server only: light the windows it found at night */
+  /** light the windows it found at night */
   glassLights: boolean
 }
 

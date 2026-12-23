@@ -1,5 +1,5 @@
 // Windows found by the window model (test, dev builds of the app only): the app's looks at each wall are laid
-// back over the G-buffer, as src/dev/glassMarks.ts does it in the viewport. Two targets:
+// back over the G-buffer, as src/glass/glassMarks.ts does it in the viewport. Two targets:
 //   marks: r glass (weighted), g the weight (0: no look covers it), ba which way the pane faces (east, north), weighted
 //   panes: rg how far along the wall and up the window's middle is (m), ba whether it has one that way; weighted
 struct GlassU {

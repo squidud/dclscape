@@ -1,4 +1,4 @@
-// TEST ONLY (dev server): finds the glass on the buildings in view with the small window model and hands
+// Finds the glass on the buildings in view with the small window model and hands
 // the building reflections (WaterEffect, GLASS_MAP) a screen-size map of it.
 //
 //  1. plan   a tiny copy of the frame says which walls are in view; they are split into cells of 50 x 35 m,
@@ -198,7 +198,7 @@ export class GlassMarksPass extends Pass {
     this.wallCam.matrixAutoUpdate = false
     this.worker.onmessage = (e: MessageEvent<Squared & { id: number }>) => { this.squares.get(e.data.id)?.(e.data); this.squares.delete(e.data.id) }
     this.worker.onerror = e => { this.net = null; this.stats.state = `stopped: ${e.message}`; console.warn('glass model', this.stats.state) }
-    loadGlassNet('S', why => { this.net = null; this.stats.state = `stopped: ${why}` })
+    loadGlassNet(why => { this.net = null; this.stats.state = `stopped: ${why}` })
       .then(n => { this.net = n; this.stats.state = 'ready' })
       .catch((e: unknown) => { this.stats.state = `off: ${e instanceof Error ? e.message : String(e)}`; console.warn('glass model', this.stats.state) })
   }

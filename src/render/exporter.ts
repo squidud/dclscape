@@ -1150,7 +1150,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
         } finally { runtime.exportSettling = false }
       }
       unplaceable = groundStatus.unplaced ?? 0
-      // the windows in this view, and what they mirror (test, dev server only)
+      // the windows in this view, and what they mirror
       await glass?.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') })
       if (f === 0) enterShot(t, fps, () => step(1000 / fps))
       for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
