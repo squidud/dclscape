@@ -11,11 +11,10 @@ The one shared to-do list for every agent on this repo. Read it before you start
 - Type-check with `npx tsc -b` (or `-p tsconfig.app.json`; plain `-p .` checks nothing). After changing atmospherePatch.ts, delete node_modules/.vite and restart the dev server.
 - Icons: `npx tauri icon src-tauri/app-icon.svg`, copy the SVG to `public/favicon.svg`.
 
-## Window model (test version, dev server only)
+## Window model (public/glass, src/glass; ships with the next release)
 
-- [ ] Finds the windows in the buildings on screen for reflections and lit windows, in the viewport and both exporters (src/dev, tools/glassmark; model files in ~/.dclscape/glassmodel, none of it in release builds). History, scores and data sources: tools/glassmark/NOTES.md.
-- [ ] **Undecided: may it ship?** Google's terms ban training on their tiles (it was trained on Melbourne and Hong Kong open data instead) and their tile policy rules out image analysis as a non-visualization use; running it only to draw reflections is a grey area. Never train, mark or score on Google tiles; never ship or commit final.pt or tools/glasslab. If it ships: credit City of Melbourne and Hong Kong Planning Department, include the DINOv3 licence.
-- [ ] Not tested: Mac, 4K, shots longer than a few frames. An export first searches the shot for windows (about 20 s for the first frame of a dense city view, 1-3 s per later frame). Known limits: some netting and dark bare walls still read as glass; the balconies of melbourne-13x12-916582094 are marked as whole columns (agreed rule: doors only).
+- Runs with WebGPU, or WebGL 2 in a worker where there is none (`?glassgl` forces it on the dev server); both agree to 2/255. The user decided to ship it (2026-12-23), knowing Google's tile policy is a grey area for it. Never train, mark or score on Google tiles; never ship or commit final.pt or tools/glasslab. Credits: README and public/glass/README.txt (the DINOv3 licence must stay beside the model). History and scores: tools/glassmark/NOTES.md.
+- [ ] Not tested: Mac, 4K, long shots. An export first searches the shot for windows (about 20 s for the first frame of a dense city view, 1-3 s per later frame). Known limits: some netting and dark bare walls still read as glass; the balconies of melbourne-13x12-916582094 are marked as whole columns (agreed rule: doors only).
 
 ## Native engine (native/engine, Rust + wgpu; export renderer since 0.7.0)
 
@@ -34,24 +33,21 @@ The one shared to-do list for every agent on this repo. Read it before you start
 
 ## To check in the installed app (needs the user or their machine)
 
-- [ ] Export: Export and Still buttons with the native engine, live render view on a slow 4K frame, MOV render, Install FFmpeg on a machine without it, MOV on macOS (Homebrew).
-- [ ] Updater: 0.7.6 to 0.7.7 through Settings on Windows and macOS, and a project opened after the restart.
-- [ ] Projects: save/open dialogs, overwrite, unsaved-changes prompt, double-click open, a .dclpack with map data; the desktop file store for street maps.
+- [ ] Export: live render view on a slow 4K frame, MOV on macOS (Homebrew).
+- [ ] Projects: a .dclpack with map data; the desktop file store for street maps.
 - [ ] Context menus, Settings (UI scale, autosave, Check now), small window sizes, onboarding, placed birds/aircraft at the user's window size, imperial readouts.
 - [ ] Splats: scan tools on Windows, a first real scan from photos, phone/HEIC.
 - [ ] WebView2 renderer crash (0.4.8, msedge.dll): auto-reload added; cause unknown.
 
 ## Look, for the user to judge
 
-- [ ] City lights and window colours at night, labels and outlines (styles, animations, Main edges on pitched, L-shaped and round buildings), traffic at junctions, snow and rain, anamorphic edge bokeh, lens dirt, tape and ENG cameras, the 21 motion presets, UI theme.
-- [ ] Website: new evening frames (1725, 1745, 1850, 2100) are in ~/git/dcscape-site only, not published: truer windows and lights, darker at night. The user picks.
+- [ ] The user finds the look good overall (2026-12-23) and wants hard places to judge: twelve rendered (Monument Valley, Sydney, Neuschwanstein, Golden Gate, Venice, Santorini, Paris, Sagrada Familia, Rocinha, Hong Kong, Shibuya, New York at night). Waiting for the verdict; open question: shade at 5600 K looks very blue in valleys and under clouds.
 - [ ] Old reflection rule (released builds): a grey glass tower west of the Loop takes no glass; a shaded stone wall with a blurry photo and dark brick at a distance read as glass; blotches on dark towers in Mirror mode; glass stays on rock when the street map can't load.
 
 ## Features to finish
 
-- [ ] **Map terms:** Cesium asks for its logo in videos made with ion; exports only burn in a text credit. The logo file has to come from Cesium (download needs the user's OK).
-- [ ] Trailer clips (tools/capture/record.mjs, tools/capture/trailer): four recorded at 4K. Not recorded: Outline this building, flying by mouse, a render in progress.
-- [ ] Per-key bezier handles (curves and flight path), if the user wants them. More cameras or lenses: ask which.
+- [ ] Trailer clips (tools/capture/record.mjs, tools/capture/trailer): not recorded: Outline this building (needs one building lookup on Overpass, blocked in tools/capture: ask the user).
+- [ ] **Next big change (user, 2026-12-23): real cameras and lenses** instead of the generic ones (src/lib/bodies.ts, lenses.ts), each matched to measured data and real example footage, not by feel. Names: plain text only, no logos or product pictures, a "not affiliated" line and trademark credits. Data: maker spec sheets (sensor, focal range, stops), CineD lab tests (dynamic range, rolling shutter), Lensfun (distortion, colour fringing, vignetting; CC BY-SA 3.0: keep that data in its own file with credit), Photons to Photos (lens designs from patents, for ghosts and bokeh), lens tests (ShareGrid) to compare by eye. Never ship makers' footage, LUTs or pictures. Each value needs its source written next to it; anything not measured is marked as an estimate.
 - [ ] Trains: metro and light rail stay one schedule per line (running through merges needs a headway check); European tagging (S-Bahn/RER) not checked. Crossover tracks as links were tried and dropped 2026-12-23: +1 link in three areas; most of the track ends seen in the middle of the map go underground.
 - [ ] Free-flowing roads (motorways) still use the simple conveyor; cars never turn at junctions.
 - [ ] Without any street map (offline, or an area never loaded) rivers and harbours past the detected blue water draw as plain dark ground.
@@ -71,3 +67,4 @@ The one shared to-do list for every agent on this repo. Read it before you start
 - FPV inertia/momentum.
 - Sharing one cloud render across motion-blur sub-frames (declined for now).
 - Splats generated from Google 3D Tiles (terms forbid it); splats from USGS lidar (top-down only).
+- Cesium's logo in exports: the text credit is enough (user, 2026-12-23).

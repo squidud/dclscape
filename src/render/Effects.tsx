@@ -31,7 +31,7 @@ import { runtime } from '../state/runtime'
 import { RESOLUTIONS, getBody } from '../lib/bodies'
 import { getLens, hexToRgb, lensCa } from '../lib/lenses'
 import { CURVE_INDEX, LOG_FORMATS, rec709To, whiteBalanceGains } from '../lib/color'
-import { ecefToGeo, enu } from '../lib/geo'
+import { distanceMeters, ecefToGeo, enu } from '../lib/geo'
 import { stableGround } from '../lib/stableGround'
 
 
@@ -133,6 +133,8 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const precipState = useMemo(() => ({ prevT: 0, anchor: new Vector3(), has: false, prev: new Vector3(), vel: new Vector3(), clock: 0, local: new Vector3(), basis: new Matrix3(), inv: new Matrix3() }), [])
   const opticsKey = useRef('')
   const fogState = useRef<{ ground: number | null; camAlt: number }>({ ground: null, camAlt: 0 })
+  // how much higher the clouds sit than over a place at sea level, and where that was decided
+  const cloudLift = useRef<{ m: number; lon: number; lat: number } | null>(null)
   const meter = useMemo(() => {
     const m = new MeterPass()
     m.onMeter = (lum, rgb) => { runtime.meteredLum = lum; updateAutoWB(rgb) } // MeterPass removes the pre-exposure
@@ -166,7 +168,6 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     const cfg = CLOUD_TYPES[cloudType] ?? CLOUD_TYPES.cumulus
     cfg.forEach((c, i) => {
       const layer = clouds.cloudLayers[i]
-      layer.altitude = c.altitude
       layer.height = c.height
       layer.densityScale = c.density
     })
@@ -289,11 +290,15 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     // jump with it. Glide to a new cell's ground instead of stepping.
     {
       const cg = ecefToGeo(camera.position)
-      const gTarget = stableGround(cg.lon, cg.lat, cg.alt, runtime.agl, !runtime.exportMode || runtime.groundSnap, runtime.tilesBusy?.() === false) ?? cg.alt - Math.max(0, runtime.agl)
+      const street = stableGround(cg.lon, cg.lat, cg.alt, runtime.agl, !runtime.exportMode || runtime.groundSnap, runtime.tilesBusy?.() === false), gTarget = street ?? cg.alt - Math.max(0, runtime.agl)
       const fs = fogState.current
       const step = runtime.exportMode ? 1 / Math.max(1, project.fps) : Math.min(0.1, delta)
       fs.ground = fs.ground == null || Math.abs(fs.ground - gTarget) > 300 ? gTarget : fs.ground + (gTarget - fs.ground) * Math.min(1, step * 0.7)
       fs.camAlt = cg.alt
+      // The cloud heights are above the ground of the area: over a high plateau or in the mountains they would
+      // otherwise lie on it. In coarse steps and only for a new area, so they don't bob along in a move.
+      const at = cloudLift.current
+      if (street != null && runtime.tilesBusy?.() === false && (at == null || (!runtime.exportMode && distanceMeters(at.lon, at.lat, cg.lon, cg.lat) > 15000))) cloudLift.current = { m: fs.ground < 300 ? 0 : Math.floor(fs.ground / 250) * 250, lon: cg.lon, lat: cg.lat }
     }
 
     // --- clouds: weather & deterministic wind drift -------------------------
@@ -322,6 +327,8 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       clouds.shapeDetailOffset.copy(east).multiplyScalar(-dist * 1.15 * 6e-3)
       const unif = (clouds as unknown as { clouds: { hazeDensityScale: number } }).clouds
       if (unif != null) unif.hazeDensityScale = 3e-5 * (0.2 + (v.haze ?? 0) * 8 + (v.fog ?? 0) * 30 + ((v.rain ?? 0) * 2.5 + (v.rain ?? 0) ** 2 * 2.5) + (v.snow ?? 0) * 2)
+      const base = CLOUD_TYPES[cloudType] ?? CLOUD_TYPES.cumulus, lift = cloudLift.current?.m ?? 0
+      base.forEach((c, i) => { clouds.cloudLayers[i].altitude = c.altitude + lift })
       // ground fog in the spare 4th layer, sitting on the terrain under us
       const fog = v.fog ?? 0
       const fogLayer = clouds.cloudLayers[3]
