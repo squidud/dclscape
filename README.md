@@ -32,7 +32,7 @@ Paste it under **Source** (left panel) or in **Settings** (gear icon or Ctrl+,).
 
 ### Getting a Cesium ion token
 
-Cesium ion is the easiest option. It's free for personal and non-commercial use and needs no credit card.
+Cesium ion is the easiest option. Its free plan is for personal projects, education and evaluation, and needs no credit card.
 
 1. Sign up at [ion.cesium.com/signup](https://ion.cesium.com/signup).
 2. Open **Asset Depot**, search for **Google Photorealistic 3D Tiles** (asset 2275207) and click **Add to my assets**.
@@ -133,3 +133,12 @@ npm ci
 npm start        # run the desktop app in development
 npm run build    # build the installer for this platform
 ```
+
+## Using your images and videos
+
+DCLScape is not affiliated with or endorsed by Google Maps, Cesium, or other tile providers. Your use of their content is subject to the [Google Maps terms](https://maps.google.com/help/terms_maps/), [Google Privacy Policy](https://policies.google.com/privacy), [Map Tiles policies](https://developers.google.com/maps/documentation/tile/policies) and, if you use ion, the [Cesium ion terms](https://cesium.com/legal/terms-of-service/).
+
+- **Keep the map credit visible** in anything you publish.
+- **Check the terms before commercial use.** Ads, promotional videos and paid client work may need permission from Google or a paid Cesium plan.
+
+You are responsible for how you use what you export.
