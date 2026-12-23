@@ -46,7 +46,7 @@ The one shared to-do list for every agent on this repo. Read it before you start
 
 ## Features to finish
 
-- [ ] Trailer clips (tools/capture/record.mjs, tools/capture/trailer): not recorded: Outline this building (needs one building lookup on Overpass, blocked in tools/capture: ask the user).
+- [ ] Trailer clips (tools/capture/record.mjs, tools/capture/trailer): six recorded at 4K. Not recorded: Outline this building (needs one building lookup on Overpass, blocked in tools/capture: ask the user).
 - [ ] **Next big change (user, 2026-12-23): real cameras and lenses** instead of the generic ones (src/lib/bodies.ts, lenses.ts), each matched to measured data and real example footage, not by feel. Names: plain text only, no logos or product pictures, a "not affiliated" line and trademark credits. Data: maker spec sheets (sensor, focal range, stops), CineD lab tests (dynamic range, rolling shutter), Lensfun (distortion, colour fringing, vignetting; CC BY-SA 3.0: keep that data in its own file with credit), Photons to Photos (lens designs from patents, for ghosts and bokeh), lens tests (ShareGrid) to compare by eye. Never ship makers' footage, LUTs or pictures. Each value needs its source written next to it; anything not measured is marked as an estimate.
 - [ ] Trains: metro and light rail stay one schedule per line (running through merges needs a headway check); European tagging (S-Bahn/RER) not checked. Crossover tracks as links were tried and dropped 2026-12-23: +1 link in three areas; most of the track ends seen in the middle of the map go underground.
 - [ ] Free-flowing roads (motorways) still use the simple conveyor; cars never turn at junctions.

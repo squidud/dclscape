@@ -16,6 +16,7 @@
 // A script module exports default { name, fps, width, height, scale, duration, setup, steps }:
 //   width x height  CSS pixels of the page; scale = device pixels per CSS pixel
 //                   (1920x1080 at 2 = a 3840x2160 recording)
+//   until, tail     stop `tail` seconds after this script expression comes true (duration is then the longest it may run)
 //   setup(app)      runs before recording: app.eval(js), app.settle(maxS, extraMs)
 //   steps           [{ at: seconds, ...action }], actions:
 //     move:  target, dur        glide the cursor to target
@@ -25,6 +26,9 @@
 //     eval:  'js'               run once at `at`
 //     key:   'Escape'           press a key
 //     type:  'text', dur?       type into the focused field, a letter at a time
+//     scroll: '.sel', dur       scroll a panel to its end
+//     hold:  'w', dur           hold a key down
+//     look:  [dx, dy], dur      move the mouse by that much while it steers the camera (no cursor then)
 //     select: true              select all text in the focused field (to type over it)
 //   target: [x, y] (CSS px) | { text: 'Export' } (a button/tab/label showing that text)
 //           | { sel: 'css selector' } | { slider: 'Row label', frac?: 0..1, dx?: px } (a slider's thumb, or a point on its
@@ -106,22 +110,28 @@ await c.evaluate(`(() => {
   }
 })()`)
 
-let cur = [W / 2, H / 2], down = 0, glide = null, ringAt = null, typing = null
+let cur = [W / 2, H / 2], down = 0, glide = null, ringAt = null, typing = null, looks = [], held = [], scroll = null
+const keyInfo = k => ({ key: k, code: k.length === 1 ? `Key${k.toUpperCase()}` : k, windowsVirtualKeyCode: k.toUpperCase().charCodeAt(0) })
 const steps = [...S.steps].sort((a, b) => a.at - b.at)
 let next = 0
-const total = Math.round((S.duration ?? (steps.at(-1)?.at ?? 0) + 2) * fps)
+let total = Math.round((S.duration ?? (steps.at(-1)?.at ?? 0) + 2) * fps)
 
 await c.evaluate(`(() => { window.__dcl.r3f.current.setFrameloop('never'); window.__dcl.runtime.externalClock = true })()`)
-let clock = await c.evaluate('performance.now()')
+let clock = 0 // seconds, as three-fiber's own clock, which setFrameloop starts over at 0
 const t0 = Date.now()
 try {
   for (let f = 0; f < total; f++) {
+    // the wait is over (a render finished): a moment to read the result, then stop
+    if (S.until != null && f % 5 === 0 && await c.evaluate(`!!(${S.until})`)) { total = Math.min(total, f + Math.round((S.tail ?? 1.5) * fps)); S = { ...S, until: null } }
     const t = f / fps
     // start the steps due by now
     while (next < steps.length && steps[next].at <= t + 1e-9) {
       const s = steps[next++]
       if (s.eval != null) await c.evaluate(s.eval)
       if (s.key != null) for (const type of ['keyDown', 'keyUp']) await c.send('Input.dispatchKeyEvent', { type, key: s.key, code: s.key, windowsVirtualKeyCode: s.key === 'Escape' ? 27 : s.key === 'Enter' ? 13 : 0 })
+      if (s.hold != null) { await c.send('Input.dispatchKeyEvent', { type: 'keyDown', ...keyInfo(s.hold) }); held.push({ k: s.hold, until: t + (s.dur ?? 1) }) }
+      if (s.scroll != null) scroll = { sel: s.scroll, t0: t, dur: s.dur ?? 1, from: await c.evaluate(`document.querySelector(${JSON.stringify(s.scroll)}).scrollTop`) }
+      if (s.look != null) looks.push({ d: s.look, t0: t, dur: s.dur ?? 1, k: 0 })
       if (s.move != null) glide = { from: cur, to: await where(s.move), t0: t, dur: s.dur ?? 0.8, end: null }
       if (s.click !== undefined) {
         const to = s.click === true || s.click == null ? cur : await where(s.click)
@@ -135,6 +145,20 @@ try {
         cur = a; await mouse('mouseMoved', ...a); await mouse('mousePressed', ...a, 1); down = 1; ringAt = t
         glide = { from: a, to: b, t0: t, dur: s.dur ?? 1.5, end: 'release' }
       }
+    }
+    for (const h of held.filter(h => h.until <= t)) await c.send('Input.dispatchKeyEvent', { type: 'keyUp', ...keyInfo(h.k) })
+    held = held.filter(h => h.until > t)
+    // steering: relative mouse movement, as the browser reports it while the view has the mouse
+    for (const l of looks) {
+      const e = ease(Math.min(1, (t - l.t0) / l.dur)), dx = l.d[0] * (e - l.k), dy = l.d[1] * (e - l.k)
+      l.k = e
+      await c.evaluate(`window.dispatchEvent(new MouseEvent('mousemove', { movementX: ${dx}, movementY: ${dy} }))`)
+    }
+    looks = looks.filter(l => l.k < 1)
+    if (scroll != null) {
+      const k = Math.min(1, (t - scroll.t0) / scroll.dur)
+      await c.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(scroll.sel)}); if (e) e.scrollTop = ${scroll.from} + (e.scrollHeight - e.clientHeight - ${scroll.from}) * ${ease(k)} })()`)
+      if (k >= 1) scroll = null
     }
     // move the cursor along its glide
     if (glide != null) {
@@ -154,8 +178,8 @@ try {
     }
     const ring = ringAt != null && t - ringAt < 0.35 ? (t - ringAt) / 0.35 : null
     // let React commit what the input did, then draw one frame of the scene on the fixed clock
-    clock += 1000 / fps
-    await c.evaluate(`(async () => { window.__rec(${cur[0]}, ${cur[1]}, ${ring}); const st = window.__dcl.store.getState(); if (st.ui.playing) { const d = st.project.duration, t = st.ui.time + ${1 / fps}; st.setUI(t >= d ? (st.ui.loop ? { time: 0 } : { time: d, playing: false }) : { time: t }) } await new Promise(r => requestAnimationFrame(() => r())); window.__dcl.runtime.advance(${clock}); await new Promise(r => requestAnimationFrame(() => r())) })()`)
+    clock += 1 / fps
+    await c.evaluate(`(async () => { window.__rec(document.pointerLockElement ? -99 : ${cur[0]}, ${cur[1]}, ${ring}); const st = window.__dcl.store.getState(); if (st.ui.playing) { const d = st.project.duration, t = st.ui.time + ${1 / fps}; st.setUI(t >= d ? (st.ui.loop ? { time: 0 } : { time: d, playing: false }) : { time: t }) } await new Promise(r => requestAnimationFrame(() => r())); if (!st.ui.exporting) window.__dcl.runtime.advance(${clock}); await new Promise(r => requestAnimationFrame(() => r())) })()`)
     writeFileSync(join(frames, `f${String(f).padStart(5, '0')}.png`), await screenshot(c, 'png'))
     if (f % fps === 0) console.log(`frame ${f} / ${total} · ${((Date.now() - t0) / 1000).toFixed(0)} s`)
   }

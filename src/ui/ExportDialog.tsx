@@ -177,8 +177,8 @@ export const ExportDialog: FC = () => {
                 ? `Estimated render time: ${formatDuration(e.total)} (from your past native-engine renders; the map download for frame 1 varies with the place and view).`
                 : hasEngineTimes() ? 'Render time estimate: shown after your first native-engine video on this computer (a still has no later frames to time).' : 'Render time estimate: shown after your first native-engine render on this computer.'}</p>
             })()}
-            {error != null && <p className="hint warn">{error}</p>}
-            {done && <p className="ok">{still ? 'Still saved.' : 'Export complete.'}</p>}
+            {error != null && <p className="hint warn" ref={showResult}>{error}</p>}
+            {done && <p className="ok" ref={showResult}>{still ? 'Still saved.' : 'Export complete.'}</p>}
             <div className="btnrow">
               <button onClick={() => { set(() => ({ exportSettings: settings })); setUI({ status: 'Render settings saved for this shot', exportOpen: false }) }}>Save shot settings</button>
               <button className="primary big" onClick={() => void start()} disabled={movBlocked}>{still ? 'Render still' : isMp4 ? 'Render MP4' : 'Choose folder & render'}</button>
@@ -197,6 +197,9 @@ export const ExportDialog: FC = () => {
     </div>
   )
 }
+
+/** the settings come back scrolled to the top after a render: bring its result into view */
+const showResult = (el: HTMLParagraphElement | null): void => { el?.closest('.export-body')?.scrollTo({ top: 1e6 }) }
 
 type ProjectExportSettings = Omit<ExportOptions, 'directory' | 'outputName'>
 

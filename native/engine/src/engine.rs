@@ -1527,6 +1527,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             let t = Instant::now();
             let ids = [0, vps.len() - 1];
             g.preview_label = format!("frame {} · piece {} / {}", f + 1, i + 1, pieces.len());
+            g.preview_gain = job.camera_look.as_ref().and_then(|v| v.get((f as usize).min(v.len().saturating_sub(1)))).map_or([1.0; 3], |c| c.wb_gains.map(|w| w * c.exposure));
             let seen = g.render_piece(&p, &draw, &vps, &positions, &atmos, &ids);
             g.wait();
             tm.render += t.elapsed().as_secs_f64();
@@ -1566,6 +1567,9 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             }
             if !merged { break; }
         }
+        // the live view shows every frame whole at least once
+        g.preview_label = format!("frame {}", f + 1);
+        g.preview_now();
         let look = job.camera_look.as_ref().filter(|v| !v.is_empty()).map(|v| {
             let c = &v[(f as usize).min(v.len() - 1)];
             gpu::CameraFrame {

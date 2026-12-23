@@ -307,6 +307,10 @@ pub struct Gpu {
     preview_at: Option<std::time::Instant>,
     /// what the engine is on, for the live view's caption (e.g. "frame 3 · piece 1 / 2")
     pub preview_label: String,
+    /// this frame's exposure x white balance, for the live view
+    pub preview_gain: [f64; 3],
+    /// the last live picture: shows where the current frame isn't drawn yet
+    preview_last: Vec<u8>,
     /// lights one sub-frame's G-buffer (atmosphere.wgsl) and adds it into the frame
     light_pipeline: wgpu::RenderPipeline,
     light_layout: wgpu::BindGroupLayout,
@@ -444,7 +448,9 @@ var<push_constant> apc: AccumPc;
   return vec4<f32>(c.rgb, 1.0);
 }
 // live render view: the accumulation so far, shrunk (offset.x source pixels per pixel, 2x2
-// taps), each pixel divided by the weight it has so far, with a plain highlight roll-off
+// taps), each pixel divided by the weight it has so far, at the camera's exposure and white
+// balance (weight, offset.y and pad: green, and red and blue against green), with a plain
+// highlight roll-off in place of the view transform
 @fragment fn fs_preview(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
   let k = apc.offset.x;
   let d = vec2<i32>(textureDimensions(src)) - 1;
@@ -456,8 +462,8 @@ var<push_constant> apc: AccumPc;
     }
   }
   let a = sum.a * 0.25;
-  if (a <= 1e-6) { return vec4<f32>(0.05, 0.05, 0.06, 1.0); }
-  let c = max(sum.rgb * 0.25 / a, vec3<f32>(0.0)) * apc.weight;
+  if (a <= 1e-6) { return vec4<f32>(0.004, 0.004, 0.005, 0.0); } // not drawn yet
+  let c = max(sum.rgb * 0.25 / a, vec3<f32>(0.0)) * apc.weight * vec3<f32>(apc.offset.y, 1.0, apc.pad);
   return vec4<f32>(c / (1.0 + c), 1.0);
 }
 "#;
@@ -638,7 +644,7 @@ impl Gpu {
         let frame_readback = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (padded_row(width * 4) * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         Ok(Gpu {
             glass: None, glass_acc, no_glass,
-            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, shadow_pipeline, accum_pipeline, final_pipeline, preview_pipeline, preview_path: None, preview_at: None, preview_label: String::new(), light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
+            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, shadow_pipeline, accum_pipeline, final_pipeline, preview_pipeline, preview_path: None, preview_at: None, preview_label: String::new(), preview_gain: [1.0; 3], preview_last: Vec::new(), light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
             targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, fixed: std::sync::atomic::AtomicU64::new(0), draws: 0, clock: 0, origin: DVec3::ZERO,
         })
     }
@@ -1488,6 +1494,12 @@ impl Gpu {
         self.tiles.len()
     }
 
+    /// the live view without waiting for its next turn (a frame is complete)
+    pub fn preview_now(&mut self) {
+        self.preview_at = None;
+        self.maybe_preview("done");
+    }
+
     /// Live render view: at most twice a second, the frame so far shrunk to 640 px wide, written
     /// as preview.jpg (via a temporary file) with the stage in preview.txt, for the app to show.
     /// Costs a small GPU pass and a 1 MB readback.
@@ -1501,6 +1513,7 @@ impl Gpu {
             label: Some("preview"), size: wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
             dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
         });
+        let gain = self.preview_gain.map(|g| if g > 0.0 { g } else { 1.0 });
         let row = padded_row(pw * 4);
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * ph) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let accum_view = self.accum.create_view(&Default::default());
@@ -1511,7 +1524,7 @@ impl Gpu {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &tv, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
             rp.set_pipeline(&self.preview_pipeline);
             rp.set_bind_group(0, &bind, &[]);
-            rp.set_push_constants(wgpu::ShaderStages::FRAGMENT, 0, bytemuck::bytes_of(&AccumPc { offset: [self.width as f32 / pw as f32, 0.0], weight: 1.0, _pad: 0.0 }));
+            rp.set_push_constants(wgpu::ShaderStages::FRAGMENT, 0, bytemuck::bytes_of(&AccumPc { offset: [self.width as f32 / pw as f32, (gain[0] / gain[1]) as f32], weight: gain[1] as f32, _pad: (gain[2] / gain[1]) as f32 }));
             rp.draw(0..3, 0..1);
         }
         enc.copy_texture_to_buffer(
@@ -1528,14 +1541,22 @@ impl Gpu {
             let data = slice.get_mapped_range();
             for y in 0..ph {
                 let o = (y * row) as usize;
-                for px in data[o..o + (pw * 4) as usize].chunks_exact(4) { rgb.extend_from_slice(&px[..3]); }
+                for px in data[o..o + (pw * 4) as usize].chunks_exact(4) {
+                    let at = rgb.len();
+                    match self.preview_last.get(at..at + 3) {
+                        Some(last) if px[3] < 128 => rgb.extend_from_slice(last),
+                        _ => rgb.extend_from_slice(&px[..3]),
+                    }
+                }
             }
         }
         buf.unmap();
+        self.preview_last.clone_from(&rgb);
+        let at = self.clock;
         let stage = if self.preview_label.is_empty() { stage.to_string() } else { format!("{} · {stage}", self.preview_label) };
         // encode and write off the render thread
         std::thread::spawn(move || {
-            let tmp = format!("{path}.tmp");
+            let tmp = format!("{path}.{at}.tmp");
             let ok = std::fs::File::create(&tmp).ok().and_then(|f| {
                 let mut w = std::io::BufWriter::new(f);
                 image::codecs::jpeg::JpegEncoder::new_with_quality(&mut w, 80).encode(&rgb, pw, ph, image::ExtendedColorType::Rgb8).ok()
