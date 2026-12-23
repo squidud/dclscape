@@ -7,7 +7,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Circle, Diamond, Pause, Play, R
 import { useEffect, useMemo, useRef, useState, type FC } from 'react'
 
 import { getState, useStore } from '../state/store'
-import { PARAMS, PARAM_MAP, evaluateTrack, formatTimecode, type Interp, type Keyframe } from '../lib/timeline'
+import { PARAMS, PARAM_MAP, dragHandle, evaluateTrack, formatTimecode, joinHandles, segmentHandles, type Interp, type Keyframe } from '../lib/timeline'
 import { cameraKeyTimes, jumpToKey, keyCameraPose } from './RightPanel'
 import { runtime } from '../state/runtime'
 import { FlightPath } from './FlightPath'
@@ -20,6 +20,7 @@ const ROW_H = 22
 const INTERPS: { value: Interp; label: string }[] = [
   { value: 'smooth', label: 'Smooth' }, { value: 'linear', label: 'Linear' }, { value: 'ease', label: 'Ease In/Out' },
   { value: 'easeIn', label: 'Ease In' }, { value: 'easeOut', label: 'Ease Out' }, { value: 'hold', label: 'Hold' },
+  { value: 'bezier', label: 'Curve Handles' },
 ]
 
 function useWidth(ref: React.RefObject<HTMLElement | null>): number {
@@ -72,15 +73,19 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
   const duration = useStore(s => s.project.duration)
   const selected = useStore(s => s.ui.selectedKeys)
   const def = PARAM_MAP[param]
+  const angle = def?.angle === true
+  const frozen = useRef<{ lo: number; hi: number } | null>(null) // the scale stays put while a handle is dragged
   const { lo, hi } = useMemo(() => {
+    if (frozen.current != null) return frozen.current
     const vals: number[] = []
+    keys.forEach((k, i) => { if (k.interp !== 'bezier' || i === keys.length - 1) return; const h = segmentHandles(keys, i, angle); vals.push(k.v + h.ho[1], (evaluateTrack(keys, keys[i + 1].t - 1e-7, angle) ?? 0) + h.hi[1]) })
     for (let i = 0; i <= 200; i++) vals.push(evaluateTrack(keys, (i / 200) * duration, def?.angle === true) ?? 0)
     keys.forEach(k => vals.push(k.v))
     let lo = Math.min(...vals), hi = Math.max(...vals)
     if (hi - lo < 1e-9) { lo -= 1; hi += 1 }
     const pad = (hi - lo) * 0.12
     return { lo: lo - pad, hi: hi + pad }
-  }, [keys, duration, def])
+  }, [keys, duration, angle])
   const y = (v: number): number => height - ((v - lo) / (hi - lo)) * height
   const path = useMemo(() => {
     let d = ''
@@ -118,6 +123,37 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
     window.addEventListener('pointerup', up)
   }
 
+  // the handles of the selected keys; hold segments have none
+  const handles = keys.flatMap((k, i) => {
+    if (!selected.includes(`${param}:${k.id}`)) return []
+    const out: { k: Keyframe; side: 'hi' | 'ho'; dt: number; hx: number; hy: number }[] = []
+    for (const side of ['hi', 'ho'] as const) {
+      const a = side === 'ho' ? i : i - 1
+      if (a < 0 || a >= keys.length - 1 || keys[a].interp === 'hold') continue
+      const [reach, dv] = segmentHandles(keys, a, angle)[side], dt = (side === 'ho' ? 1 : -1) * (keys[a + 1].t - keys[a].t)
+      out.push({ k, side, dt, hx: x(k.t + reach * dt), hy: y(k.v + dv) })
+    }
+    return out
+  })
+  const setTrack = (fn: (k: Keyframe[]) => Keyframe[], undo = false): void => getState().set(p => ({ tracks: { ...p.tracks, [param]: fn(p.tracks[param] ?? []) } }), undo)
+  const dragCurve = (e: React.PointerEvent, h: (typeof handles)[number]): void => {
+    e.stopPropagation()
+    if (e.button !== 0) return
+    const sx = e.clientX, sy = e.clientY
+    let started = false
+    const move = (ev: PointerEvent): void => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy
+      if (!started && Math.hypot(dx, dy) < 2) return
+      if (!started) { started = true; frozen.current = { lo, hi }; getState().set(() => ({}), true) }
+      const px = h.hx + (ev.shiftKey ? 0 : dx), py = h.hy + dy
+      const to: [number, number] = [(tFromX(px) - h.k.t) / h.dt, hi - py / height * (hi - lo) - h.k.v]
+      setTrack(ks => dragHandle(ks, h.k.id, h.side, to, angle, ev.altKey))
+    }
+    const up = (): void => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); if (started) { frozen.current = null; setTrack(ks => [...ks]) } }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
   const startBox = (e: React.PointerEvent<SVGSVGElement>): void => {
     if (e.button !== 0) return
     const rect = e.currentTarget.getBoundingClientRect()
@@ -146,6 +182,15 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
       <text x={4} y={12} className="axis">{hi.toFixed(2)}{def?.unit}</text>
       <text x={4} y={height - 4} className="axis">{lo.toFixed(2)}{def?.unit}</text>
       <path d={path} stroke={def?.color ?? '#fff'} fill="none" strokeWidth={1.6} />
+      {handles.map(h => (
+        <g key={h.k.id + h.side} className={`chandle${h.k.corner === true ? ' corner' : ''}`}>
+          <line x1={x(h.k.t)} y1={y(h.k.v)} x2={h.hx} y2={h.hy} />
+          <circle cx={h.hx} cy={h.hy} r={9} className="hit" onPointerDown={e => dragCurve(e, h)} onDoubleClick={() => setTrack(ks => joinHandles(ks, h.k.id, h.side), true)}>
+            <title>{`Drag to shape the curve (Shift: up and down only, Alt: turn this side alone)${h.k.corner === true ? ' · double-click: both sides in line again' : ''}`}</title>
+          </circle>
+          <circle cx={h.hx} cy={h.hy} r={3.5} className="dot" />
+        </g>
+      ))}
       {keys.map(k => (
         <rect
           key={k.id} x={x(k.t) - 5} y={y(k.v) - 5} width={10} height={10} transform={`rotate(45 ${x(k.t)} ${y(k.v)})`}

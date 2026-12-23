@@ -102,6 +102,7 @@ Use **Orbit** in the viewport toolbar to look around a subject with the mouse in
 | ↑ / ↓ | Next / previous keyframe |
 | Home / End | Start / end |
 | Delete | Delete selected keyframes |
+| Drag a selected key's dots (Curves, Flight Path) | Shape the curve through it; Alt turns one side alone |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Ctrl+S / Ctrl+Shift+S | Save / Save as |
 | Ctrl+O / Ctrl+N | Open / new project |

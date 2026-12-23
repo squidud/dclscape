@@ -31,7 +31,7 @@ function throttledStorage<S>(): PersistStorage<S> {
 
 import type { LensSpec } from '../lib/lenses'
 import type { Interp, Keyframe, ParamValues, Tracks } from '../lib/timeline'
-import { sortKeys, upsertKey, newKeyId } from '../lib/timeline'
+import { sortKeys, upsertKey, newKeyId, toHandles, placeKey, PARAM_MAP } from '../lib/timeline'
 import { LOCATIONS } from '../lib/locations'
 import { LEGACY_SHAKE_TO_RIG } from '../sim/rigs'
 import type { ExportOptions } from '../render/exporter'
@@ -300,7 +300,7 @@ interface Store {
   /** patch several keys ("param:id") in one undo step */
   patchKeys: (refs: string[], patch: Partial<Omit<Keyframe, 'id'>>) => void
   /** add keys (replacing any within half a frame on the same track) in one undo step; selects them */
-  insertKeys: (keys: { param: string; t: number; v: number; interp: Interp }[]) => void
+  insertKeys: (keys: ({ param: string } & Omit<Keyframe, 'id'>)[]) => void
   clearTrack: (param: string) => void
   replaceTracks: (tracks: Tracks, history?: boolean) => void
   loadProject: (p: Project) => void
@@ -345,7 +345,7 @@ export const useStore = create<Store>()(
           const { project, ui } = get()
           // With auto-key on, or when the param already animates, write a key.
           if (ui.autoKey || (project.tracks[id]?.length ?? 0) > 0) {
-            commit({ ...project, values: { ...project.values, [id]: v }, tracks: { ...project.tracks, [id]: upsertKey(project.tracks[id], ui.time, v) } }, history)
+            commit({ ...project, values: { ...project.values, [id]: v }, tracks: { ...project.tracks, [id]: upsertKey(project.tracks[id], ui.time, v, 'smooth', undefined, PARAM_MAP[id]?.angle === true) } }, history)
           } else {
             commit({ ...project, values: { ...project.values, [id]: v } }, history)
           }
@@ -363,7 +363,7 @@ export const useStore = create<Store>()(
         },
         addKey: (param, t, v, interp = 'smooth') => {
           const p = get().project
-          commit({ ...p, tracks: { ...p.tracks, [param]: upsertKey(p.tracks[param], t, v, interp) } })
+          commit({ ...p, tracks: { ...p.tracks, [param]: upsertKey(p.tracks[param], t, v, interp, undefined, PARAM_MAP[param]?.angle === true) } })
         },
         addKeys: (entries, t, eps) => {
           const p = get().project
@@ -374,7 +374,7 @@ export const useStore = create<Store>()(
             let best = -1, bd = Infinity
             list.forEach((k, i) => { const d = Math.abs(k.t - t); if (d < bd) { bd = d; best = i } })
             if (best >= 0 && bd <= (eps ?? 1 / 120)) tracks[param] = list.map((k, i) => (i === best ? { ...k, v } : k))
-            else tracks[param] = upsertKey(list, t, v)
+            else tracks[param] = upsertKey(list, t, v, 'smooth', undefined, PARAM_MAP[param]?.angle === true)
           }
           commit({ ...p, tracks })
         },
@@ -412,7 +412,12 @@ export const useStore = create<Store>()(
           const tracks: Tracks = { ...p.tracks }
           const byParam = new Map<string, Set<string>>()
           for (const r of refs) { const [param, id] = r.split(':'); if (!byParam.has(param)) byParam.set(param, new Set()); byParam.get(param)!.add(id) }
-          byParam.forEach((ids, param) => { if (tracks[param] != null) tracks[param] = sortKeys(tracks[param].map(k => (ids.has(k.id) ? { ...k, ...patch } : k))) })
+          byParam.forEach((ids, param) => {
+            if (tracks[param] == null) return
+            // curve handles start from the shape the segment has now
+            if (patch.interp === 'bezier') tracks[param] = toHandles(tracks[param], ids, PARAM_MAP[param]?.angle === true)
+            tracks[param] = sortKeys(tracks[param].map(k => (ids.has(k.id) ? { ...k, ...patch } : k)))
+          })
           commit({ ...p, tracks })
         },
         insertKeys: keys => {
@@ -420,11 +425,11 @@ export const useStore = create<Store>()(
           const tracks: Tracks = { ...p.tracks }
           const eps = 0.5 / p.fps
           const refs: string[] = []
-          for (const k of keys) {
+          for (const { param, ...k } of keys) {
             const t = Math.max(0, k.t)
             const id = newKeyId()
-            tracks[k.param] = sortKeys([...(tracks[k.param] ?? []).filter(q => Math.abs(q.t - t) >= eps), { id, t, v: k.v, interp: k.interp }])
-            refs.push(`${k.param}:${id}`)
+            tracks[param] = placeKey((tracks[param] ?? []).filter(q => Math.abs(q.t - t) >= eps), { ...k, id, t }, PARAM_MAP[param]?.angle === true)
+            refs.push(`${param}:${id}`)
           }
           commit({ ...p, tracks })
           set({ ui: { ...get().ui, selectedKeys: refs } })

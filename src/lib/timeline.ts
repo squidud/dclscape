@@ -1,13 +1,21 @@
 // Keyframe model. Every animatable parameter is a track of keyframes; each
 // keyframe's interpolation mode governs the segment that starts at it.
 
-export type Interp = 'smooth' | 'linear' | 'ease' | 'easeIn' | 'easeOut' | 'hold'
+export type Interp = 'smooth' | 'linear' | 'ease' | 'easeIn' | 'easeOut' | 'hold' | 'bezier'
+
+/** a curve handle: how far it reaches into its segment (0-1 of the time to the next/previous key), and its value above or below the key */
+export type Handle = [reach: number, dv: number]
 
 export interface Keyframe {
   id: string
   t: number // seconds
   v: number
   interp: Interp
+  /** handles towards the previous and the next key; used where that segment is 'bezier' */
+  hi?: Handle
+  ho?: Handle
+  /** the two handles turn separately (a corner) instead of in one line */
+  corner?: boolean
 }
 
 export type ParamGroup = 'Camera Path' | 'Target' | 'Lens' | 'Exposure' | 'Environment' | 'Motion'
@@ -124,8 +132,8 @@ function prepare(keys: Keyframe[], angle: boolean): Prepared {
     let b = a
     while (b < n - 1 && keys[b].interp === 'smooth') b++
     // run of smooth segments covers keys a..b
-    m[a] = crTangent(a)
-    m[b] = crTangent(b)
+    m[a] = a > 0 && keys[a - 1].interp === 'bezier' && keys[a].corner !== true ? handleSlope(keys, a, 'hi') : crTangent(a)
+    m[b] = b < n - 1 && keys[b].interp === 'bezier' && keys[b].corner !== true ? handleSlope(keys, b, 'ho') : crTangent(b)
     const cnt = b - a - 1 // interior unknowns
     if (cnt > 0) {
       // tridiagonal: m[i-1]/h0 + 2 m[i](1/h0+1/h1) + m[i+1]/h1 = 3(dy0/h0² + dy1/h1²)
@@ -156,6 +164,106 @@ function prepare(keys: Keyframe[], angle: boolean): Prepared {
   return p
 }
 
+// ---- curve handles ('bezier' segments) ----------------------------------
+
+const FLAT: Handle = [1 / 3, 0]
+
+/** value per second at key i, as its handle on that side sets it */
+function handleSlope(keys: Keyframe[], i: number, side: 'hi' | 'ho'): number {
+  const [reach, dv] = keys[i][side] ?? FLAT
+  const dt = side === 'ho' ? keys[i + 1].t - keys[i].t : keys[i].t - keys[i - 1].t
+  return (side === 'ho' ? 1 : -1) * dv / Math.max(1e-6, Math.max(0.01, reach) * dt)
+}
+
+/** where along the curve (0-1) the segment is at time u (0-1); time never runs backwards since both reaches are 0-1 */
+function bezierAt(u: number, a: number, b: number): number {
+  let lo = 0, hi = 1, s = u
+  for (let i = 0; i < 40; i++) {
+    const r = 1 - s, x = 3 * r * r * s * a + 3 * r * s * s * (1 - b) + s * s * s - u
+    if (Math.abs(x) < 1e-10) break
+    if (x > 0) hi = s; else lo = s
+    const d = 3 * r * r * a + 6 * r * s * (1 - b - a) + 3 * s * s * b
+    const next = d > 1e-9 ? s - x / d : -1
+    s = next > lo && next < hi ? next : (lo + hi) / 2
+  }
+  return s
+}
+
+/** the handles that draw segment i (key i to i + 1) as it is now, whatever its interpolation */
+export function segmentHandles(keys: Keyframe[], i: number, angle = false): { ho: Handle; hi: Handle } {
+  const k0 = keys[i], k1 = keys[i + 1], d = (angle ? unwrapNear(k1.v, k0.v) : k1.v) - k0.v
+  switch (k0.interp) {
+    case 'bezier': return { ho: k0.ho ?? FLAT, hi: k1.hi ?? FLAT }
+    case 'hold': return { ho: FLAT, hi: FLAT }
+    case 'linear': return { ho: [1 / 3, d / 3], hi: [1 / 3, -d / 3] }
+    case 'ease': return { ho: [0.65, 0], hi: [0.65, 0] }
+    case 'easeIn': return { ho: [1 / 3, 0], hi: [1 / 3, -d] }
+    case 'easeOut': return { ho: [1 / 3, d], hi: [1 / 3, 0] }
+    default: {
+      const { m } = prepare(keys, angle), h = (k1.t - k0.t) / 3
+      return { ho: [1 / 3, m[i] * h], hi: [1 / 3, -m[i + 1] * h] }
+    }
+  }
+}
+
+/** the same track with segment i drawn by handles; its shape stays */
+function withHandles(keys: Keyframe[], i: number, angle: boolean): Keyframe[] {
+  if (i < 0 || i >= keys.length - 1 || keys[i].interp === 'bezier') return keys
+  const { ho, hi } = segmentHandles(keys, i, angle)
+  return keys.map((k, n) => (n === i ? { ...k, interp: 'bezier', ho } : n === i + 1 ? { ...k, hi } : k))
+}
+
+/** the segments that start at these keys get handles that keep their shape */
+export function toHandles(keys: Keyframe[], ids: Set<string>, angle = false): Keyframe[] {
+  let out = keys
+  keys.forEach((k, i) => {
+    if (!ids.has(k.id)) return
+    out = i < keys.length - 1 ? withHandles(out, i, angle) : out.map((q, n) => (n === i ? { ...q, interp: 'bezier' } : q))
+  })
+  return out
+}
+
+/** moves one handle of a key. The other side follows in line, unless `corner` (or the key already is one). */
+export function dragHandle(keys: Keyframe[], id: string, side: 'hi' | 'ho', to: Handle, angle = false, corner = false): Keyframe[] {
+  const i = keys.findIndex(k => k.id === id), seg = side === 'ho' ? i : i - 1, across = side === 'ho' ? i - 1 : i
+  if (i < 0 || seg < 0 || seg >= keys.length - 1) return keys
+  let out = withHandles(keys, seg, angle)
+  const split = corner || keys[i].corner === true
+  // a smooth neighbour follows the handle by itself, but a corner must hold it where it is
+  if (split && keys[across]?.interp === 'smooth') out = withHandles(out, across, angle)
+  out = out.map((k, n) => (n === i ? { ...k, [side]: [Math.max(0.01, Math.min(1, to[0])), to[1]] as Handle, ...(split ? { corner: true } : {}) } : k))
+  return split ? out : alignHandles(out, i, side)
+}
+
+/** turns the other handle of key i in line with this one, keeping its reach */
+function alignHandles(keys: Keyframe[], i: number, side: 'hi' | 'ho'): Keyframe[] {
+  const across = side === 'ho' ? i - 1 : i, other = side === 'ho' ? 'hi' : 'ho'
+  if (across < 0 || across >= keys.length - 1 || keys[across].interp !== 'bezier') return keys
+  const reach = keys[i][other]?.[0] ?? FLAT[0], dt = keys[across + 1].t - keys[across].t
+  const dv = (other === 'ho' ? 1 : -1) * handleSlope(keys, i, side) * reach * dt
+  return keys.map((k, n) => (n === i ? { ...k, [other]: [reach, dv] as Handle } : k))
+}
+
+/** a corner becomes one line again, along the handle on this side */
+export function joinHandles(keys: Keyframe[], id: string, side: 'hi' | 'ho'): Keyframe[] {
+  const i = keys.findIndex(k => k.id === id)
+  if (i < 0 || keys[i].corner !== true) return keys
+  return alignHandles(keys.map((k, n) => (n === i ? { ...k, corner: false } : k)), i, side)
+}
+
+/** adds a key; inside a segment with handles the curve keeps its shape on both sides of it */
+export function placeKey(keys: Keyframe[], key: Keyframe, angle: boolean): Keyframe[] {
+  const i = keys.findIndex((k, n) => k.t < key.t && n < keys.length - 1 && keys[n + 1].t > key.t)
+  if (i < 0 || keys[i].interp !== 'bezier') return sortKeys([...keys, key])
+  const k0 = keys[i], k1 = keys[i + 1], { ho, hi } = segmentHandles(keys, i, angle), v1 = angle ? unwrapNear(k1.v, k0.v) : k1.v
+  const u = (key.t - k0.t) / (k1.t - k0.t), s = bezierAt(u, ho[0], hi[0])
+  const mix = (a: Handle, b: Handle): Handle => [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s]
+  const p0: Handle = [0, k0.v], p1: Handle = [ho[0], k0.v + ho[1]], p2: Handle = [1 - hi[0], v1 + hi[1]], p3: Handle = [1, v1]
+  const a = mix(p0, p1), b = mix(p1, p2), c = mix(p2, p3), d = mix(a, b), e = mix(b, c), at = mix(d, e)
+  const mid: Keyframe = key.interp === 'smooth' ? { ...key, interp: 'bezier', hi: [(u - d[0]) / u, d[1] - at[1]], ho: [(e[0] - u) / (1 - u), e[1] - at[1]] } : { ...key, hi: key.hi ?? [(u - d[0]) / u, d[1] - at[1]] }
+  return sortKeys([...keys.map((k, n): Keyframe => (n === i ? { ...k, ho: [a[0] / u, a[1] - k0.v] } : n === i + 1 ? { ...k, hi: [(1 - c[0]) / (1 - u), c[1] - v1] } : k)), mid])
+}
+
 export function evaluateTrack(keys: Keyframe[] | undefined, t: number, angle = false): number | undefined {
   if (keys == null || keys.length === 0) return undefined
   if (keys.length === 1 || t <= keys[0].t) return keys[0].v
@@ -176,6 +284,10 @@ export function evaluateTrack(keys: Keyframe[] | undefined, t: number, angle = f
     case 'ease': return v0 + (v1 - v0) * easeInOut(u)
     case 'easeIn': return v0 + (v1 - v0) * easeIn(u)
     case 'easeOut': return v0 + (v1 - v0) * easeOut(u)
+    case 'bezier': {
+      const a = k0.ho ?? FLAT, b = k1.hi ?? FLAT, s = bezierAt(u, a[0], b[0]), r = 1 - s
+      return r * r * r * v0 + 3 * r * r * s * (v0 + a[1]) + 3 * r * s * s * (v1 + b[1]) + s * s * s * v1
+    }
     case 'smooth':
     default: {
       const p = prepare(keys, angle)
@@ -217,11 +329,11 @@ export function sortKeys(keys: Keyframe[]): Keyframe[] {
   return [...keys].sort((a, b) => a.t - b.t)
 }
 
-export function upsertKey(keys: Keyframe[] | undefined, t: number, v: number, interp: Interp = 'smooth', eps = 1 / 120): Keyframe[] {
+export function upsertKey(keys: Keyframe[] | undefined, t: number, v: number, interp: Interp = 'smooth', eps = 1 / 120, angle = false): Keyframe[] {
   const list = [...(keys ?? [])]
   const existing = list.findIndex(k => Math.abs(k.t - t) < eps)
   if (existing >= 0) list[existing] = { ...list[existing], v }
-  else list.push({ id: newKeyId(), t, v, interp })
+  else return placeKey(list, { id: newKeyId(), t, v, interp }, angle)
   return sortKeys(list)
 }
 

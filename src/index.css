@@ -254,7 +254,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .lane .key:hover { filter: brightness(1.3); }
 .lane .key.sel { background: var(--key); border-color: #fff3d6 !important; box-shadow: 0 0 8px rgba(255,194,75,.7); }
 .lane .key.hold { transform: translateX(-50%); }
-.lane .key.smooth, .lane .key.ease, .lane .key.easeIn, .lane .key.easeOut { border-radius: 50% 2px; }
+.lane .key.smooth, .lane .key.ease, .lane .key.easeIn, .lane .key.easeOut, .lane .key.bezier { border-radius: 50% 2px; }
 /* summary keys: one diamond per moment; grabbing it grabs every key under it */
 .lane .sum { position: absolute; top: 4px; width: 13px; height: 13px; transform: translateX(-50%) rotate(45deg); background: #4a4e58; border: 2px solid #8a8f9b; border-radius: 2px; cursor: grab; }
 .lane .sum:hover { filter: brightness(1.25); }
@@ -276,6 +276,11 @@ svg.curves .grid { stroke: rgba(255,255,255,.05); }
 svg.curves .axis { fill: var(--muted); font-size: 9px; font-family: var(--mono); }
 svg.curves .ckey { fill: #22252c; stroke: #fff; stroke-width: 1.5; cursor: grab; }
 svg.curves .ckey.sel { fill: var(--key); stroke: #fff3d6; }
+svg.curves .chandle line, .fp-curve line { stroke: #d9f2e6; stroke-width: 1; opacity: .7; pointer-events: none; }
+svg.curves .chandle .hit, .fp-curve .hit { fill: transparent; cursor: grab; }
+svg.curves .chandle .dot, .fp-curve .dot { fill: #d9f2e6; stroke: #22252c; pointer-events: none; }
+svg.curves .chandle .hit:hover + .dot, .fp-curve .hit:hover + .dot { fill: #fff; stroke: #fff; }
+svg.curves .corner line, .fp-curve.corner line { stroke-dasharray: 3 2; }
 svg.curves .cmarquee { fill: rgba(122,168,255,.1); stroke: var(--accent2); }
 
 /* modals */

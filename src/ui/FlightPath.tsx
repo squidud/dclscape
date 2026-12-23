@@ -12,7 +12,7 @@ import { Clock, Crosshair, Diamond, ListChecks, LocateFixed, Maximize, Minus, Mo
 import { openContextMenu } from './ContextMenu'
 import { useEffect, useId, useMemo, useRef, useState, type FC } from 'react'
 import { distanceMeters, enu, geoToECEF, offsetGeo, readPose } from '../lib/geo'
-import { evaluateTrack, PARAM_MAP, upsertKey, type Interp, type Keyframe, type Tracks } from '../lib/timeline'
+import { dragHandle, evaluateTrack, joinHandles, PARAM_MAP, segmentHandles, upsertKey, type Interp, type Keyframe, type Tracks } from '../lib/timeline'
 import { cityNet } from '../render/CityLights'
 import { groundAlt } from '../render/terrain'
 import type { Network } from '../sim/ground'
@@ -29,6 +29,7 @@ const POS_IDS = new Set(['lon', 'lat', 'alt'])
 const INTERPS: { value: Interp; label: string }[] = [
   { value: 'smooth', label: 'Smooth' }, { value: 'linear', label: 'Linear' }, { value: 'ease', label: 'Ease In/Out' },
   { value: 'easeIn', label: 'Ease In' }, { value: 'easeOut', label: 'Ease Out' }, { value: 'hold', label: 'Hold' },
+  { value: 'bezier', label: 'Curve Handles' },
 ]
 
 type XY = { x: number; y: number }
@@ -89,7 +90,7 @@ function writeAt(tracks: Tracks, id: string, t: number, v: number, eps: number, 
   let best = -1, bd = Infinity
   list.forEach((k, i) => { const d = Math.abs(k.t - t); if (d < bd) { bd = d; best = i } })
   if (best >= 0 && bd <= eps) return list.map((k, i) => (i === best ? { ...k, v } : k))
-  return upsertKey(list, t, v, interp, 0)
+  return upsertKey(list, t, v, interp, 0, PARAM_MAP[id]?.angle === true)
 }
 
 const editable = (): boolean => { const ui = getState().ui; return !ui.recording && !ui.exporting }
@@ -367,12 +368,7 @@ export const FlightPath: FC = () => {
     })
   }
   const setInterp = (refs: string[], interp: Interp): void => {
-    const ids = new Set(refs.map(r => r.split(':')[1]))
-    st().set(p => {
-      const tr: Tracks = { ...p.tracks }
-      for (const r of refs) { const pid = r.split(':')[0]; tr[pid] = (tr[pid] ?? []).map(k => (ids.has(k.id) ? { ...k, interp } : k)) }
-      return { tracks: tr }
-    })
+    st().patchKeys(refs, { interp })
   }
   const retime = (k: CamKey, t: number): void => {
     const nt = clamp(Math.round(t * fps) / fps, 0, duration)
@@ -483,6 +479,53 @@ export const FlightPath: FC = () => {
       edit(tr => { tr.heading = writeAt(tr, 'heading', k.t, h, eps, k.interp); return tr })
     }, () => { setDragging(false); setAiming(null) })
   }
+
+  // Curve handles of the selected keys: the same ones the Curves view shows, for longitude and latitude together
+  // on the map and for altitude in the profile. A key needs both neighbours keyed at the same moments.
+  type Side = 'hi' | 'ho'
+  interface CurveHandle { k: CamKey; side: Side; ids: Record<string, string>; reach: number; at: Record<string, number>; t: number; corner: boolean }
+  const curveHandles = (params: string[]): CurveHandle[] => selected.flatMap(k => (['hi', 'ho'] as const).flatMap(side => {
+    const h: CurveHandle = { k, side, ids: {}, reach: 0, at: {}, t: 0, corner: false }
+    let far = NaN
+    for (const p of params) {
+      const list = tracks[p] ?? [], i = list.findIndex(q => Math.abs(q.t - k.t) < eps), a = side === 'ho' ? i : i - 1
+      if (i < 0 || a < 0 || a >= list.length - 1 || list[a].interp === 'hold') return []
+      const end = list[side === 'ho' ? a + 1 : a].t
+      if (Math.abs(end - far) > eps) return []
+      far = end
+      const [reach, dv] = segmentHandles(list, a, PARAM_MAP[p]?.angle === true)[side]
+      h.ids[p] = list[i].id; h.reach = reach; h.at[p] = list[i].v + dv; h.t = list[i].t + reach * (end - list[i].t); h.corner ||= list[i].corner === true
+    }
+    return [h]
+  }))
+  const onCurveDown = (e: React.PointerEvent, h: CurveHandle, at: (dx: number, dy: number, fine: boolean) => Record<string, number>): void => {
+    e.stopPropagation()
+    rootRef.current?.focus({ preventScroll: true })
+    if (e.button !== 0 || !editable()) return
+    const sx = e.clientX, sy = e.clientY, edit = beginEdit()
+    let started = false
+    track(ev => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy
+      if (!started && Math.hypot(dx, dy) < 2) return
+      started = true
+      const to = at(dx, dy, ev.shiftKey)
+      edit(tr => {
+        for (const [p, v1] of Object.entries(to)) {
+          const list = tr[p] ?? [], i = list.findIndex(q => q.id === h.ids[p]), a = h.side === 'ho' ? i : i - 1
+          if (i < 0 || a < 0 || a >= list.length - 1) continue
+          const angle = PARAM_MAP[p]?.angle === true
+          tr[p] = dragHandle(list, h.ids[p], h.side, [segmentHandles(list, a, angle)[h.side][0], v1 - list[i].v], angle, ev.altKey)
+        }
+        return tr
+      })
+    }, () => setDragging(false))
+  }
+  const joinCurve = (h: CurveHandle): void => st().set(p => {
+    const tr: Tracks = { ...p.tracks }
+    for (const [id, key] of Object.entries(h.ids)) tr[id] = joinHandles(tr[id] ?? [], key, h.side)
+    return { tracks: tr }
+  })
+  const CURVE_HINT = 'Alt: turn this side alone'
 
   const onTargetDown = (e: React.PointerEvent): void => {
     e.stopPropagation()
@@ -684,7 +727,7 @@ export const FlightPath: FC = () => {
       <div className={`fp-plan${dragging ? ' dragging' : ''}`} ref={planRef} onContextMenu={e => onContext(e, null)}>
         <svg role="group" aria-label="North-up camera flight path" width={W} height={H}
           onPointerDown={onPlanDown}
-          onDoubleClick={e => { if ((e.target as Element).closest('.flight-key, .fp-handle, .fp-target') == null) { const p = localPt(e); addKeyAt(toWorld(p.x, p.y)) } }}>
+          onDoubleClick={e => { if ((e.target as Element).closest('.flight-key, .fp-handle, .fp-target, .fp-curve') == null) { const p = localPt(e); addKeyAt(toWorld(p.x, p.y)) } }}>
           <defs>
             <pattern id={id} width="24" height="24" patternUnits="userSpaceOnUse"><path d="M 24 0 L 0 0 0 24" fill="none" stroke="#80accf18" /></pattern>
           </defs>
@@ -723,6 +766,16 @@ export const FlightPath: FC = () => {
             return <g key={`h${k.t}`} className={`fp-handle${on ? ' on' : ''}`}>
               <line x1={c.x} y1={c.y} x2={hx} y2={hy} />
               {on && (!dragging || aiming === k.t) && <circle cx={hx} cy={hy} r={4.5} onPointerDown={e => onHeadingDown(e, k)}><title>{`Heading ${((k.heading % 360) + 360) % 360 | 0}° · drag to aim (Shift: 15° steps)`}</title></circle>}
+            </g>
+          })}
+          {curveHandles(['lon', 'lat']).map(h => {
+            const c = toScreen(h.k), g = geoLocal(h.at.lon, h.at.lat), q = toScreen(g)
+            return <g key={h.side + h.k.t} className={`fp-curve${h.corner ? ' corner' : ''}`} onDoubleClick={e => { e.stopPropagation(); joinCurve(h) }}>
+              <line x1={c.x} y1={c.y} x2={q.x} y2={q.y} />
+              <circle cx={q.x} cy={q.y} r={9} className="hit" onPointerDown={e => { const s0 = viewRef.current.s; onCurveDown(e, h, (dx, dy) => { const w = worldGeo({ x: g.x + dx / s0, y: g.y - dy / s0 }); return { lon: w.lon, lat: w.lat } }) }}>
+                <title>{`Drag to bend the path · longer: faster past the key · ${CURVE_HINT}${h.corner ? ' · double-click: both sides in line again' : ''}`}</title>
+              </circle>
+              <circle cx={q.x} cy={q.y} r={3.5} className="dot" />
             </g>
           })}
           {camKeys.map(k => {
@@ -767,6 +820,16 @@ export const FlightPath: FC = () => {
             <polyline points={profLine.slice(0, doneN + 1).join(' ')} className="flight-route done" />
             <line x1={pX(profX(cam))} x2={pX(profX(cam))} y1={PT - 4} y2={PH - PB} className="fp-phead" />
             <circle cx={pX(profX(cam))} cy={pY(cam.alt)} r={4} className="fp-pdot" />
+            {curveHandles(['alt']).map(h => {
+              const kx = pX(profX(sampleAt(h.k.t))), hx = pX(profX(sampleAt(h.t))), hy = pY(h.at.alt)
+              return <g key={h.side + h.k.t} className={`fp-curve${h.corner ? ' corner' : ''}`} onDoubleClick={e => { e.stopPropagation(); joinCurve(h) }}>
+                <line x1={kx} y1={pY(h.k.alt)} x2={hx} y2={hy} />
+                <circle cx={hx} cy={hy} r={8} className="hit" onPointerDown={e => { const m = (range.hi - range.lo) / Math.max(10, PH - PT - PB); onCurveDown(e, h, (_, dy, fine) => ({ alt: h.at.alt - dy * m * (fine ? 0.1 : 1) })) }}>
+                  <title>{`Drag up or down to shape the climb (Shift: fine) · ${CURVE_HINT}${h.corner ? ' · double-click: both sides in line again' : ''}`}</title>
+                </circle>
+                <circle cx={hx} cy={hy} r={3.5} className="dot" />
+              </g>
+            })}
             {camKeys.map(k => {
               const s = sampleAt(k.t), x = pX(profX(s)), y = pY(k.alt), cls = selState(k)
               return <rect key={k.t} x={x - 5} y={y - 5} width={10} height={10} transform={k.interp === 'hold' ? undefined : `rotate(45 ${x} ${y})`}
@@ -789,7 +852,7 @@ export const FlightPath: FC = () => {
             <dt>Avg speed</dt><dd>{fmtSpeed(totalD / Math.max(1e-9, duration))}</dd>
             <dt>Alt range</dt><dd>{fmtHeight(Math.min(...path.map(q => q.alt)))} – {fmtHeight(Math.max(...path.map(q => q.alt)))}</dd>
           </dl>
-          <p className="fp-hint">Double-click: key camera at playhead · drag keys to move · wheel: zoom · Alt/middle-drag: pan · F frame · A all</p>
+          <p className="fp-hint">Double-click: key camera at playhead · drag keys to move, a selected key's dots to bend the path · wheel: zoom · Alt/middle-drag: pan · F frame · A all</p>
         </> : <>
           {one != null ? <>
             <header>Camera key</header>

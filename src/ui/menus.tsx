@@ -29,6 +29,7 @@ type Pt = { clientX: number; clientY: number; target?: EventTarget | null; preve
 export const INTERPS: { value: Interp; label: string }[] = [
   { value: 'smooth', label: 'Smooth' }, { value: 'linear', label: 'Linear' }, { value: 'ease', label: 'Ease In/Out' },
   { value: 'easeIn', label: 'Ease In' }, { value: 'easeOut', label: 'Ease Out' }, { value: 'hold', label: 'Hold' },
+  { value: 'bezier', label: 'Curve Handles' },
 ]
 
 const fmtT = (t: number): string => `${t.toFixed(2)} s`
@@ -36,7 +37,7 @@ const fmtT = (t: number): string => `${t.toFixed(2)} s`
 // ---- keyframe clipboard -------------------------------------------------------
 
 /** copied keys, times relative to the earliest */
-let clip: { param: string; dt: number; v: number; interp: Interp }[] = []
+let clip: { param: string; dt: number; key: Omit<Keyframe, 'id' | 't'> }[] = []
 
 const lookup = (ref: string): { param: string; key: Keyframe } | null => {
   const [param, id] = ref.split(':')
@@ -48,7 +49,7 @@ export function copyKeys(refs = getState().ui.selectedKeys): number {
   const found = refs.map(lookup).filter(x => x != null)
   if (found.length === 0) return 0
   const t0 = Math.min(...found.map(f => f.key.t))
-  clip = found.map(f => ({ param: f.param, dt: f.key.t - t0, v: f.key.v, interp: f.key.interp }))
+  clip = found.map(({ param, key: { id: _, t, ...key } }) => ({ param, dt: t - t0, key }))
   getState().setUI({ status: `Copied ${clip.length} key${clip.length > 1 ? 's' : ''}` })
   return clip.length
 }
@@ -60,7 +61,7 @@ export function pasteKeys(t = getState().ui.time): void {
   if (clip.length === 0) return
   const st = getState()
   const d = st.project.duration
-  st.insertKeys(clip.map(c => ({ param: c.param, t: Math.min(d, t + c.dt), v: c.v, interp: c.interp })))
+  st.insertKeys(clip.map(c => ({ ...c.key, param: c.param, t: Math.min(d, t + c.dt) })))
   st.setUI({ status: `Pasted ${clip.length} key${clip.length > 1 ? 's' : ''} at ${fmtT(t)}` })
 }
 
