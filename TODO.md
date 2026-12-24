@@ -41,13 +41,14 @@ The one shared to-do list for every agent on this repo. Read it before you start
 
 ## Look, for the user to judge
 
-- [ ] The user finds the look good overall (2026-12-23) and wants hard places to judge: twelve rendered (Monument Valley, Sydney, Neuschwanstein, Golden Gate, Venice, Santorini, Paris, Sagrada Familia, Rocinha, Hong Kong, Shibuya, New York at night). Waiting for the verdict; the twelve predate Bounce light (Simulation, 2026-12-23), which takes the blue out of shade in both renderers and also changes old projects: judge it, or render the twelve again.
 - [ ] Old reflection rule (released builds): a grey glass tower west of the Loop takes no glass; a shaded stone wall with a blurry photo and dark brick at a distance read as glass; blotches on dark towers in Mirror mode; glass stays on rock when the street map can't load.
 
 ## Features to finish
 
 - [ ] Trailer clips (tools/capture/record.mjs, tools/capture/trailer): six recorded at 4K. Not recorded: Outline this building (needs one building lookup on Overpass, blocked in tools/capture: ask the user).
-- [ ] Real cameras and lenses (src/lib/bodies.ts, lenses.ts, looks.ts, src/ui/gear): names in plain text, no logos. Colour measured for DJI, Sony FX, Canon EOS R and both ARRIs (samples in F:/dclscape-cam); GoPro is part measured; RED and the Inspire 3 are estimates, no usable samples found (RED's clips are licensed for internal testing only). Mavic 3 colour is weak on dark backlit scenes. Lens flare, bokeh and sharpness are estimates. Waiting for the user's verdict.
+- [ ] Real cameras and lenses (src/lib/bodies.ts, lenses.ts, looks.ts, src/ui/gear): names in plain text, no logos. Colour measured for DJI, Sony FX, Canon EOS R and both ARRIs (samples in F:/dclscape-cam); GoPro is part measured; RED and the Inspire 3 are estimates, no usable samples found (RED's clips are licensed for internal testing only). Mavic 3 colour is weak on dark backlit scenes. Lens flare, bokeh and sharpness are estimates. The user finds the cameras good generally (2026-12-23).
+- [ ] Camera and lens pictures: the 3D models (src/ui/gear) have floating parts (Canon R5 dials and lugs, 16 mm film camera reels and turret). A monochrome 2.5D style drawn on a plain canvas is previewed in ~/git/camera_preview (3 examples); switch the rest over only once the user approves it.
+- [ ] Switching between Fast and Final takes several seconds: probably because `<Clouds>` mounts and unmounts in src/render/Effects.tsx, so the composer rebuilds its passes and recompiles the shaders. Try keeping both versions compiled; not tried or timed yet.
 - [ ] Trains: metro and light rail stay one schedule per line (running through merges needs a headway check); European tagging (S-Bahn/RER) not checked. Crossover tracks as links were tried and dropped 2026-12-23: +1 link in three areas; most of the track ends seen in the middle of the map go underground.
 - [ ] Free-flowing roads (motorways) still use the simple conveyor; cars never turn at junctions.
 - [ ] Without any street map (offline, or an area never loaded) rivers and harbours past the detected blue water draw as plain dark ground.
