@@ -5,7 +5,7 @@ import { useEffect, useState, type FC } from 'react'
 
 import { defaultProject, getState, useStore, type ExposureMode, type FocusMode } from '../state/store'
 import { runtime } from '../state/runtime'
-import { BODIES, FRAME_RATES, RESOLUTIONS, SHUTTER_ANGLES, getBody } from '../lib/bodies'
+import { FRAME_RATES, RESOLUTIONS, SHUTTER_ANGLES, getBody } from '../lib/bodies'
 import { getLens } from '../lib/lenses'
 import { RIGS, getRig } from '../sim/rigs'
 import { LOG_FORMATS } from '../lib/color'
@@ -18,7 +18,7 @@ import { dofLimits, fmtDist } from '../lib/optics'
 import { Vector3 } from 'three'
 import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { CameraThumb, LensThumb } from './LensModel'
-import { lookNote, mountBody } from './CameraLibrary'
+import { lookNote } from './CameraLibrary'
 import { Live, useLive, useUi } from './live'
 import { SPECIES, flockSizeRange, type PlacedLife } from '../sim/traffic'
 import { AIRCRAFT_TYPES, cancelPlacing, startPlacing } from './lifePlacement'
@@ -160,12 +160,9 @@ const CameraTab: FC = () => {
           <span>{body.sensorWidth}×{body.sensorHeight} mm · {body.dynamicRange} stops · base ISO {body.baseISO}</span>
         </div>
       </div>
-      <Section title="Body">
-        <Row label="Camera">
-          <Select value={body.id} onChange={mountBody} options={BODIES.filter(b => b.legacy !== true || b.id === body.id).map(b => ({ value: b.id, label: b.name }))} />
-        </Row>
-        <div className="btnrow"><button onClick={() => getState().setUI({ cameraLibrary: true })}>Camera Library</button></div>
-      </Section>
+      <div className="btnrow">
+        <button className="primary" onClick={() => getState().setUI({ cameraLibrary: true })}>Camera Library</button>
+      </div>
       <Section title="Exposure">
         <Segmented value={p.exposureMode} onChange={m => set(() => ({ exposureMode: m as ExposureMode }))} options={[
           { value: 'auto', label: 'Auto', title: 'Program auto: aperture, ISO and shutter chosen for you' },
