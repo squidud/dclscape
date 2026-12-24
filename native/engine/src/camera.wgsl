@@ -24,7 +24,7 @@ struct CamU {
   g2: vec4<f32>,
   // x grain, y grainSize, z sharpen, w time
   b0: vec4<f32>,
-  // x dynamicRange, y mode (0 display, 1 log), z curve, w transform (0 agx, 1 aces, 2 soft)
+  // x dynamicRange, y mode (0 display, 1 log), z curve, w transform (0 agx, 1 aces, 2 soft, 3 the camera's own colour)
   b1: vec4<f32>,
   // x medium, y srgb out, z width, w height
   b2: vec4<f32>,
@@ -32,6 +32,8 @@ struct CamU {
   b3: vec4<f32>,
   // x 4:2:0 chroma, y punch, z macroblock size (px)
   b4: vec4<f32>,
+  // a real camera's own colour (src/lib/looks.ts packLook), for transform 3
+  look: array<vec4<f32>, 18>,
 }
 
 @group(0) @binding(0) var<uniform> cu: CamU;
@@ -166,8 +168,61 @@ fn AgXToneMapping(color_in: vec3<f32>) -> vec3<f32> {
   color = LINEAR_REC2020_TO_LINEAR_SRGB * color;
   return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
 }
+// --- a real camera's own colour (src/lib/looks.ts) ---
+fn lookKnot(i: i32) -> f32 { return cu.look[3 + i / 4][i % 4]; }
+fn lookStop(i: i32) -> f32 {
+  if (i == 0) { return -9.0; }
+  if (i == 1) { return -7.0; }
+  if (i == 11) { return 4.5; }
+  return f32(i) - 7.5;
+}
+fn lookSlope(i: i32) -> f32 {
+  if (i == 0) { return (lookKnot(1) - lookKnot(0)) / (lookStop(1) - lookStop(0)); }
+  if (i == 11) { return (lookKnot(11) - lookKnot(10)) / (lookStop(11) - lookStop(10)); }
+  let a = lookStop(i) - lookStop(i - 1);
+  let b = lookStop(i + 1) - lookStop(i);
+  return ((lookKnot(i) - lookKnot(i - 1)) / a * b + (lookKnot(i + 1) - lookKnot(i)) / b * a) / (a + b);
+}
+fn lookCurve(v: f32) -> f32 {
+  let x = clamp(log2(max(v, 1e-6) / 0.18), -9.0, 4.5);
+  var i = min(9, i32(floor(x + 5.5)) + 2);
+  if (x < -5.5) { i = 1; }
+  if (x < -7.0) { i = 0; }
+  if (x >= 2.5) { i = 10; }
+  let h = lookStop(i + 1) - lookStop(i);
+  let t = (x - lookStop(i)) / h;
+  let t2 = t * t;
+  let t3 = t2 * t;
+  var s = (2.0 * t3 - 3.0 * t2 + 1.0) * lookKnot(i) + (t3 - 2.0 * t2 + t) * h * lookSlope(i)
+          + (3.0 * t2 - 2.0 * t3) * lookKnot(i + 1) + (t3 - t2) * h * lookSlope(i + 1);
+  s = clamp(s, 0.0, 1.0);
+  return select(pow((s + 0.055) / 1.055, 2.4), s / 12.92, s <= 0.04045);
+}
+fn cameraLook(c: vec3<f32>) -> vec3<f32> {
+  let m = max(vec3<f32>(dot(cu.look[0].xyz, c), dot(cu.look[1].xyz, c), dot(cu.look[2].xyz, c)), vec3<f32>(0.0));
+  let o = vec3<f32>(lookCurve(m.r), lookCurve(m.g), lookCurve(m.b));
+  var e = pow(max(vec3<f32>(dot(o, vec3<f32>(0.4122214708, 0.5363325363, 0.0514459929)), dot(o, vec3<f32>(0.2119034982, 0.6806995451, 0.1073969566)), dot(o, vec3<f32>(0.0883024619, 0.2817188376, 0.6299787005))), vec3<f32>(0.0)), vec3<f32>(1.0 / 3.0));
+  let L = vec3<f32>(dot(e, vec3<f32>(0.2104542553, 0.793617785, -0.0040720468)), dot(e, vec3<f32>(1.9779984951, -2.428592205, 0.4505937099)), dot(e, vec3<f32>(0.0259040371, 0.7827717662, -0.808675766)));
+  let C = length(L.yz);
+  if (C < 1e-5) { return o; }
+  var a = atan2(L.z, L.y);
+  let h = a / 6.28318530718 * 12.0;
+  let hf = floor(h);
+  var f = h - hf;
+  f = f * f * (3.0 - 2.0 * f);
+  let k = i32(hf + 24.0) % 12;
+  let v = mix(cu.look[6 + k].xyz, cu.look[6 + (k + 1) % 12].xyz, f);
+  let w = clamp(C / 0.04, 0.0, 1.0);
+  a += v.x * w;
+  let C2 = C * exp(v.y * w);
+  let q = vec3<f32>(L.x + v.z * C, C2 * cos(a), C2 * sin(a));
+  e = vec3<f32>(q.x + 0.3963377774 * q.y + 0.2158037573 * q.z, q.x - 0.1055613458 * q.y - 0.0638541728 * q.z, q.x - 0.0894841775 * q.y - 1.291485548 * q.z);
+  e = e * e * e;
+  return clamp(vec3<f32>(dot(e, vec3<f32>(4.0767416621, -3.3077115913, 0.2309699292)), dot(e, vec3<f32>(-1.2684380046, 2.6097574011, -0.3413193965)), dot(e, vec3<f32>(-0.0041960863, -0.7034186147, 1.707614701))), vec3<f32>(0.0), vec3<f32>(1.0));
+}
 fn toDisplay(c: vec3<f32>) -> vec3<f32> {
   let t = i32(cu.b1.w);
+  if (t == 3) { return cameraLook(c); }
   if (t == 0) { return AgXToneMapping(c); }
   if (t == 1) { return ACESFilmicToneMapping(c); }
   return clamp(softFilmic(c * 1.2), vec3<f32>(0.0), vec3<f32>(1.0));

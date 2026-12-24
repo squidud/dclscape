@@ -116,6 +116,7 @@ pub struct AtmosFrame {
     pub shadow: Option<ShadowFrame>,
     /// fallen snow (0 none .. 1 deep) and this render's radians per pixel
     pub snow: f64,
+    pub bounce: [f64; 2],
     pub px_angle: f64,
     /// lightning per sub-frame (index clamped): world direction to the flash, ground lux,
     /// sky glow cd/m^2, sky fill cd/m^2, cdUnits
@@ -195,6 +196,7 @@ pub struct CameraFrame {
     pub mode: u32,
     pub curve: u32,
     pub transform: u32,
+    pub look: Vec<f32>,
     /// column-major 3x3
     pub gamut: [f64; 9],
     pub grain: f64,
@@ -224,6 +226,7 @@ struct CamU {
     b2: [f32; 4],
     b3: [f32; 4],
     b4: [f32; 4],
+    look: [[f32; 4]; 18],
 }
 
 const CAMERA_SHADER: &str = include_str!("camera.wgsl");
@@ -1021,6 +1024,7 @@ impl Gpu {
                 let native = if k.comp > 0.7 { 1280.0 } else if k.comp > 0.4 { 1920.0 } else { 3840.0 };
                 [k.c420 as f32, k.punch as f32, (8.0 * w / native).round().max(4.0), 0.0]
             }),
+            look: std::array::from_fn(|i| std::array::from_fn(|k| c.look.get(i * 4 + k).copied().unwrap_or(0.0))),
         };
         self.queue.write_buffer(&self.cam_ubuf, 0, bytemuck::bytes_of(&u));
         let smp = self.device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
@@ -1182,7 +1186,7 @@ impl Gpu {
             // light shafts: at least 16 marches per frame between the sub-frames (one alone is grainy;
             // the app smooths them over time)
             cloud: [slice as f32, (16.0 * weight).ceil().clamp(1.0, 16.0), 0.0, 0.0],
-            snow: [a.snow as f32, a.px_angle as f32, 0.0, 0.0],
+            snow: [a.snow as f32, a.px_angle as f32, a.bounce[0] as f32, a.bounce[1] as f32],
             snow0: f4(snow_enu[0], 0.0),
             snow1: f4(snow_enu[1], 0.0),
             snow2: f4(snow_enu[2], 0.0),

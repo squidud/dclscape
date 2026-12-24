@@ -11,7 +11,7 @@ import { DataUtils, Matrix3, Matrix4, type PerspectiveCamera } from 'three'
 import { runtime } from '../state/runtime'
 import { getState } from '../state/store'
 import { isTauri } from '../lib/native'
-import { passRefs, shadowRef } from './Effects'
+import { bounceOf, passRefs, shadowRef } from './Effects'
 import { captureTraffic, captureVehicleEnv, takeTrafficLibrary } from './nativeTraffic'
 
 type Num3 = [number, number, number]
@@ -163,6 +163,7 @@ export function atmosphereOf(time: number, fps: number): Any {
     lightning: lightningOf(time, fps), precip: precipOf(),
     // fallen snow (Snow Cover): the engine has had it since 0.6.9, but it was never sent (2026-12-18)
     snow: Math.max(0, Math.min(1, runtime.values.snowCover ?? 0)),
+    bounce: bounceOf(runtime.values),
   }
 }
 
@@ -286,7 +287,7 @@ export async function lookOf(time: number, up: EngineUploads): Promise<Any> {
   const e = runtime.camera!.projectionMatrix.elements
   return {
     exposure: P.exposure, wbGains: P.wbGains.toArray(), distortion: P.distortion, mumps: P.mumps, lensFill: P.lensFill, ca: P.ca, vignette: P.vignette, lensContrast: P.lensContrast,
-    halation: P.halation, diffBlur: P.diffBlur, rsSkew: P.rsSkew.toArray(), mode: 0, curve: P.curve, transform: P.transform, gamut: Array.from(P.gamut.elements),
+    halation: P.halation, diffBlur: P.diffBlur, rsSkew: P.rsSkew.toArray(), mode: 0, curve: P.curve, transform: P.transform, look: P.transform === 3 ? Array.from(P.look) : [], gamut: Array.from(P.gamut.elements),
     codec: P.codec?.on === true ? { comp: P.codec.comp, nr: P.codec.nr, sharp: P.codec.sharp, c420: Number(P.codec.c420), punch: P.codec.punch } : null,
     grain: P.grain, sharpen: P.sharpen, dynamicRange: P.dynamicRange, medium: P.medium, time,
     dof: {

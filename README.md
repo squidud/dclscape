@@ -141,6 +141,12 @@ DCLScape finds the windows on buildings in the view with a small model that runs
 
 The model was made from the City of Melbourne 3D Textured Mesh 2018 (City of Melbourne, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) and the 3D Photo-realistic Model of Kowloon (Planning Department, Hong Kong SAR Government, through [DATA.GOV.HK](https://data.gov.hk/)), with [DINOv3](https://ai.meta.com/dinov3/) by Meta. The model files come under the [DINOv3 License](public/glass/LICENSE-DINOv3.md).
 
+## Cameras and lenses
+
+Cameras and lenses are modelled on real ones. Sizes, stops and focal lengths are published figures. Where the app says so, colour was measured by comparing a camera's raw file with the picture it saved itself, using public-domain samples from [raw.pixls.us](https://raw.pixls.us). Some lens distortion comes from [Lensfun](https://lensfun.github.io/) ([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)). Everything else, such as flare and bokeh character, is an estimate.
+
+Product names are trademarks of their owners and only say what is simulated. DCLScape is not affiliated with or endorsed by any camera or lens maker, and contains none of their files.
+
 ## Using your images and videos
 
 DCLScape is not affiliated with or endorsed by Google Maps, Cesium, or other tile providers. Your use of their content is subject to the [Google Maps terms](https://maps.google.com/help/terms_maps/), [Google Privacy Policy](https://policies.google.com/privacy), [Map Tiles policies](https://developers.google.com/maps/documentation/tile/policies) and, if you use ion, the [Cesium ion terms](https://cesium.com/legal/terms-of-service/).

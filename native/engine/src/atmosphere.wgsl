@@ -1133,6 +1133,10 @@ struct LightOut {
       let mu_s = dot(pos, sun) / r;
       let sky_irr = GetIrradiance(r, mu_s) * (1.0 + dot(normal, pos) / r) * 0.5 * SKY_L;
       var sun_irr = SOLAR_IRRADIANCE * GetTransmittanceToSun(r, mu_s) * max(dot(normal, sun), 0.0) * SUN_L;
+      // the light the sunlit ground throws back (the app's atmospherePatch.ts DCL_BOUNCE)
+      let up = pos / r;
+      let ground_e = SOLAR_IRRADIANCE * GetTransmittanceToSun(r, mu_s) * max(mu_s, 0.0) * SUN_L * at.snow.w + GetIrradiance(r, mu_s) * SKY_L;
+      let bounce = ground_e * mix(vec3<f32>(0.2, 0.185, 0.165), vec3<f32>(0.75), clamp(at.snow.x, 0.0, 1.0)) * (at.snow.z * 0.5 * (1.0 - dot(normalize(normal), up)));
       // cast shadows: the receiver in view space before the geometric-error correction, the G-buffer normal
       if (at.sh.w > 0.0) { sun_irr *= dcl_sun_visibility(rel, nn.xyz, dot(normalize(normal), sun)); }
       // ground cloud shadows (the AP effect's HAS_SHADOW, PCF radius from the pixel size of a shadow texel)
@@ -1142,7 +1146,7 @@ struct LightOut {
         let radius = clamp(0.0 + (size - 10.0) / 40.0 * cu.shf.w, 0.0, cu.shf.w);
         sun_irr *= clouds_ground_transmittance(pos, rel, c_stbn(frag, i32(at.cloud.x)), frag, radius);
       }
-      radiance = diffuse * (sun_irr + sky_irr);
+      radiance = diffuse * (sun_irr + sky_irr + bounce);
     } else {
       radiance = albedo;
     }

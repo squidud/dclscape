@@ -14,6 +14,7 @@ import { TopBar } from './ui/TopBar'
 import { Hud } from './ui/Hud'
 import { ViewportToolbar } from './ui/ViewportToolbar'
 import { LensEditor } from './ui/LensEditor'
+import { CameraLibrary } from './ui/CameraLibrary'
 import { ExportDialog } from './ui/ExportDialog'
 import { getState, useStore } from './state/store'
 import { runtime } from './state/runtime'
@@ -23,6 +24,7 @@ import { Tutorial } from './ui/Tutorial'
 
 const App: FC = () => {
   const lensEditor = useStore(s => s.ui.lensEditor)
+  const cameraLibrary = useStore(s => s.ui.cameraLibrary)
   const exportOpen = useStore(s => s.ui.exportOpen)
   const [sizes, setSizes] = usePanelSizes()
   const [tourOpen, setTourOpen] = useState(() => {
@@ -155,6 +157,7 @@ const App: FC = () => {
         <RightPanel />
       </div>
       {lensEditor && <LensEditor />}
+      {cameraLibrary && <CameraLibrary />}
       {exportOpen && <ExportDialog />}
       {tourOpen && <Onboarding onClose={closeTour} onTutorial={startTutorial} />}
       {tutorialOpen && <Tutorial onClose={() => setTutorialOpen(false)} />}

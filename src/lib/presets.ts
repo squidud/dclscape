@@ -178,7 +178,7 @@ const CAMERA_PRESETS: QuickPreset[] = [
       const route = Array.from({ length: 6 }, (_, i) => (i === 0 ? s : polar(r, a0 + (arc * i) / 5, s.z)))
       const focal = frameFocal(len3(s), HELI_SENSOR, 220, 60, 300)
       return move(fly(ctx, { route, craft, duration: ctx.duration, aim: fromLook(ctx, ctx.duration, () => SUBJECT), seed: 31 }), `${Math.round(focal)} mm`, {
-        project: { lensId: 'heli-zoom', bodyId: 'heli-s35', rigId: 'heli-gimbal' }, values: { focal },
+        project: { lensId: 'fujinon-25-300', bodyId: 'red-komodo', rigId: 'heli-gimbal' }, values: { focal },
       })
     },
   },
@@ -293,7 +293,7 @@ const CAMERA_PRESETS: QuickPreset[] = [
       const { ext, note } = sized(ctx, DRONE, Math.min(0.6, 1 - 24 / f0) * d)
       const res = fly(ctx, { route: [s, add(s, unit(s), -ext / 2), add(s, unit(s), -ext)], craft: DRONE, duration: ctx.duration, aim: fromLook(ctx, ctx.duration, () => SUBJECT), seed: 11 })
       res.tracks.focal = focalByDistance(ctx, res.tracks, f0, 24, 290)
-      return move(res, note, { project: { lensId: 'optimo-24-290' } })
+      return move(res, note, { project: { lensId: 'angenieux-24-290' } })
     },
   },
   // --- Pass & Track -------------------------------------------------------------
@@ -392,7 +392,7 @@ const CAMERA_PRESETS: QuickPreset[] = [
       const route = Array.from({ length: 8 }, (_, i) => { const t = i / 7; return i === 0 ? s : polar(R * (1 - dip * Math.sin(Math.PI * t)), a0 + sweep * t, z) })
       const focal = frameFocal(Math.hypot(R, z), HELI_SENSOR, 300, 25, 300)
       return move(fly(ctx, { route, craft: HELI_TELE, duration: ctx.duration, rest: false, seed: 13, rate: 3, aim: fromLook(ctx, ctx.duration, () => SUBJECT) }), `${Math.round(sweep)}° pass at ${Math.round(focal)} mm`, {
-        project: { bodyId: 'heli-s35', lensId: 'heli-zoom', rigId: 'heli-gimbal' }, values: { focal },
+        project: { bodyId: 'red-komodo', lensId: 'fujinon-25-300', rigId: 'heli-gimbal' }, values: { focal },
       })
     },
   },
@@ -405,7 +405,7 @@ const CAMERA_PRESETS: QuickPreset[] = [
       const f0 = frameFocal(d, HELI_SENSOR, 300, 40, 300)
       const res = fly(ctx, { route: [s, add(s, unit(s), -ext / 2), add(s, unit(s), -ext)], craft: HELI_TELE, duration: ctx.duration, rest: false, seed: 17, rate: 3, aim: fromLook(ctx, ctx.duration, () => SUBJECT) })
       res.tracks.focal = focalByDistance(ctx, res.tracks, f0, 25, 300, 1.25)
-      return move(res, note, { project: { bodyId: 'heli-s35', lensId: 'heli-zoom', rigId: 'heli-gimbal' } })
+      return move(res, note, { project: { bodyId: 'red-komodo', lensId: 'fujinon-25-300', rigId: 'heli-gimbal' } })
     },
   },
   {
@@ -426,7 +426,7 @@ const CAMERA_PRESETS: QuickPreset[] = [
         aim: fromLook(ctx, D, (_u, _pos, vel) => (Math.hypot(vel.x, vel.y, vel.z) < 0.5
           ? anglesTo(s, route[1])
           : { heading: Math.atan2(vel.x, vel.y) / DEGR, pitch: Math.atan2(vel.z, Math.hypot(vel.x, vel.y) + 1e-3) / DEGR })),
-      }), rH > c + 1 ? 'dives at the point it can reach, short of the subject' : undefined, { project: { bodyId: 'fpv-action', lensId: 'fpv-wide', rigId: 'fpv-freestyle' }, values: { focal: 2.7 } })
+      }), rH > c + 1 ? 'dives at the point it can reach, short of the subject' : undefined, { project: { bodyId: 'gopro-hero11', lensId: 'gopro-hero11-wide', rigId: 'fpv-freestyle' }, values: { focal: 2.7 } })
     },
   },
 ]
@@ -461,16 +461,16 @@ export const QUICK_PRESETS: QuickPreset[] = [
   { id: 'rainy', name: 'Rain', category: 'Time & Weather', description: 'Overcast with steady rain streaks and wet haze.', build: () => ({ project: { cloudType: 'stratus' }, values: { coverage: 0.95, rain: 0.6, snow: 0, haze: 0.5, wind: 0.5 } }) },
   { id: 'cirrus', name: 'High Cirrus', category: 'Time & Weather', description: 'Clear lower sky with wispy high-altitude cloud.', build: () => ({ project: { cloudType: 'cirrus' }, values: { coverage: 0.5, haze: 0.1 } }) },
   // --- Looks ----------------------------------------------------------------
-  { id: 'lookFilmNews', name: '1960s B&W News Helicopter', category: 'Look', description: '16 mm monochrome film, an open-door mount, and a 4:3 frame.', build: () => ({ project: { bodyId: 'film-16-bw', lensId: 'vintage-16-zoom', rigId: 'heli-door', fps: 24, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 1.4, bloom: 0.35 }, values: { focal: 25, iso: 160, shake: 1, tstop: 5.6 } }) },
+  { id: 'lookFilmNews', name: '1960s B&W News Helicopter', category: 'Look', description: '16 mm monochrome film, an open-door mount, and a 4:3 frame.', build: () => ({ project: { bodyId: 'film-16-bw', lensId: 'angenieux-12-120', rigId: 'heli-door', fps: 24, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 1.4, bloom: 0.35 }, values: { focal: 25, iso: 160, shake: 1, tstop: 5.6 } }) },
   { id: 'lookTape', name: '1980s Composite Tape Camcorder', category: 'Look', description: 'Soft luma, delayed color, tape noise, and a 4:3 frame.', build: () => ({ project: { bodyId: 'tape-composite', lensId: 'camcorder-zoom', rigId: 'heli-door', fps: 29.97, resolutionId: 'sd43', displayTransform: 'filmic-soft', grain: 0.25, bloom: 0.25 }, values: { focal: 6, iso: 100, shake: 0.85 } }) },
-  { id: 'lookEng', name: '2009 HD News Helicopter', category: 'Look', description: '1080i broadcast video from a 2/3" 3-CCD news camera on a stabilized helicopter mount: crisp, edge-enhanced, combing on motion, CCD smear from the sun.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'eng-servo-zoom', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'hd', displayTransform: 'filmic-soft', grain: 0.3, bloom: 0.25 }, values: { focal: 30, iso: 320, shake: 0.75 } }) },
-  { id: 'lookSdHeli', name: '2000s SD Broadcast Helicopter', category: 'Look', description: 'Gyro-stabilized ball on a news helicopter: long 2/3" servo zoom, interlaced SD, warm broadcast color.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'eng-servo-zoom', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'sd43', displayTransform: 'aces', grain: 0.2, bloom: 0.3 }, values: { focal: 90, iso: 320, shake: 0.5, kelvin: 5200 } }) },
-  { id: 'lookBlockbuster', name: 'Blockbuster Anamorphic', category: 'Look', description: '2x anamorphic, blue streak flares, 2.39 scope, cine drone.', build: () => ({ project: { bodyId: 'cinema-s35-43', lensId: 'ana-c40', resolutionId: 'scope4k', rigId: 'cine-octo', grain: 0.4, bloom: 0.6 }, values: { focal: 40 } }) },
-  { id: 'lookDoc', name: 'Documentary Drone', category: 'Look', description: 'Pro drone 4/3, clean and natural, UHD.', build: () => ({ project: { bodyId: 'pro-drone', lensId: 'drone-43-24', resolutionId: 'uhd', rigId: 'gimbal-pro', displayTransform: 'agx', grain: 0.3, bloom: 0.4 }, values: { focal: 12.3 } }) },
-  { id: 'lookVintage', name: '70s Vintage', category: 'Look', description: 'Low-contrast glass, warm flares, heavy grain, heli door shake.', build: () => ({ project: { bodyId: 'heli-s35', lensId: 'super-speed-25', rigId: 'heli-door', displayTransform: 'filmic-soft', grain: 1.2, bloom: 0.9 }, values: { focal: 25, kelvin: 4800 } }) },
-  { id: 'lookNatGeo', name: 'Wildlife Heli Tele', category: 'Look', description: 'Long zoom on a stabilised heli gimbal, compressed and calm.', build: () => ({ project: { bodyId: 'heli-ff', lensId: 'optimo-24-290', rigId: 'heli-gimbal', grain: 0.3 }, values: { focal: 200 } }) },
-  { id: 'lookFPV', name: 'Raw FPV', category: 'Look', description: 'Action-cam fisheye, unstabilised freestyle shake, punchy.', build: () => ({ project: { bodyId: 'fpv-action', lensId: 'fpv-wide', rigId: 'fpv-freestyle', displayTransform: 'aces', grain: 0.6 }, values: { focal: 2.7 } }) },
-  { id: 'lookAmber', name: 'Amber Anamorphic', category: 'Look', description: '1.8x anamorphic with amber streaks and golden halation.', build: () => ({ project: { bodyId: 'cine-drone', lensId: 'ana-orion-1-8', resolutionId: 'scope4k', rigId: 'cine-octo' }, values: { focal: 32 } }) },
+  { id: 'lookEng', name: '2009 HD News Helicopter', category: 'Look', description: '1080i broadcast video from a 2/3" 3-CCD news camera on a stabilized helicopter mount: crisp, edge-enhanced, combing on motion, CCD smear from the sun.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'canon-j14', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'hd', displayTransform: 'filmic-soft', grain: 0.3, bloom: 0.25 }, values: { focal: 30, iso: 320, shake: 0.75 } }) },
+  { id: 'lookSdHeli', name: '2000s SD Broadcast Helicopter', category: 'Look', description: 'Gyro-stabilized ball on a news helicopter: long 2/3" servo zoom, interlaced SD, warm broadcast color.', build: () => ({ project: { bodyId: 'eng-interlaced', lensId: 'canon-j14', rigId: 'heli-gimbal', fps: 29.97, resolutionId: 'sd43', displayTransform: 'aces', grain: 0.2, bloom: 0.3 }, values: { focal: 90, iso: 320, shake: 0.5, kelvin: 5200 } }) },
+  { id: 'lookBlockbuster', name: 'Blockbuster Anamorphic', category: 'Look', description: '2x anamorphic, blue streak flares, 2.39 scope, ARRI ALEXA 35.', build: () => ({ project: { bodyId: 'arri-alexa35', lensId: 'panavision-c40', resolutionId: 'scope4k', rigId: 'cine-octo', grain: 0.4, bloom: 0.6 }, values: { focal: 40 } }) },
+  { id: 'lookDoc', name: 'Documentary Drone', category: 'Look', description: 'DJI Mavic 3 Pro with its own colour, UHD.', build: () => ({ project: { bodyId: 'dji-mavic3-pro', lensId: 'dji-mavic3-24', resolutionId: 'uhd', rigId: 'gimbal-pro', displayTransform: 'camera', grain: 0.3, bloom: 0.4 }, values: { focal: 12.3 } }) },
+  { id: 'lookVintage', name: '70s Vintage', category: 'Look', description: 'Low-contrast glass, warm flares, heavy grain, heli door shake.', build: () => ({ project: { bodyId: 'red-komodo', lensId: 'zeiss-super-speed-25', rigId: 'heli-door', displayTransform: 'filmic-soft', grain: 1.2, bloom: 0.9 }, values: { focal: 25, kelvin: 4800 } }) },
+  { id: 'lookNatGeo', name: 'Wildlife Heli Tele', category: 'Look', description: 'Long zoom on a stabilised heli gimbal, compressed and calm.', build: () => ({ project: { bodyId: 'arri-mini-lf', lensId: 'angenieux-24-290', rigId: 'heli-gimbal', grain: 0.3 }, values: { focal: 200 } }) },
+  { id: 'lookFPV', name: 'Raw FPV', category: 'Look', description: 'GoPro fisheye, unstabilised freestyle shake, punchy.', build: () => ({ project: { bodyId: 'gopro-hero11', lensId: 'gopro-hero11-wide', rigId: 'fpv-freestyle', displayTransform: 'camera', grain: 0.6 }, values: { focal: 2.7 } }) },
+  { id: 'lookAmber', name: 'Amber Anamorphic', category: 'Look', description: '1.8x anamorphic with amber streaks and golden halation.', build: () => ({ project: { bodyId: 'dji-inspire3', lensId: 'ana-orion-1-8', resolutionId: 'scope4k', rigId: 'cine-octo' }, values: { focal: 32 } }) },
 ]
 
 export const PRESET_CATEGORIES: PresetCategory[] = [...CAMERA_CATEGORIES, 'Time & Weather', 'Look']

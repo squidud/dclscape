@@ -7,7 +7,7 @@
 //   GlarePass.)  In export this stage is accumulated across sub-frames for true
 //   shutter-angle motion blur.
 // Stage B (encode): sensor grain, sharpening, then either a display
-//   transform (AgX / ACES / soft filmic -> sRGB) or a camera log encoding.
+//   transform (AgX / ACES / soft filmic / a real camera's own colour -> sRGB) or a camera log encoding.
 
 import { Pass } from 'postprocessing'
 import {
@@ -144,7 +144,8 @@ uniform float peakScale; // delivery pixels per preview pixel
 uniform vec2 texelSize;
 uniform int mode; // 0 display, 1 log
 uniform int curve;
-uniform int transform; // 0 agx, 1 aces, 2 soft
+uniform int transform; // 0 agx, 1 aces, 2 soft, 3 the camera's own colour
+uniform vec4 look[18];
 uniform mat3 gamut;
 uniform float grain;
 uniform float grainSize;
@@ -201,7 +202,49 @@ vec3 falseColour(float stops) {
   return vec3(1.0, 0.1, 0.1);
 }
 float lumA(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+// --- a real camera's own colour (src/lib/looks.ts) ---
+float lookKnot(int i) { return look[3 + i / 4][i - (i / 4) * 4]; }
+float lookStop(int i) { return i == 0 ? -9.0 : i == 1 ? -7.0 : i == 11 ? 4.5 : float(i) - 7.5; }
+float lookSlope(int i) {
+  if (i == 0) return (lookKnot(1) - lookKnot(0)) / (lookStop(1) - lookStop(0));
+  if (i == 11) return (lookKnot(11) - lookKnot(10)) / (lookStop(11) - lookStop(10));
+  float a = lookStop(i) - lookStop(i - 1), b = lookStop(i + 1) - lookStop(i);
+  return ((lookKnot(i) - lookKnot(i - 1)) / a * b + (lookKnot(i + 1) - lookKnot(i)) / b * a) / (a + b);
+}
+float lookCurve(float v) {
+  float x = clamp(log2(max(v, 1e-6) / 0.18), -9.0, 4.5);
+  int i = x < -7.0 ? 0 : x >= 2.5 ? 10 : min(9, int(floor(x + 5.5)) + 2);
+  if (x >= -7.0 && x < -5.5) i = 1;
+  float h = lookStop(i + 1) - lookStop(i), t = (x - lookStop(i)) / h;
+  float t2 = t * t, t3 = t2 * t;
+  float s = (2.0 * t3 - 3.0 * t2 + 1.0) * lookKnot(i) + (t3 - 2.0 * t2 + t) * h * lookSlope(i)
+          + (3.0 * t2 - 2.0 * t3) * lookKnot(i + 1) + (t3 - t2) * h * lookSlope(i + 1);
+  s = clamp(s, 0.0, 1.0);
+  return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4);
+}
+vec3 cameraLook(vec3 c) {
+  vec3 m = max(vec3(dot(look[0].xyz, c), dot(look[1].xyz, c), dot(look[2].xyz, c)), 0.0);
+  vec3 o = vec3(lookCurve(m.r), lookCurve(m.g), lookCurve(m.b));
+  vec3 e = pow(max(vec3(dot(o, vec3(0.4122214708, 0.5363325363, 0.0514459929)), dot(o, vec3(0.2119034982, 0.6806995451, 0.1073969566)), dot(o, vec3(0.0883024619, 0.2817188376, 0.6299787005))), 0.0), vec3(1.0 / 3.0));
+  vec3 L = vec3(dot(e, vec3(0.2104542553, 0.793617785, -0.0040720468)), dot(e, vec3(1.9779984951, -2.428592205, 0.4505937099)), dot(e, vec3(0.0259040371, 0.7827717662, -0.808675766)));
+  float C = length(L.yz);
+  if (C < 1e-5) return o;
+  float a = atan(L.z, L.y);
+  float h = a / 6.28318530718 * 12.0;
+  float hf = floor(h), f = h - hf;
+  f = f * f * (3.0 - 2.0 * f);
+  int k = int(mod(hf + 24.0, 12.0));
+  vec3 v = mix(look[6 + k].xyz, look[6 + (k == 11 ? 0 : k + 1)].xyz, f);
+  float w = clamp(C / 0.04, 0.0, 1.0);
+  a += v.x * w;
+  float C2 = C * exp(v.y * w);
+  vec3 q = vec3(L.x + v.z * C, C2 * cos(a), C2 * sin(a));
+  e = vec3(q.x + 0.3963377774 * q.y + 0.2158037573 * q.z, q.x - 0.1055613458 * q.y - 0.0638541728 * q.z, q.x - 0.0894841775 * q.y - 1.291485548 * q.z);
+  e = e * e * e;
+  return clamp(vec3(dot(e, vec3(4.0767416621, -3.3077115913, 0.2309699292)), dot(e, vec3(-1.2684380046, 2.6097574011, -0.3413193965)), dot(e, vec3(-0.0041960863, -0.7034186147, 1.707614701))), 0.0, 1.0);
+}
 vec3 toDisplay(vec3 c) {
+  if (transform == 3) return cameraLook(c);
   if (transform == 0) return AgXToneMapping(c);
   if (transform == 1) return ACESFilmicToneMapping(c);
   return clamp(softFilmic(c * 1.2), 0.0, 1.0);
@@ -455,6 +498,8 @@ export interface CameraPassParams {
   mode: 0 | 1
   curve: number
   transform: number
+  /** the camera's own colour, packed (looks.ts packLook), for transform 3 */
+  look: Float32Array
   gamut: Matrix3
   grain: number
   sharpen: number
@@ -491,7 +536,7 @@ export class CameraPass extends Pass {
     this.params = {
       exposure: 10, wbGains: new Vector3(1, 1, 1), distortion: 0, mumps: 0, lensFill: 1, ca: 0, vignette: 0, lensContrast: 0, halation: 0,
       diffBlur: 0, rsSkew: new Vector2(), rain: 0, snow: 0, wind: 0, time: 0,
-      mode: 0, curve: 1, transform: 0, gamut: new Matrix3(), grain: 0, sharpen: 0, dynamicRange: 13, raw: false, overlay: 0, medium: 0, fieldParity: -1, fieldLines: 0, codec: { on: false, comp: 0, nr: 0, sharp: 0, c420: false, punch: 0, block: 8 },
+      mode: 0, curve: 1, transform: 0, look: new Float32Array(72), gamut: new Matrix3(), grain: 0, sharpen: 0, dynamicRange: 13, raw: false, overlay: 0, medium: 0, fieldParity: -1, fieldLines: 0, codec: { on: false, comp: 0, nr: 0, sharp: 0, c420: false, punch: 0, block: 8 },
     }
     const uA: Record<string, Uniform> = { inputBuffer: new Uniform(null), weight: new Uniform(1), aspect: new Uniform(1.77), texelA: new Uniform(new Vector2()) }
     for (const [k, v] of Object.entries(this.params)) if (!(k in uA)) uA[k] = new Uniform(typeof v === 'boolean' ? (v ? 1 : 0) : v)
@@ -502,7 +547,7 @@ export class CameraPass extends Pass {
       uniforms: {
         accumBuffer: new Uniform(this.tempTarget.texture), prevBuffer: new Uniform(this.prevTarget.texture), interlace: new Uniform(0), focusBuffer: new Uniform(null), peakOptics: new Uniform(new Vector4()), peakFill: new Uniform(1), peakSkew: new Uniform(new Vector2()), peakScale: new Uniform(1), medium: new Uniform(0),
         texelSize: new Uniform(new Vector2()), mode: new Uniform(0), curve: new Uniform(1),
-        transform: new Uniform(0), gamut: new Uniform(new Matrix3()), grain: new Uniform(0), grainSize: new Uniform(1), sharpen: new Uniform(0),
+        transform: new Uniform(0), look: new Uniform(this.params.look), gamut: new Uniform(new Matrix3()), grain: new Uniform(0), grainSize: new Uniform(1), sharpen: new Uniform(0),
         time: new Uniform(0), dynamicRange: new Uniform(13), srgbOut: new Uniform(true), toneMappingExposure: new Uniform(1), rawB: new Uniform(0), overlay: new Uniform(0), codecOn: new Uniform(0), codecComp: new Uniform(0), codecNR: new Uniform(0), codecSharp: new Uniform(0), codec420: new Uniform(0), codecPunch: new Uniform(0), codecBlock: new Uniform(8), exposureRef: new Uniform(1),
       },
       depthTest: false, depthWrite: false, blending: NoBlending,
@@ -532,6 +577,7 @@ export class CameraPass extends Pass {
     uB.mode.value = p.mode
     uB.curve.value = p.curve
     uB.transform.value = p.transform
+    uB.look.value = p.look
     uB.gamut.value = p.gamut
     uB.grain.value = p.grain
     uB.sharpen.value = p.sharpen

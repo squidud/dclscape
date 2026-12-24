@@ -17,7 +17,8 @@ import { geoToECEF, readPose } from '../lib/geo'
 import { dofLimits, fmtDist } from '../lib/optics'
 import { Vector3 } from 'three'
 import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
-import { LensThumb } from './LensModel'
+import { CameraThumb, LensThumb } from './LensModel'
+import { lookNote, mountBody } from './CameraLibrary'
 import { Live, useLive, useUi } from './live'
 import { SPECIES, flockSizeRange, type PlacedLife } from '../sim/traffic'
 import { AIRCRAFT_TYPES, cancelPlacing, startPlacing } from './lifePlacement'
@@ -152,14 +153,18 @@ const CameraTab: FC = () => {
   const zoom = lens.focalMax > lens.focalMin
   return (
     <>
+      <div className="lens-hero" onClick={() => getState().setUI({ cameraLibrary: true })}>
+        <CameraThumb body={body} size={300} />
+        <div className="lens-hero-text">
+          <b>{body.name}</b>
+          <span>{body.sensorWidth}×{body.sensorHeight} mm · {body.dynamicRange} stops · base ISO {body.baseISO}</span>
+        </div>
+      </div>
       <Section title="Body">
         <Row label="Camera">
-          <Select value={getBody(p.bodyId).id} onChange={id => {
-            const b = getBody(id)
-            set(pr => ({ bodyId: id, lensId: b.defaultLens, rigId: b.defaultRig ?? pr.rigId, values: { ...pr.values, focal: getLens(b.defaultLens, pr.customLenses).focalMin, iso: b.baseISO } }))
-          }} options={BODIES.map(b => ({ value: b.id, label: b.name }))} />
+          <Select value={body.id} onChange={mountBody} options={BODIES.filter(b => b.legacy !== true || b.id === body.id).map(b => ({ value: b.id, label: b.name }))} />
         </Row>
-        <p className="hint">{body.sensorWidth}×{body.sensorHeight} mm · {body.dynamicRange} stops · base ISO {body.baseISO}</p>
+        <div className="btnrow"><button onClick={() => getState().setUI({ cameraLibrary: true })}>Camera Library</button></div>
       </Section>
       <Section title="Exposure">
         <Segmented value={p.exposureMode} onChange={m => set(() => ({ exposureMode: m as ExposureMode }))} options={[
@@ -366,6 +371,7 @@ const EnvironmentTab: FC = () => {
         <Row label="Year"><input type="number" value={p.year} onChange={e => set(() => ({ year: parseInt(e.target.value) || 2026 }))} /></Row>
         <Row label="Stars & moon"><Toggle value={p.stars} onChange={b => set(() => ({ stars: b }))} /></Row>
         <Row label="Building shadows" hint="Buildings cast shadows that follow the sun, instead of only the shadows baked into the map photos"><Toggle value={p.sunShadows ?? true} onChange={b => set(() => ({ sunShadows: b }))} /></Row>
+        <ParamRow id="bounce" label="Bounce light" min={0} max={2} step={0.01} format={v => (v < 0.01 ? 'None' : `${v.toFixed(2)}×`)} hint="Sunlight thrown back up by the ground and buildings. It fills shaded walls and takes the blue out of them." />
         <Row label="City lights" hint="Street lights from the real road network, lit windows and urban sky glow after dark. 100% is physically based; density follows how built-up the area is."><Slider value={p.cityLights ?? 1} reset={1} min={0} max={4} onChange={x => set(() => ({ cityLights: x }), false)} format={x => `${Math.round(x * 100)}%`} /></Row>
         <p className="hint"><Live>{() => `Sun elevation ${runtime.sunElevation.toFixed(1)}°`}</Live></p>
       </Section>
@@ -403,6 +409,7 @@ const EnvironmentTab: FC = () => {
 
 const OutputTab: FC = () => {
   const p = useStore(s => s.project)
+  const body = getBody(p.bodyId)
   const set = useStore(s => s.set)
   const setUI = useStore(s => s.setUI)
   const fmt = LOG_FORMATS.find(f => f.id === p.logFormat) ?? LOG_FORMATS[0]
@@ -419,9 +426,10 @@ const OutputTab: FC = () => {
         </Row>
         <Row label="View transform">
           <Select value={p.displayTransform} onChange={d => set(() => ({ displayTransform: d as typeof p.displayTransform }))} options={[
-            { value: 'agx', label: 'AgX (natural, filmic)' }, { value: 'aces', label: 'ACES Filmic (punchy)' }, { value: 'filmic-soft', label: 'Soft Filmic (low-con)' },
+            { value: 'camera', label: body.look != null ? `${body.name} colour` : 'Camera colour (none: AgX)' }, { value: 'agx', label: 'AgX (natural, filmic)' }, { value: 'aces', label: 'ACES Filmic (punchy)' }, { value: 'filmic-soft', label: 'Soft Filmic (low-con)' },
           ]} />
         </Row>
+        {p.displayTransform === 'camera' && <p className="hint">{lookNote(body)}</p>}
         <Row label="Log format"><Select value={p.logFormat} onChange={f => set(() => ({ logFormat: f }))} options={LOG_FORMATS.map(f => ({ value: f.id, label: f.name }))} /></Row>
         <p className="hint">{fmt.note}</p>
       </Section>

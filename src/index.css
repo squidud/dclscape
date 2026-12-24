@@ -509,3 +509,7 @@ button.icon { padding: 4px 6px; display: inline-flex; align-items: center; }
 .lm-pins.faint .lm-dot { background: transparent; border: 1.5px solid rgba(236,235,230,.85); width: 10px; height: 10px; box-sizing: border-box; }
 .lm-pins.faint .lm-label em { color: #f2b544; }
 .lm-hidden { color: #f2b544; flex: none; align-self: center; }
+
+.gear-fact { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 11px; }
+.gear-fact span { color: var(--muted); flex-shrink: 0; }
+.gear-fact b { font-weight: 500; text-align: right; }

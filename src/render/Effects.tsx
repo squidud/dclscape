@@ -29,7 +29,8 @@ import type { GlassMarksPass } from '../glass/glassMarks'
 import type { SkySource } from '../glass/glassSky'
 import { runtime } from '../state/runtime'
 import { RESOLUTIONS, getBody } from '../lib/bodies'
-import { getLens, hexToRgb, lensCa } from '../lib/lenses'
+import { getLens, hexToRgb, lensCa, lensDistortion } from '../lib/lenses'
+import { packedLook } from '../lib/looks'
 import { CURVE_INDEX, LOG_FORMATS, rec709To, whiteBalanceGains } from '../lib/color'
 import { distanceMeters, ecefToGeo, enu } from '../lib/geo'
 import { stableGround } from '../lib/stableGround'
@@ -384,7 +385,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     c.exposure = (ex?.scale ?? 10) / runtime.preExposure
     const wb = project.wbAuto ? autoWB() : whiteBalanceGains(v.kelvin ?? 5600, project.tint)
     c.wbGains.set(wb[0], wb[1], wb[2])
-    c.distortion = lens.distortion
+    c.distortion = lensDistortion(lens, v.focal ?? lens.focalMin)
     c.mumps = lens.mumps
     c.ca = lensCa(lens)
     c.lensFill = runtime.lensFill
@@ -525,7 +526,10 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     c.grain = project.grain * body.noise * Math.sqrt(iso / body.baseISO) * 0.6
     c.sharpen = project.sharpen * (0.5 + lens.sharpness * 0.5)
     c.dynamicRange = body.dynamicRange
-    c.transform = project.displayTransform === 'agx' ? 0 : project.displayTransform === 'aces' ? 1 : 2
+    // a real camera's own colour already holds its contrast, so the codec's "punch" would count it twice
+    const ownLook = project.displayTransform === 'camera' && body.look != null ? packedLook(body.look) : null
+    c.transform = ownLook != null ? 3 : project.displayTransform === 'aces' ? 1 : project.displayTransform === 'filmic-soft' ? 2 : 0
+    if (ownLook != null) c.look = ownLook
     const fmt = LOG_FORMATS.find(f => f.id === project.logFormat) ?? LOG_FORMATS[0]
     c.curve = CURVE_INDEX[fmt.curve]
     const m = rec709To(fmt.gamut)
@@ -587,7 +591,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       c.codec.nr = cd.nr
       c.codec.sharp = cd.oversharpen
       c.codec.c420 = cd.chroma420
-      c.codec.punch = cd.punch
+      c.codec.punch = c.transform === 3 ? 0 : cd.punch
       // macroblocks are 8 px at the camera's native resolution (toy cams ~720p)
       const outW2 = composer?.inputBuffer?.width ?? 1920
       const native = cd.compression > 0.7 ? 1280 : cd.compression > 0.4 ? 1920 : 3840
@@ -628,6 +632,8 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         if (ae.sun !== show) ae.sun = show
         // cast sun shadows from the tiles (the shader side is patched in, see atmospherePatch.ts)
         const fx = ae as unknown as { defines: Map<string, string>; uniforms: Map<string, Uniform>; setChanged: () => void }
+        if (!fx.defines.has('DCL_BOUNCE')) { fx.uniforms.set('dclBounce', new Uniform(new Vector3())); fx.defines.set('DCL_BOUNCE', '1'); fx.setChanged() }
+        ;(fx.uniforms.get('dclBounce')!.value as Vector3).set(...bounceOf(runtime.values), Math.max(0, Math.min(1, runtime.values.snowCover ?? 0)))
         const want = (project.sunShadows ?? true) && !debugView
         if (want !== fx.defines.has('DCL_SUN_SHADOW')) {
           if (want) {
@@ -683,6 +689,9 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
 }
 
 // Grey-world auto white balance from the meter's colour average.
+/** light thrown back by the ground: strength, and the share of it the sun reaches (streets lie half in shade, and clouds cover more) */
+export const bounceOf = (v: Record<string, number>): [number, number] => [Math.max(0, v.bounce ?? 1), 0.55 * (1 - 0.9 * Math.max(0, Math.min(1, v.coverage ?? 0)))]
+
 const awb = new Vector3(1, 1, 1)
 function autoWB(): [number, number, number] {
   return [awb.x, awb.y, awb.z]

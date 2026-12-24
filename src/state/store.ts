@@ -45,7 +45,8 @@ export type FocusMode = 'auto' | 'manual' | 'target' | 'infinity'
 export type AimMode = 'free' | 'target'
 export type LightingModel = 'physical' | 'baked'
 export type MonitorMode = 'display' | 'log'
-export type DisplayTransform = 'agx' | 'aces' | 'filmic-soft'
+/** 'camera': the chosen camera's own measured colour (lib/looks.ts), AgX when it has none */
+export type DisplayTransform = 'camera' | 'agx' | 'aces' | 'filmic-soft'
 export type DirtPreset = 'clean' | 'light' | 'dusty' | 'smudged' | 'fingerprint' | 'droplets' | 'raindrops'
 export type PreviewMode = 'final' | 'fast' | 'unlit' | 'normals' | 'depth' | 'wire'
 export type Overlay = 'none' | 'falsecolor' | 'zebra' | 'peaking'
@@ -154,7 +155,7 @@ export const DEFAULT_VALUES: ParamValues = {
   heading: LOCATIONS[0].pose.heading, pitch: LOCATIONS[0].pose.pitch, roll: 0,
   tLon: LOCATIONS[0].subject.lon, tLat: LOCATIONS[0].subject.lat, tAlt: LOCATIONS[0].subject.alt,
   focal: 12.3, tstop: 2.8, focus: 1000, lensTilt: 0, lensShift: 0, tsRotate: 0, evComp: 0, iso: 100, nd: 0, kelvin: 5600,
-  timeOfDay: 16.5, coverage: 0.3, haze: 0.15, fog: 0, rain: 0, snow: 0, snowVis: 1, snowFlakes: 1, snowCover: 0, lightning: 0, wind: 0.3, shake: 1, cloudSpeed: 1, waveHeight: 1, waveDir: 90, waveSpeed: 1, waterReflect: 1, glassReflect: 1, glassGlint: 1, glassMirror: 1, glassFar: 1, groundSpeed: 1, airSpeed: 1, birds: 0.35, aircraft: 0.5, cars: 0.5, transit: 0.6, freight: 0.5,
+  timeOfDay: 16.5, coverage: 0.3, haze: 0.15, fog: 0, rain: 0, snow: 0, snowVis: 1, snowFlakes: 1, snowCover: 0, lightning: 0, wind: 0.3, shake: 1, bounce: 1, cloudSpeed: 1, waveHeight: 1, waveDir: 90, waveSpeed: 1, waterReflect: 1, glassReflect: 1, glassGlint: 1, glassMirror: 1, glassFar: 1, groundSpeed: 1, airSpeed: 1, birds: 0.35, aircraft: 0.5, cars: 0.5, transit: 0.6, freight: 0.5,
 }
 
 export const defaultProject = (): Project => ({
@@ -162,8 +163,8 @@ export const defaultProject = (): Project => ({
   source: { type: 'google', googleKey: '', ionToken: '', ionAsset: '2275207', url: '', splat: null, showTilesWithSplat: true },
   locationName: LOCATIONS[0].name,
   subject: { ...LOCATIONS[0].subject },
-  bodyId: 'pro-drone',
-  lensId: 'drone-43-24',
+  bodyId: 'dji-mavic3-pro',
+  lensId: 'dji-mavic3-24',
   customLenses: [],
   exposureMode: 'auto',
   shutterAngle: 180,
@@ -180,7 +181,7 @@ export const defaultProject = (): Project => ({
   stars: true,
   cloudType: 'cumulus',
   lighting: 'physical',
-  displayTransform: 'agx',
+  displayTransform: 'camera',
   monitor: 'display',
   logFormat: 'slog3',
   bloom: 0.5,
@@ -241,6 +242,7 @@ interface UIState {
   rightTab: RightTab
   leftTab: LeftTab
   lensEditor: boolean
+  cameraLibrary: boolean
   exportOpen: boolean
   helpOpen: boolean
   pilot: boolean // WASD fly mode
@@ -334,7 +336,7 @@ export const useStore = create<Store>()(
         filePath: null,
         ui: {
           time: 0, playing: false, loop: true, selectedKeys: [], selectedParam: null, timelineView: 'dopesheet',
-          rightTab: 'camera', leftTab: 'presets', lensEditor: false, exportOpen: false, helpOpen: false,
+          rightTab: 'camera', leftTab: 'presets', lensEditor: false, cameraLibrary: false, exportOpen: false, helpOpen: false,
           pilot: false, autoKey: false, status: '', tilesPending: 0, tilesPeak: 0, exporting: false,
           previewMode: 'final', overlay: 'none', previewScale: getSettings().previewScale, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false, placeLife: null, placeLifeId: null, lifeFocus: null, showLifeMarkers: true, selectedAnnotation: null, annotationStatus: '',
         },

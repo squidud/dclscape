@@ -70,6 +70,7 @@ export const PARAMS: ParamDef[] = [
   { id: 'aircraft', label: 'Air Traffic', group: 'Environment', unit: '', min: 0, max: 1, step: 0.01, color: '#d0bfff' },
   { id: 'groundSpeed', label: 'Road & Rail Speed', group: 'Environment', unit: '×', min: 0.1, max: 120, step: 0.1, color: '#ffc9c9' },
   { id: 'airSpeed', label: 'Birds & Aircraft Speed', group: 'Environment', unit: '×', min: 0.1, max: 120, step: 0.1, color: '#e5dbff' },
+  { id: 'bounce', label: 'Bounce Light', group: 'Environment', unit: '×', min: 0, max: 2, step: 0.01, color: '#ffd8a8' },
   { id: 'waveHeight', label: 'Wave Height', group: 'Environment', unit: '×', min: 0, max: 3, step: 0.01, color: '#74c0fc' },
   { id: 'waveDir', label: 'Wave Direction', group: 'Environment', unit: '°', min: 0, max: 360, step: 1, angle: true, color: '#4dabf7' },
   { id: 'waterReflect', label: 'Water Reflectivity', group: 'Environment', unit: '×', min: 0, max: 2, step: 0.01, color: '#99e9f2' },

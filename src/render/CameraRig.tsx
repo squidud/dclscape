@@ -18,7 +18,7 @@ import { notifyRuntime, runtime } from '../state/runtime'
 import { applyLookAt, applyPose, ecefToGeo, geoToECEF, readPose, enu } from '../lib/geo'
 import { evaluateAll, newKeyId, sortKeys, type Keyframe, type Tracks } from '../lib/timeline'
 import { getBody } from '../lib/bodies'
-import { getLens, lensCa, lensCoverage, lensFill } from '../lib/lenses'
+import { getLens, lensCa, lensCoverage, lensDistortion, lensFill } from '../lib/lenses'
 import { computeExposure, fieldOfView } from '../lib/exposure'
 import { RESOLUTIONS } from '../lib/bodies'
 import { getRig } from '../sim/rigs'
@@ -396,7 +396,7 @@ export const CameraRig: FC = () => {
     // overscan for the lens model: the scene is rendered a little wider than the
     // frame so the distortion never samples outside it (CameraPass maps it back);
     // the frame itself keeps the set focal length
-    const fill = lensFill(lens.distortion, lens.mumps, lensCa(lens), aspect)
+    const fill = lensFill(lensDistortion(lens, runtime.focalEff), lens.mumps, lensCa(lens), aspect)
     runtime.lensFill = fill
     camera.fov = 2 * Math.atan(Math.tan(fov.v / 2) * fill) / DEG
     camera.aspect = aspect

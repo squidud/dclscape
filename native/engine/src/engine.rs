@@ -196,6 +196,9 @@ pub struct AtmosJob {
     /// fallen snow (the app's values.snowCover, 0 none .. 1 deep)
     #[serde(default)]
     pub snow: f64,
+    /// light thrown back by the ground: strength, share of it the sun reaches (Effects.tsx bounceOf)
+    #[serde(default)]
+    pub bounce: [f64; 2],
 }
 
 #[derive(Deserialize, serde::Serialize, Clone)]
@@ -269,6 +272,8 @@ pub struct CameraJob {
     #[serde(default)] pub mode: u32,
     #[serde(default = "one_u")] pub curve: u32,
     #[serde(default)] pub transform: u32,
+    /// a real camera's own colour (app looks.ts packLook, 72 numbers), for transform 3
+    #[serde(default)] pub look: Vec<f32>,
     /// three Matrix3.elements (column-major)
     #[serde(default = "ident3")] pub gamut: [f64; 9],
     #[serde(default)] pub grain: f64,
@@ -1341,6 +1346,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                     },
                     star_px: 2.0,
                     snow: a.snow.clamp(0.0, 1.0),
+                    bounce: a.bounce,
                     flash: [[0.0; 8]; 32],
                     px_angle: 2.0 * (vfov / 2.0).tan() / job.height as f64,
                     shadow: a.shadow.as_ref().filter(|s| s.on > 0.0 && s.view0.len() == 16 && s.view1.len() == 16).map(|s| gpu::ShadowFrame {
@@ -1575,7 +1581,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             gpu::CameraFrame {
                 exposure: c.exposure, wb: c.wb_gains, distortion: c.distortion, mumps: c.mumps, lens_fill: c.lens_fill, ca: c.ca, vignette: c.vignette,
                 lens_contrast: c.lens_contrast, halation: c.halation, diff_blur: c.diff_blur, rs_skew: c.rs_skew, mode: c.mode,
-                curve: c.curve, transform: c.transform, gamut: c.gamut, grain: c.grain, sharpen: c.sharpen,
+                curve: c.curve, transform: if c.look.len() == 72 || c.transform != 3 { c.transform } else { 0 }, look: c.look.clone(), gamut: c.gamut, grain: c.grain, sharpen: c.sharpen,
                 dynamic_range: c.dynamic_range, medium: c.medium, time: c.time,
                 dof: c.dof.as_ref().filter(|d| d.enabled).map(|d| crate::dof::DofFrame {
                     focal_mm: d.focal_mm, f_number: d.f_number, focus_m: d.focus_m, sensor_w_mm: d.sensor_w_mm, tilt_shift: d.tilt_shift,

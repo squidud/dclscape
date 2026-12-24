@@ -160,6 +160,21 @@ export function patchAtmosphere(code: string): string | null {
 const AP_SUN_AT = '  #ifdef HAS_SHADOW\n  sunIrradiance *= sunTransmittance;\n  #endif // HAS_SHADOW\n'
 const AP_SUN = '  #if defined(HAS_SHADOW) || defined(DCL_SUN_SHADOW)\n  sunIrradiance *= sunTransmittance;\n  #endif\n'
 
+// Light the sunlit ground and buildings throw back. Without it a wall in shade sees only the blue sky (which
+// itself gives walls just half: the lower half of what they face was black), so shade came out far too dark and
+// blue. The surroundings count as one flat ground of a city's average colour, partly in the sun. Same in the
+// engine: atmosphere.wgsl.
+const AP_BOUNCE_AT = '  return diffuse * (sunIrradiance + skyIrradiance);\n'
+const AP_BOUNCE = `  #ifdef DCL_BOUNCE
+  vec3 dclUp = normalize(positionECEF);
+  vec3 dclSkyH;
+  vec3 dclSunH = GetSunAndSkyIrradiance(positionECEF, dclUp, sunDirection, dclSkyH);
+  skyIrradiance += (dclSunH * dclBounce.y + dclSkyH) * mix(vec3(0.2, 0.185, 0.165), vec3(0.75), dclBounce.z) * (dclBounce.x * 0.5 * (1.0 - dot(normalize(normal), dclUp)));
+  #endif
+`
+const AP_BOUNCE_U_AT = 'vec3 getSunSkyIrradiance(\n'
+const AP_BOUNCE_U = '#ifdef DCL_BOUNCE\nuniform vec3 dclBounce; // strength, how much of the ground the sun reaches, snow on it\n#endif\n'
+
 const AP_FUNCS_AT = 'void mainImage(const vec4 inputColor, const vec2 uv, out vec4 outputColor) {\n'
 const AP_FUNCS = /* glsl */ `#ifdef DCL_SUN_SHADOW
 uniform sampler2D dclShadow; // near map on the left half, far on the right
@@ -231,7 +246,8 @@ export function patchAerialPerspective(code: string): string | null {
   if (!code.includes(AP_SUN_AT) || code.includes('dclSunVisibility')) return null
   let out = code.replace(AP_SUN_AT, AP_SUN)
   out = before(out, AP_FUNCS_AT, AP_FUNCS)
-  for (const a of [AP_MASK_AT, AP_OUT_AT]) if (out.split(a).length !== 2) throw new Error('atmospherePatch: vehicle-mark anchor missing or not unique; takram changed, re-check the patch')
+  for (const a of [AP_MASK_AT, AP_OUT_AT, AP_BOUNCE_AT, AP_BOUNCE_U_AT]) if (out.split(a).length !== 2) throw new Error('atmospherePatch: anchor missing or not unique; takram changed, re-check the patch')
+  out = out.replace(AP_BOUNCE_AT, AP_BOUNCE + AP_BOUNCE_AT).replace(AP_BOUNCE_U_AT, AP_BOUNCE_U + AP_BOUNCE_U_AT)
   out = out.replace(AP_MASK_AT, AP_MASK_AT + AP_MASK).replace(AP_OUT_AT, AP_OUT)
   const i = out.indexOf(AP_APPLY_AT)
   if (i < 0 || out.indexOf(AP_APPLY_AT, i + 1) >= 0) throw new Error('atmospherePatch: sun-shadow anchor missing or not unique; takram changed, re-check the patch')

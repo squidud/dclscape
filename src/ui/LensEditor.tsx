@@ -1,39 +1,10 @@
-import { Canvas, useFrame } from '@react-three/fiber'
-import { OrbitControls, ContactShadows } from '@react-three/drei'
-import { useThree } from '@react-three/fiber'
-import { PMREMGenerator } from 'three'
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { useEffect, useMemo, useRef, useState, type FC } from 'react'
-import { Group } from 'three'
 
 import { useStore } from '../state/store'
 import { LENS_PRESETS, getLens, hexToRgb, type LensSpec } from '../lib/lenses'
+import { GearStage, TRADEMARKS } from './GearStage'
 import { buildLensModel, LensThumb } from './LensModel'
 import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
-
-const StudioEnv: FC = () => {
-  const gl = useThree(s => s.gl)
-  const scene = useThree(s => s.scene)
-  useEffect(() => {
-    const pm = new PMREMGenerator(gl)
-    const tex = pm.fromScene(new RoomEnvironment(), 0.04).texture
-    scene.environment = tex
-    return () => { tex.dispose(); pm.dispose() }
-  }, [gl, scene])
-  return null
-}
-
-const LiveLens: FC<{ spec: LensSpec; cutaway: boolean; tstop: number }> = ({ spec, cutaway, tstop }) => {
-  const model = useMemo(() => buildLensModel(spec, { cutaway, tstop }), [spec, cutaway, tstop])
-  const ref = useRef<Group>(null)
-  useFrame((_, dt) => { if (ref.current != null) ref.current.rotation.y += dt * 0.15 })
-  useEffect(() => () => {
-    model.traverse(o => { const m = o as unknown as { geometry?: { dispose: () => void }; material?: { dispose: () => void } }; m.geometry?.dispose(); m.material?.dispose() })
-  }, [model])
-  const L = model.userData.length as number, R = model.userData.radius as number
-  const fit = 1.35 / Math.max(L, R * 2.6)
-  return <group ref={ref} rotation={[0.2, -1.1, 0]} scale={fit}><primitive object={model} /></group>
-}
 
 // 2D preview of the bokeh shape and a sun flare, drawn from the same params.
 const OpticsPreview: FC<{ spec: LensSpec; tstop: number }> = ({ spec, tstop }) => {
@@ -147,21 +118,22 @@ export const LensEditor: FC = () => {
   const setUI = useStore(s => s.setUI)
   const [selectedId, setSelectedId] = useState(project.lensId)
   const [filter, setFilter] = useState('all')
-  const [cutaway, setCutaway] = useState(true)
-  const all = [...LENS_PRESETS, ...project.customLenses]
+  const [cutaway, setCutaway] = useState(false)
+  const all = [...LENS_PRESETS.filter(l => l.legacy !== true || l.id === project.lensId), ...project.customLenses]
   const spec = getLens(selectedId, project.customLenses)
   const isCustom = project.customLenses.some(l => l.id === spec.id)
   const [previewT, setPreviewT] = useState(spec.tStopMin)
   useEffect(() => setPreviewT(spec.tStopMin), [spec.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const list = all.filter(l => filter === 'all' || (filter === 'custom' ? project.customLenses.includes(l) : filter === 'drone' ? l.maker === 'Aerial' : filter === 'tiltshift' ? l.tiltMax != null || l.shiftMax != null : l.kind === filter))
+  const model = useMemo(() => buildLensModel(spec, { cutaway, tstop: previewT }), [spec, cutaway, previewT])
+  const list = all.filter(l => filter === 'all' || (filter === 'custom' ? project.customLenses.includes(l) : filter === 'drone' ? ['drone', 'gimbal', 'action'].includes(l.housing ?? '') : filter === 'tiltshift' ? l.tiltMax != null || l.shiftMax != null : l.kind === filter))
 
   const update = (patch: Partial<LensSpec>): void => {
     if (!isCustom) return
     set(p => ({ customLenses: p.customLenses.map(l => (l.id === spec.id ? { ...l, ...patch } : l)) }), false)
   }
   const duplicate = (): void => {
-    const copy: LensSpec = { ...spec, id: `custom-${Date.now().toString(36)}`, name: `${spec.name} (Custom)`, maker: spec.maker }
+    const copy: LensSpec = { ...spec, basis: undefined, legacy: undefined, id: `custom-${Date.now().toString(36)}`, name: `${spec.name} (Custom)`, maker: 'Custom' }
     set(p => ({ customLenses: [...p.customLenses, copy] }))
     setSelectedId(copy.id)
   }
@@ -190,17 +162,11 @@ export const LensEditor: FC = () => {
                 </button>
               ))}
             </div>
+            <p className="hint">{TRADEMARKS}</p>
           </div>
           <div className="le-stage">
             <div className="le-3d">
-              <Canvas camera={{ position: [0, 0.8, 6], fov: 30 }} gl={{ localClippingEnabled: true, antialias: true }}>
-                <color attach="background" args={['#0b0c10']} />
-                <StudioEnv />
-                <directionalLight position={[-4, 2, -3]} intensity={2.5} color={spec.coatingColor} />
-                <LiveLens spec={spec} cutaway={cutaway} tstop={previewT} />
-                <ContactShadows position={[0, -0.9, 0]} opacity={0.5} scale={6} blur={2.4} far={2} />
-                <OrbitControls enablePan={false} minDistance={2} maxDistance={9} />
-              </Canvas>
+              <GearStage model={model} yaw={-0.95} />
               <div className="le-3d-tools">
                 <Toggle value={cutaway} onChange={setCutaway} label="Cutaway" />
                 <span>Iris</span>
@@ -215,6 +181,7 @@ export const LensEditor: FC = () => {
             </div>
           </div>
           <div className="le-params">
+            {spec.basis != null && <p className="hint">{spec.basis}</p>}
             {!isCustom && <p className="hint notice">Factory preset — click <b>Duplicate to edit</b> to make your own version.</p>}
             <fieldset disabled={!isCustom}>
               <Section title="Identity">
