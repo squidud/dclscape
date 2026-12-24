@@ -1,3 +1,4 @@
+import { LiquidDrop } from './Liquid'
 import { Bird, Box, ChevronDown, ChevronRight, Circle, Copy, Eye, EyeOff, Move, Plane, Square, Tag, Trash2 } from 'lucide-react'
 import { fmtFocus, fmtHeight, useSettings } from '../state/settings'
 import { placedLifeMenu, removePlacedLife } from './menus'
@@ -544,7 +545,7 @@ const LabelsSection: FC = () => {
   return (
     <Section title="Labels & Outlines">
       <p className="hint">Right-click the view: <b>Add label here</b> or <b>Outline this building</b>. They stay pinned to the place as the camera moves, so they need no tracking in post.</p>
-      {status !== '' && <p className="hint">{status}</p>}
+      {status !== '' && <p className="hint">{status.endsWith('…') && <><LiquidDrop size={12} /> </>}{status}</p>}
       {list.map(a => (
         <div key={a.id} className={`placed-life${selected === a.id ? ' focus' : ''}`} onMouseEnter={() => setUI({ selectedAnnotation: a.id })}>
           <div className="placed-head">

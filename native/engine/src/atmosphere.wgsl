@@ -373,6 +373,45 @@ fn thin_here(pE: vec3<f32>, nE: vec3<f32>) -> bool {
   return true;
 }
 
+// One window's light, black when it is dark (CityLights.ts windowLight).
+fn window_light(ci: vec2<f32>, blk: vec2<f32>, office: f32, pF: f32) -> vec3<f32> {
+  let floorOn = step(hash2(vec2<f32>(ci.y * 0.917, 3.7) + blk * 7.31), pF);
+  if (hash2(ci + blk * 13.17) > mix(0.04, 0.8, floorOn)) { return vec3<f32>(0.0); }
+  // colours and spread from night photos (as CityLights.ts, 2026-12-12)
+  let hb = hash2(ci * 1.37 + blk);
+  var bright = mix(0.25, 1.9, hb * hb);
+  let hc = hash2(ci + 3.3);
+  var cRes = vec3<f32>(1.0, 0.6, 0.72);
+  if (hc < 0.5) { cRes = vec3<f32>(1.0, 0.48, 0.16); }
+  else if (hc < 0.66) { cRes = vec3<f32>(1.0, 0.36, 0.08); bright = bright * 0.45; }
+  else if (hc < 0.86) { cRes = vec3<f32>(1.0, 0.7, 0.42); }
+  else if (hc < 0.96) { cRes = vec3<f32>(0.9, 0.95, 1.0); }
+  else if (hc < 0.985) { cRes = vec3<f32>(0.55, 0.68, 1.0); }
+  let hk = hash2(blk + 2.9);
+  var cOff = vec3<f32>(1.0, 0.62, 0.3);
+  if (hk < 0.45) { cOff = vec3<f32>(1.0, 0.88, 0.62); }
+  else if (hk < 0.8) { cOff = vec3<f32>(0.82, 0.92, 1.0); }
+  cOff = cOff * mix(vec3<f32>(0.93), vec3<f32>(1.07), vec3<f32>(hash2(ci + 7.7), hash2(ci + 8.1), hash2(ci + 8.9)));
+  if (hash2(blk + 4.4) < 0.33) { cOff = cOff * vec3<f32>(0.82, 1.0, 0.9); }
+  let lw3 = vec3<f32>(0.2126, 0.7152, 0.0722);
+  return mix(cRes / dot(cRes, lw3) * 25.0, cOff / dot(cOff, lw3) * 70.0, office) * bright;
+}
+
+// Windows smaller than a pixel: points, wholly lit or dark, as many as up close (CityLights.ts farLight).
+fn far_light(g: vec2<f32>, fw: vec2<f32>, blk: vec2<f32>, office: f32, pF: f32, share: f32, lod: f32, whole: f32) -> vec3<f32> {
+  let cs = vec2<f32>(exp2(lod), exp2(max(0.0, lod - 1.0)));
+  var c = floor(g / cs); let f = fract(g / cs);
+  for (var i = 0; i < 12; i++) {
+    let l = lod - f32(i);
+    if (l < 0.5) { break; }
+    let h = hash2(c * 1.731 + blk * 3.1 + l * 7.0);
+    c = vec2<f32>(c.x * 2.0 + step(0.5, h), select(c.y, c.y * 2.0 + step(0.5, fract(h * 2.0)), l > 1.5));
+  }
+  if (hash2(c * 1.91 + blk * 2.3 + 5.5) > share) { return vec3<f32>(0.0); }
+  let edge = clamp((0.5 - abs(f - 0.5)) / max(fw / cs, vec2<f32>(1e-3)) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+  return window_light(c, blk, office, pF) * mix(1.0, edge.x * edge.y, whole);
+}
+
 fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sky: bool) -> vec3<f32> {
   let k = at.c0.x;
   let urban = at.c0.y;
@@ -474,12 +513,13 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     // each of the model's panes is lit or dark as a whole, by the cell its middle is in; where the glass
     // runs on (a band of windows, a glass wall) the drawn grid divides it, that way only
     var share = 1.0;
+    var cg = cell;
     if (known > 0.0) {
       let pn = textureLoad(glass_panes, g_px, 0);
       let has = step(vec2<f32>(0.5), pn.ba / max(gm.g, 1e-4));
       let to_mid = pn.rg / max(pn.ba, vec2<f32>(1e-4)) * has;
       let qc = pE.xy + vec2<f32>(-nh.y, nh.x) * to_mid.x + at.c2.xy;
-      let cg = vec2<f32>(select(qc.x, qc.y, abs(nE.x) > abs(nE.y)) / bay, (hAbs + to_mid.y) / floorH);
+      cg = vec2<f32>(select(qc.x, qc.y, abs(nE.x) > abs(nE.y)) / bay, (hAbs + to_mid.y) / floorH);
       let gap = mix(inW, vec2<f32>(1.0), has);
       if (known > 0.5) { ci = floor(cg); }
       let open = mix(2.0 * halfWin, vec2<f32>(1.0), has);
@@ -487,48 +527,31 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
       win = mix(win, gap.x * gap.y * smoothstep(0.05, 0.95, glassHere), known);
       fr.y *= 1.0 - known;
     }
-    let rw = hash2(ci + blk * 13.17);
     let act = r4 * r4 * 2.2;
     let occ = clamp(at.c1.x * select(1.0, 0.6, office > 0.5) * act, 0.0, 0.84);
     let pF = clamp((occ - 0.04) / 0.76, 0.0, 1.0);
-    let floorOn = step(hash2(vec2<f32>(ci.y * 0.917, 3.7) + blk * 7.31), pF);
-    let lit = step(rw, mix(0.04, 0.8, floorOn));
-    // colours and spread from night photos (as CityLights.ts, 2026-12-12)
-    let hb = hash2(ci * 1.37 + blk);
-    var bright = mix(0.25, 1.9, hb * hb);
-    let hc = hash2(ci + 3.3);
-    var cRes = vec3<f32>(1.0, 0.6, 0.72);
-    if (hc < 0.5) { cRes = vec3<f32>(1.0, 0.48, 0.16); }
-    else if (hc < 0.66) { cRes = vec3<f32>(1.0, 0.36, 0.08); bright = bright * 0.45; }
-    else if (hc < 0.86) { cRes = vec3<f32>(1.0, 0.7, 0.42); }
-    else if (hc < 0.96) { cRes = vec3<f32>(0.9, 0.95, 1.0); }
-    else if (hc < 0.985) { cRes = vec3<f32>(0.55, 0.68, 1.0); }
-    let hk = hash2(blk + 2.9);
-    var cOff = vec3<f32>(1.0, 0.62, 0.3);
-    if (hk < 0.45) { cOff = vec3<f32>(1.0, 0.88, 0.62); }
-    else if (hk < 0.8) { cOff = vec3<f32>(0.82, 0.92, 1.0); }
-    cOff = cOff * mix(vec3<f32>(0.93), vec3<f32>(1.07), vec3<f32>(hash2(ci + 7.7), hash2(ci + 8.1), hash2(ci + 8.9)));
-    if (hash2(blk + 4.4) < 0.33) { cOff = cOff * vec3<f32>(0.82, 1.0, 0.9); }
-    let lw3 = vec3<f32>(0.2126, 0.7152, 0.0722);
-    let Lw = mix(cRes / dot(cRes, lw3) * 25.0, cOff / dot(cOff, lw3) * 70.0, office);
+    let lamp = window_light(ci, blk, office, pF);
+    let one = mix(lamp * win, lamp * fr.x, fr.y);
     let fpx = max(max(fw.x, fw.y), 1e-3);
     let lodF = max(0.0, log2(fpx * 1.5));
-    let lod0 = floor(lodF); let lodT = lodF - lod0;
-    let cs = vec2<f32>(exp2(lod0), exp2(max(0.0, lod0 - 1.0)));
-    let n = cs.y;
-    let h = select(hash2(floor(cell / cs) * 1.731 + blk * 3.1 + lod0 * 7.0), rw, lod0 < 0.5);
-    let fr0 = select(clamp(occ + (h - 0.5) * 3.4 * sqrt(0.5776 * pF * (1.0 - pF) / n + 0.0384 / (n * cs.x)), 0.0, 1.0), mix(step(h, 0.04 * cs.x) / cs.x, 0.8, floorOn), n < 1.5);
-    let cs1 = vec2<f32>(exp2(lod0 + 1.0), exp2(lod0));
-    let n1 = cs1.y;
-    let h1 = hash2(floor(cell / cs1) * 1.731 + blk * 3.1 + (lod0 + 1.0) * 7.0);
-    let fr1 = select(clamp(occ + (h1 - 0.5) * 3.4 * sqrt(0.5776 * pF * (1.0 - pF) / n1 + 0.0384 / (n1 * cs1.x)), 0.0, 1.0), mix(step(h1, 0.04 * cs1.x) / cs1.x, 0.8, floorOn), n1 < 1.5);
-    let frac_ = mix(fr0, fr1, lodT);
-    let avg = smoothstep(0.3, 0.8, fpx);
-    var one = Lw * win * lit * bright;
-    one = mix(one, Lw * fr.x * lit * bright, fr.y);
-    let mean = Lw * mix(4.0 * halfWin.x * halfWin.y, share, known) * frac_ * 0.95;
+    let lod0 = floor(lodF);
+    let cover = mix(4.0 * halfWin.x * halfWin.y, share, known);
+    let on = select(cell, cg, known > 0.5);
+    let whole = select(1.0, 0.0, known > 0.5);
+    let avg = clamp((fpx - 0.3) / 0.5, 0.0, 1.0);
+    var light = one;
+    if (avg > 0.0) {
+      let cs1 = vec2<f32>(exp2(lod0 + 1.0), exp2(lod0));
+      let turn = 0.1 + 0.8 * hash2(floor(on / cs1) * 2.17 + blk * 1.7 + lod0);
+      let own = 0.1 + 0.8 * hash2(floor(on) * 2.61 + blk * 1.3);
+      let t = smoothstep(turn - 0.1, turn + 0.1, lodF - lod0);
+      var far = vec3<f32>(0.0);
+      if (t < 1.0) { far += (1.0 - t) * far_light(on, fw, blk, office, pF, cover, lod0, whole); }
+      if (t > 0.0) { far += t * far_light(on, fw, blk, office, pF, cover, lod0 + 1.0, whole); }
+      light = mix(one, far, smoothstep(own - 0.1, own + 0.1, avg));
+    }
     let glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA) * (1.0 - known));
-    L += mix(one, mean, avg) * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;
+    L += light * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;
   }
   let inscatter = at.glow.rgb * skyGlow * urban * 0.3 * (1.0 - T);
   return (L * T + inscatter) * k;

@@ -1,3 +1,4 @@
+import { LiquidDrop } from './Liquid'
 import { X } from 'lucide-react'
 import { presetIcon } from './presetIcons'
 import { locationMenu, presetMenu } from './menus'
@@ -382,7 +383,7 @@ const LocationsTab: FC = () => {
     <div className="locations">
       <form className="search" onSubmit={e => { e.preventDefault(); void submit() }}>
         <input aria-label="Search locations" placeholder="Search a place, address or lat, lon…" value={q} onChange={e => { setQ(e.target.value); setHi(0) }} onKeyDown={onKey} autoFocus />
-        {busy && <span className="search-spin" />}
+        {busy && <LiquidDrop className="search-drop" />}
       </form>
       {results.length > 0 && (
         <div className="loc-list results">
@@ -556,7 +557,7 @@ const SourceTab: FC<{ tab: 'source' | 'splats' }> = ({ tab }) => {
         }} /></Row>
         {splat != null && (
           <>
-            <p className={splatState === 'error' ? 'hint warn' : 'ok'}>{splat.name}{splatState === 'loading' ? ' · loading…' : splatState === 'ready' ? ` · ${(runtime.splat.count / 1e6).toFixed(2)} M splats` : splatState === 'error' ? ` · failed: ${runtime.splat.error}` : ''}</p>
+            <p className={splatState === 'error' ? 'hint warn' : 'ok'}>{splatState === 'loading' && <><LiquidDrop size={12} /> </>}{splat.name}{splatState === 'loading' ? ' · loading…' : splatState === 'ready' ? ` · ${(runtime.splat.count / 1e6).toFixed(2)} M splats` : splatState === 'error' ? ` · failed: ${runtime.splat.error}` : ''}</p>
             <div className="btnrow">
               <button className={placing ? 'on' : ''} onClick={() => getState().setUI({ placeSplat: !placing })}>{placing ? 'Click the view…' : 'Place by clicking'}</button>
               <button onClick={sitSplatOnGround} title="Drop the splat so its lowest point sits on the map surface">Sit on ground</button>

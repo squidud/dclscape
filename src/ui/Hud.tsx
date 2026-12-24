@@ -1,3 +1,4 @@
+import { LiquidDrop, LiquidFill, useLinger } from './Liquid'
 import { fmtDistance, fmtHeight } from '../state/settings'
 import type { FC } from 'react'
 import { Raycaster, Vector2 } from 'three'
@@ -131,7 +132,7 @@ export const Hud: FC = () => {
       {p.showGuides === 'safe' && <div className="guide safe"><div /></div>}
       {!needsKey && !ui.exporting && (
         <div className="hud-loads">
-          {ui.tilesPending > 0 && <TilesLoad pending={ui.tilesPending} peak={ui.tilesPeak} />}
+          <TilesLoad pending={ui.tilesPending} peak={ui.tilesPeak} />
           <GroundLoad />
           <GlassLoad />
         </div>
@@ -150,29 +151,33 @@ export const Hud: FC = () => {
 /** Walls whose windows the window model hasn't found yet (they have an even sheen until then). */
 const GlassLoad: FC = () => {
   const s = (window as unknown as { __dclGlass?: { ready: boolean; stats: { looks: number; waiting: number } } }).__dclGlass
-  if (s?.ready !== true || s.stats.waiting < 3) return null
-  const { looks, waiting } = s.stats
+  const { looks, waiting } = s?.ready === true ? s.stats : { looks: 0, waiting: 0 }
+  return <LoadChip load={waiting < 3 ? null : {
+    title: 'Reflections sharpen into separate windows wall by wall, once the map there is sharp.',
+    label: 'Finding windows', value: looks / (looks + waiting), detail: `${waiting} walls left` }} />
+}
+
+interface Load { label: string; detail: string; title: string; /** 0..1, null = no telling */ value: number | null; err?: boolean }
+
+/** One notice over the picture. It fills with liquid as the loading goes on, and drains away when it's done. */
+const LoadChip: FC<{ load: Load | null }> = ({ load }) => {
+  const [l, out] = useLinger(load)
+  if (l == null) return null
   return (
-    <div className="hud-load" title="Reflections sharpen into separate windows wall by wall, once the map there is sharp.">
-      <i className="spin" />
-      <span className="lbl">Finding windows</span>
-      <span className="bar"><span style={{ width: `${(looks / (looks + waiting) * 100).toFixed(0)}%` }} /></span>
-      <span className="pct">{waiting} walls left</span>
+    <div className={`hud-load${l.err === true ? ' err' : ''}${out ? ' out' : ''}`} title={l.title}>
+      {l.err !== true && <LiquidFill value={out ? 1 : l.value} />}
+      {l.err !== true && <LiquidDrop />}
+      <span className="lbl">{l.label}</span>
+      <span className="pct">{out && l.err !== true ? 'done' : l.detail}</span>
     </div>
   )
 }
 
 /** Status chip while 3D tiles stream in: the view is coarse until it's gone. */
 const TilesLoad: FC<{ pending: number; peak: number }> = ({ pending, peak }) => {
-  const frac = peak > 0 ? Math.min(1, Math.max(0, 1 - pending / peak)) : 0
-  return (
-    <div className="hud-load" title="Map detail is still streaming in. The view sharpens as tiles arrive.">
-      <i className="spin" />
-      <span className="lbl">Loading 3D tiles</span>
-      <span className="bar"><span style={{ width: `${(frac * 100).toFixed(0)}%` }} /></span>
-      <span className="pct">{pending.toLocaleString()} left</span>
-    </div>
-  )
+  return <LoadChip load={pending <= 0 ? null : {
+    title: 'Map detail is still streaming in. The view sharpens as tiles arrive.',
+    label: 'Loading 3D tiles', value: peak > 0 ? 1 - pending / peak : 0, detail: `${pending.toLocaleString()} left` }} />
 }
 
 /**
@@ -184,7 +189,7 @@ const TilesLoad: FC<{ pending: number; peak: number }> = ({ pending, peak }) => 
 const GroundLoad: FC = () => {
   const g = groundStatus
   const hFrac = g.hTotal > 0 ? g.hDone / g.hTotal : 1
-  let label: string, detail = '', frac: number | null = null, err = false
+  let label = '', detail = '', frac: number | null = null, err = false
   if (g.state === 'error') {
     label = 'Roads & city lights unavailable'
     const why = g.errorKind === 'busy' ? 'OpenStreetMap servers overloaded' : g.errorKind === 'rate' ? 'OpenStreetMap rate limit' : g.errorKind === 'offline' ? 'no connection to OpenStreetMap' : 'OpenStreetMap request failed'
@@ -200,14 +205,5 @@ const GroundLoad: FC = () => {
   // and the chip sat at "100%" for good
   else if (g.state === 'ready' && g.hDone < g.hTotal && hFrac < 0.995) { label = runtime.groundTraffic ? 'Placing traffic on the roads' : 'Placing the street lights'; frac = hFrac }
   else if (g.state === 'ready' && g.refining === true) { label = runtime.groundTraffic ? 'Settling traffic' : 'Settling the street lights'; detail = 'finer 3D tiles arrived · road heights updating' }
-  else return null
-  return (
-    <div className={`hud-load${err ? ' err' : ''}`} title={g.message}>
-      {!err && <i className="spin" />}
-      <span className="lbl">{label}</span>
-      {frac != null
-        ? <><span className="bar"><span style={{ width: `${(frac * 100).toFixed(0)}%` }} /></span><span className="pct">{(frac * 100).toFixed(0)}%</span></>
-        : <span className="det">{detail}</span>}
-    </div>
-  )
+  return <LoadChip load={label === '' ? null : { title: g.message, label, value: frac, detail: frac != null ? `${(frac * 100).toFixed(0)}%` : detail, err }} />
 }

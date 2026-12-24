@@ -1,3 +1,4 @@
+import { LiquidBar, LiquidDrop } from './Liquid'
 import { useEffect, useState, type FC } from 'react'
 import { isTauri } from '../lib/native'
 import { getSettings } from '../state/settings'
@@ -87,9 +88,9 @@ export const UpdateNotice: FC = () => {
       </>}
       {phase.kind === 'downloading' && <>
         <p>Downloading{phase.total != null ? ` ${(phase.done / 1e6).toFixed(1)} of ${(phase.total / 1e6).toFixed(1)} MB` : ` ${(phase.done / 1e6).toFixed(1)} MB`}…</p>
-        <div className="bar"><span style={{ width: phase.total != null && phase.total > 0 ? `${Math.min(100, phase.done / phase.total * 100)}%` : '30%' }} /></div>
+        <LiquidBar label="Update download" value={phase.total != null && phase.total > 0 ? phase.done / phase.total : null} />
       </>}
-      {phase.kind === 'restarting' && <p>Installed. Restarting…</p>}
+      {phase.kind === 'restarting' && <p><LiquidDrop /> Installed. Restarting…</p>}
       {phase.kind === 'error' && <>
         <p>The update couldn't be installed: {phase.message}</p>
         <div className="actions">

@@ -1,3 +1,4 @@
+import { endBoot } from '../lib/boot'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Atmosphere, Stars, type AtmosphereApi } from '@takram/three-atmosphere/r3f'
 import { getSunLightColor } from '@takram/three-atmosphere'
@@ -68,7 +69,10 @@ const SceneContents: FC = () => {
     }
   }, [advance, scene, get])
 
+  const drawn = useRef(0)
   useFrame(() => {
+    // the start-up screen goes once there is a picture behind it (the first frames build the shaders)
+    if (++drawn.current === 4) endBoot()
     const { project } = getState()
     const v = runtime.values
     const date = solarDate(project.year, project.dayOfYear, v.timeOfDay ?? 12, project.values.lon)

@@ -1,14 +1,18 @@
-- Snow controls: two new sliders under Snowfall (Simulation > Atmosphere & Precipitation). Snow visibility sets how far you can see through the falling snow, shown in km, without changing the flakes; Snow flakes sets how many flakes are drawn near the camera, without changing the haze. Both can be keyframed, and default to the same look as before.
-- Snow haze is lit like rain's: a mostly grey veil, slightly dimmer than before, so snow washes the image out a little less.
-- Fixed: rock faces such as Monument Valley's buttes, cliffs and canyon walls no longer show reflective glass. Glass now only appears where there are buildings (the same test the lit windows at night use).
-- Fixed: on Windows, the checks that stop a single broken pixel from spreading through the rain, snow, depth of field, glare and lens effects could be removed by the graphics driver's compiler. They now use a form it can't remove.
-- Fixed: the render engine could crash on an unusual file name in a request from the app.
-- Fixed: floating cars. While finer map tiles were still arriving, cars could sit tens of metres above the street (or below it) for up to two minutes. Roads under newly arrived tiles are now re-measured within a few seconds, and renders wait for that.
-- Fixed: native-engine renders after the first one in a session had no traffic.
-- Fixed: Snow Cover (fallen snow, with plowed roads) never reached native-engine renders.
-- Fixed: at night, native-engine renders lit different windows than the editor and browser renders, on some whole buildings, because the random pattern was computed differently on each graphics backend. They now use the same pattern. Which windows are lit changes once everywhere (the same amount of light overall).
-- Fixed: the render time estimate could be wildly high (1 h 15 min for a 3 min video) after native-engine stills. A still's frame 1, mostly the map download, was being counted as the time for every frame.
-- Fixed: the README beside image sequences said "Map data: Map data:".
-- Snow visibility reads "No snowfall" while there is none, instead of a distance.
+- Real cameras and lenses: ten cameras (DJI Mavic 3 Pro, Inspire 3 and Mini 2, GoPro HERO11, DJI Osmo Action, Sony FX3, Canon R5, RED Komodo, ARRI Alexa 35 and Mini LF) and more than 30 lenses, with drawn 3D models. Open them with Camera Library in the Camera tab and the library in the Lens tab. Much of the colour is measured from real photos; RED's and parts of GoPro's are estimates. Older projects keep the camera they had until you pick a new one.
+- Building glass: a small model finds the windows on buildings and gives them reflections of the real city and sky around the camera, in the editor and in renders. It runs on your own graphics card and sends nothing anywhere. Simulation > Building Glass has the controls, and a switch to turn it off.
+- Night lights now sit in the real windows. They stay put as the camera moves, distant buildings no longer look far more lit than close ones, and antennas and spires stay dark. On walls where no windows can be made out they are drawn instead.
+- Exports ask where to save first and write the video as they go. If a render is cancelled or crashes, you keep a playable video of the frames finished so far, named .partial.
+- Curve handles: shape each keyframe's easing by dragging, in the curves, the flight map and the altitude profile.
+- New loading animations and a start-up screen. The first start after this update takes longer (about 20 seconds on our test PC) and the animation can stutter, while the graphics card gets ready. After that it starts in a few seconds.
+- Fast mode hides cars and trains, so it plays more smoothly. Renders still have them.
+- Bounce light: light thrown back up by the ground and buildings fills shaded walls, which used to be far too blue. This changes older projects a little; Simulation > Bounce light at 0 brings the old look back.
+- A notice when a place has no 3D buildings on the map, such as Dubai.
+- Fixed: shadows moved when the camera turned.
+- Fixed: stills from the native engine could miss vehicles.
+- Fixed: lower floors could stay dark at night when traffic was off.
+- Fixed: motion blur was slightly wrong in fast pans in browser renders.
+- Fixed: clouds now sit above the local ground instead of sea level.
+- Fixed: a hard colour line across near towers at dusk, black dots in the night sky, glowing squares around vehicles, and bridge lamps lighting the water below.
+- Fixed: rain, snow and waves now match between the native engine and the browser renderer.
 
 Installing: macOS, open the universal DMG (Apple Silicon and Intel; ad-hoc signed, so right-click > Open on first launch). Windows, run the setup .exe (installs per user). Installed copies from 0.5.2 on update themselves.

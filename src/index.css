@@ -317,8 +317,8 @@ svg.curves .cmarquee { fill: rgba(122,168,255,.1); stroke: var(--accent2); }
 /* engine export, preparing frames: the viewport's canvas sits over the dialog's live box (one picture, no copies) */
 body.export-live-on .viewport-frame canvas { position: fixed !important; left: var(--live-x) !important; top: var(--live-y) !important;
   width: var(--live-w) !important; height: var(--live-h) !important; z-index: 101; border-radius: 6px; pointer-events: none; }
-.export-progress .bar { width: 100%; height: 6px; background: var(--bg0); border-radius: 3px; overflow: hidden; }
-.export-progress .bar div { height: 100%; background: var(--accent); transition: width .2s; }
+/* while frames render the graphics card has better things to do than blur the app behind the dialog */
+.modal-bg:has(.export-progress) { backdrop-filter: none; background: rgba(4, 4, 5, .8); }
 
 /* viewport toolbar */
 .viewport-toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
@@ -415,10 +415,6 @@ input, select { background: var(--bg0); }
 .hud-load.err { box-shadow: inset 2px 0 0 #ff9a5a; }
 .hud-load .lbl { font-weight: 600; }
 .hud-load .det, .hud-load .pct { opacity: .6; font-variant-numeric: tabular-nums; }
-.hud-load .spin { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid rgba(255, 255, 255, .18); border-top-color: var(--accent); animation: hud-spin .8s linear infinite; }
-.hud-load .bar { width: 90px; height: 2px; background: rgba(255, 255, 255, .14); overflow: hidden; }
-.hud-load .bar span { display: block; height: 100%; background: var(--accent); transition: width .3s; }
-@keyframes hud-spin { to { transform: rotate(360deg); } }
 @keyframes hud-load-in { from { opacity: 0; transform: translateY(-4px); } }
 .hud-tl span:last-child, .hud-tr span:last-child, .hud-bl span:last-child { margin-right: 0; }
 .hud-attr { padding: 2px 6px; border-radius: 3px; background: rgba(0, 0, 0, .45); }
@@ -455,9 +451,7 @@ body:has(.splitter.drag) * { user-select: none; }
 
 /* ---- location search ---- */
 .search { position: relative; align-items: center; }
-.search-spin { position: absolute; right: 9px; top: 50%; width: 12px; height: 12px; margin-top: -6px; border-radius: 50%;
-  border: 1.5px solid var(--line-2); border-top-color: var(--accent); animation: search-spin .7s linear infinite; pointer-events: none; }
-@keyframes search-spin { to { transform: rotate(360deg); } }
+.search-drop.lq-drop { position: absolute; right: 9px; top: 50%; margin-top: -7px; pointer-events: none; }
 .loc-list.results { margin-bottom: 10px; padding: 3px; border-radius: 10px; border: 1px solid var(--glass-edge, var(--line));
   background: rgba(0, 0, 0, .22); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04); }
 .loc.hi { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }

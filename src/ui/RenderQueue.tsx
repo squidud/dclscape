@@ -1,3 +1,4 @@
+import { LiquidFill } from './Liquid'
 import { useRef, useState, type FC } from 'react'
 import { canEncodeH264, pickDirectory, runExport, type ExportFormat, type ExportProgress } from '../render/exporter'
 import { RESOLUTIONS } from '../lib/bodies'
@@ -8,7 +9,7 @@ import { Section } from './controls'
 import { openContextMenu } from './ContextMenu'
 import { Clapperboard, FolderOpen, ListChecks, ListPlus, ListX } from 'lucide-react'
 
-type JobState = { label: string; failed?: boolean }
+type JobState = { label: string; failed?: boolean; /** how far along it is while it renders, 0..1; null: no telling */ value?: number | null }
 /** short name for a format, e.g. "MP4 · H.264" or "PNG 8-bit" */
 const formatName = (f: ExportFormat): string => {
   const label = [...FORMATS, ...STILL_FORMATS].find(x => x.value === f)?.label ?? f
@@ -55,8 +56,8 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
           }
           const start = Math.max(0, Math.min(options.still ? project.duration : Math.max(0, project.duration - 1 / project.fps), options.still || options.customRange ? options.start : 0))
           const end = options.still ? start : Math.min(project.duration, Math.max(start + 1 / project.fps, options.customRange ? options.end : project.duration))
-          const progress = (p: ExportProgress): void => update(shot.id, { label: `${p.stage} · ${p.frame}/${p.total}` })
-          update(shot.id, { label: 'Preparing' })
+          const progress = (p: ExportProgress): void => update(shot.id, { label: `${p.stage} · ${p.frame}/${p.total}`, value: p.frame > 0 ? p.frame / Math.max(1, p.total) : null })
+          update(shot.id, { label: 'Preparing', value: null })
           await runExport({ ...options, start, end, directory: output, outputName: `${String(index + 1).padStart(2, '0')}_${slug(project.name)}` }, progress, controller.signal)
           update(shot.id, { label: 'Rendered' })
         } catch (e) {
@@ -78,7 +79,7 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
   const failed = shots.filter(s => statuses[s.id]?.failed).map(s => s.id)
   return (
     <Section title="Batch Render" collapsed>
-      {shots.map(shot => <div key={shot.id} className="queue-row" onContextMenu={e => {
+      {shots.map(shot => <div key={shot.id} className="queue-row lq-row" onContextMenu={e => {
         const queuedOne = selected.includes(shot.id)
         const busy = locked || running
         openContextMenu(e, [
@@ -91,6 +92,7 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
           { label: 'Clear queue', icon: ListX, disabled: busy || selected.length === 0, onSelect: () => setSelected([]) },
         ], shot.project.name)
       }}>
+        {statuses[shot.id]?.value !== undefined && <LiquidFill value={statuses[shot.id].value ?? null} />}
         <label><input type="checkbox" disabled={locked || running} checked={selected.includes(shot.id)}
           onChange={e => setSelected(prev => e.target.checked ? [...prev, shot.id] : prev.filter(id => id !== shot.id))} /> {shot.project.name}</label>
         <span className={statuses[shot.id]?.failed ? 'warn' : 'muted'}

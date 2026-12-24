@@ -1,3 +1,4 @@
+import { LiquidBar, LiquidDrop } from './Liquid'
 import { Check, X } from 'lucide-react'
 import { useEffect, useRef, useState, type FC, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
@@ -199,7 +200,7 @@ export const CaptureSection: FC = () => {
           </>}
           {install != null && <div className="tool-install" role="status">
             <span>{install.message}{install.total > 0 ? ` · ${(install.done / 1e6).toFixed(0)} of ${(install.total / 1e6).toFixed(0)} MB` : ''}</span>
-            <div className="bar"><span style={{ width: install.total > 0 ? `${Math.min(100, install.done / install.total * 100)}%` : '100%' }} className={install.total > 0 ? '' : 'indeterminate'} /></div>
+            <LiquidBar label="Scan tools install" value={install.total > 0 ? install.done / install.total : null} />
           </div>}
           <div className="btn-row">
             {!allTools && install == null && !homebrew && <button onClick={() => void invoke('install_homebrew').catch(e => setError(errorText(e)))} title="Opens Terminal with Homebrew's installer; it asks for your Mac password there">Install Homebrew</button>}
@@ -223,14 +224,14 @@ export const CaptureSection: FC = () => {
         <form className="search" onSubmit={e => { e.preventDefault(); void find() }}>
           <input aria-label="Capture address or coordinates" placeholder="Address or latitude, longitude" value={query} disabled={busy || searching}
             onChange={e => { setQuery(e.target.value); setMatches([]) }} />
-          <button disabled={busy || searching || !query.trim()}>{searching ? 'Searching…' : 'Find'}</button>
+          <button disabled={busy || searching || !query.trim()}>{searching ? <><LiquidDrop size={12} /> Searching</> : 'Find'}</button>
         </form>
         {matches.map(item => <button key={`${item.lon},${item.lat}`} onClick={() => { selectSite(item); setSearchOpen(false) }}>{item.name}</button>)}
       </>}
       <label>Training quality <select disabled={busy} value={iterations} onChange={e => setIterations(Number(e.target.value))}>
         <option value={1500}>Draft</option><option value={7000}>Standard</option><option value={15000}>High</option>
       </select></label>
-      {busy && <div role="status">{stage} <button onClick={() => void invoke('cancel_capture', { id: job.current }).catch(e => setError(errorText(e)))}>Cancel</button></div>}
+      {busy && <div role="status"><LiquidDrop /> {stage} <button onClick={() => void invoke('cancel_capture', { id: job.current }).catch(e => setError(errorText(e)))}>Cancel</button></div>}
       {error && <p className="hint warn" role="alert">{error}</p>}
       {warnings.map(warning => <p className="hint warn" key={warning}>{warning}</p>)}
       {(captures ?? []).map(splat => <div key={splat.captureId} className="btn-row">

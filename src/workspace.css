@@ -331,8 +331,7 @@ input:focus, select:focus { border-color: var(--line-2); box-shadow: 0 0 0 2px r
 .update-note h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
 .update-note p { margin: 0 0 10px; color: var(--text-2); font-size: 11.5px; line-height: 1.45; }
 .update-note .notes { max-height: 96px; overflow-y: auto; white-space: pre-wrap; color: var(--muted); font-size: 11px; margin-bottom: 10px; }
-.update-note .bar { height: 2px; background: var(--bg4); margin: 2px 0 10px; overflow: hidden; }
-.update-note .bar span { display: block; height: 100%; background: var(--text); transition: width .2s; }
+.update-note .lq-bar { margin: 2px 0 10px; }
 .update-note .actions { display: flex; gap: 6px; align-items: center; }
 .update-note .actions .spacer { flex: 1; }
 .update-note .actions .quiet { background: transparent; border-color: transparent; color: var(--muted); padding-inline: 6px; }
@@ -352,11 +351,6 @@ input:focus, select:focus { border-color: var(--line-2); box-shadow: 0 0 0 2px r
 
 /* scan tool install progress */
 .tool-install { display: grid; gap: 5px; margin-top: 8px; color: var(--text-2); }
-.tool-install .bar { height: 2px; background: var(--bg4); overflow: hidden; }
-.tool-install .bar span { display: block; height: 100%; background: var(--text); transition: width .25s; }
-.tool-install .bar span.indeterminate { width: 30% !important; animation: tool-busy 1.2s ease-in-out infinite; }
-@keyframes tool-busy { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
-@media (prefers-reduced-motion: reduce) { .tool-install .bar span.indeterminate { animation: none; width: 100% !important; opacity: .4; } }
 
 /* context menu (ContextMenu.tsx) */
 .ctx-layer { position: fixed; inset: 0; z-index: 400; pointer-events: none; }

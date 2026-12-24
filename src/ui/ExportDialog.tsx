@@ -1,3 +1,4 @@
+import { LiquidBar, LiquidTank } from './Liquid'
 import { useEffect, useLayoutEffect, useRef, useState, type FC } from 'react'
 
 import { useStore } from '../state/store'
@@ -188,9 +189,10 @@ export const ExportDialog: FC = () => {
           </div>
         ) : (
           <div className="export-progress">
-            {progress.live === true ? <LiveSlot aspect={res.w / res.h} /> : preview != null && <img src={preview} alt="" />}
+            {progress.live === true ? <LiveSlot aspect={res.w / res.h} /> : preview != null ? <img src={preview} alt="" />
+              : <LiquidTank value={progress.frame > 0 ? progress.frame / Math.max(1, progress.total) : null} aspect={res.w / res.h}><span>{progress.stage}</span></LiquidTank>}
             {(progress.live === true || preview != null) && progress.previewNote != null && <p className="hint">{progress.previewNote}</p>}
-            <div className="bar"><div style={{ width: `${(progress.frame / Math.max(1, progress.total)) * 100}%` }} /></div>
+            {(progress.live === true || preview != null) && <LiquidBar label="Render progress" value={progress.frame > 0 ? progress.frame / Math.max(1, progress.total) : null} />}
             <p title={progress.detail}>{progress.line ?? `${progress.stage} · frame ${progress.frame} / ${progress.total}${progress.eta > 0 ? ` · ${formatEta(progress.eta)}` : ''}`}</p>
             <button className="danger" onClick={() => abortRef.current?.abort()}>Cancel</button>
           </div>

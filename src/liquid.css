@@ -1,0 +1,100 @@
+/* ---------------------------------------------------------------------------
+   Loading states: a flat liquid, paper on graphite (Liquid.tsx).
+   Every movement is a transform, so the compositor runs it and it keeps
+   flowing while the page itself is busy loading. Nothing here may animate
+   a size, a mask or a filter.
+--------------------------------------------------------------------------- */
+:root {
+  --lq-top: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 10' preserveAspectRatio='none'%3E%3Cpath d='M0 5C18-1.5 32-1.5 50 5S82 11.5 100 5V10H0z'/%3E%3C/svg%3E");
+  --lq-front: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 100' preserveAspectRatio='none'%3E%3Cpath d='M5 0C11.5 18 11.5 32 5 50S-1.5 82 5 100H0V0z'/%3E%3C/svg%3E");
+  --lq-ease: cubic-bezier(.3, 1.35, .5, 1); /* runs a little past and settles, like something heavy */
+}
+
+/* a surface seen from the side: .lq-sea holds waves (i) and sinks or rises as a whole */
+.lq-sea { position: absolute; inset: 0; transition: transform 1.1s var(--lq-ease); }
+.lq-sea > i {
+  position: absolute; left: 0; right: calc(-1 * var(--wl)); top: calc(var(--amp) / -2); bottom: -30%; background: var(--c);
+  -webkit-mask: var(--lq-top) 0 0 / var(--wl) var(--amp) repeat-x, linear-gradient(#000 0 0) 0 calc(var(--amp) - .5px) / 100% 100% no-repeat;
+  mask: var(--lq-top) 0 0 / var(--wl) var(--amp) repeat-x, linear-gradient(#000 0 0) 0 calc(var(--amp) - .5px) / 100% 100% no-repeat;
+  animation: lq-left var(--t) linear infinite;
+}
+.lq-sea > i.back { animation-direction: reverse; }
+@keyframes lq-left { to { transform: translateX(calc(-1 * var(--wl))); } }
+
+/* a front running to the right: bars, and the inside of a notice */
+.lq-run { position: absolute; inset: 0; transition: transform .8s var(--lq-ease); }
+.lq-run > i {
+  position: absolute; left: 0; right: calc(var(--amp) / -2); top: 0; bottom: calc(-1 * var(--wl)); background: var(--c);
+  -webkit-mask: var(--lq-front) 100% 0 / var(--amp) var(--wl) repeat-y, linear-gradient(#000 0 0) 0 0 / calc(100% - var(--amp) + .5px) 100% no-repeat;
+  mask: var(--lq-front) 100% 0 / var(--amp) var(--wl) repeat-y, linear-gradient(#000 0 0) 0 0 / calc(100% - var(--amp) + .5px) 100% no-repeat;
+  animation: lq-up var(--t) linear infinite;
+}
+.lq-run > i.back { animation-direction: reverse; }
+@keyframes lq-up { to { transform: translateY(calc(-1 * var(--wl))); } }
+
+/* ---- bar ---- */
+.lq-bar { position: relative; display: block; flex: none; width: 100%; height: 8px; border-radius: 99px; overflow: hidden; background: var(--bg4); isolation: isolate; }
+.lq-bar .lq-run > i { --wl: 22px; --amp: 9px; --t: 1.5s; --c: var(--accent); }
+.lq-bar .lq-run > i.back { --wl: 30px; --amp: 20px; --t: 2.3s; --c: #77756f; }
+/* no telling how long: one slug of it slides back and forth, stretching as it goes */
+.lq-bar .lq-slug { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; animation: lq-slide 2.6s cubic-bezier(.65, 0, .35, 1) infinite alternate; }
+.lq-bar .lq-slug > i { position: absolute; top: 0; bottom: 0; left: 0; width: 26%; border-radius: 99px; background: var(--accent); animation: lq-stretch 1.3s cubic-bezier(.4, 0, .6, 1) infinite alternate; }
+.lq-bar .lq-slug.late { animation-delay: -2.35s; }
+.lq-bar .lq-slug.late > i { background: #77756f; width: 18%; }
+@keyframes lq-slide { to { transform: translateX(78%); } }
+@keyframes lq-stretch { from { transform: scaleX(.55); } to { transform: scaleX(1.25); } }
+
+/* ---- drop: three lopsided discs turning against each other, and a bead that leaves and comes back ---- */
+.lq-drop { position: relative; display: inline-block; flex: none; width: 14px; height: 14px; vertical-align: -2px; color: var(--accent); }
+.lq-drop > i { position: absolute; background: currentColor; }
+.lq-drop > i:nth-child(1) { inset: 18% 24% 22% 18%; border-radius: 62% 38% 46% 54% / 48% 60% 40% 52%; animation: lq-turn 2.3s linear infinite; }
+.lq-drop > i:nth-child(2) { inset: 24% 18% 18% 26%; border-radius: 40% 60% 58% 42% / 60% 42% 58% 40%; animation: lq-turn 3.1s linear infinite reverse; }
+.lq-drop > i:nth-child(3) { inset: 0; background: none; animation: lq-turn 1.9s cubic-bezier(.5, .15, .5, .85) infinite; }
+.lq-drop > i:nth-child(3)::before { content: ''; position: absolute; left: 35%; top: -4%; width: 30%; height: 30%; border-radius: 50%; background: currentColor; animation: lq-bead 1.9s ease-in-out infinite; }
+@keyframes lq-turn { to { transform: rotate(360deg); } }
+@keyframes lq-bead { 0%, 100% { transform: translateY(95%) scale(1.2); } 45%, 60% { transform: translateY(-20%) scale(.95); } }
+
+/* ---- tank: the logo's viewfinder, a sea in it and the sun afloat ---- */
+.lq-tank { position: relative; width: 100%; overflow: hidden; border-radius: 6px; border: 1px solid var(--line); background: var(--bg0); isolation: isolate; }
+.lq-tank .lq-sea { inset: 0 0 -8%; }
+.lq-tank .lq-sea > i { --wl: 300px; --amp: 20px; --t: 4.4s; --c: var(--accent); }
+.lq-tank .lq-sea > i.back { --wl: 420px; --amp: 34px; --t: 7s; --c: #56544f; }
+.lq-tank .lq-sea > i.mid { --wl: 360px; --amp: 26px; --t: 5.6s; --c: #8e8b84; }
+.lq-sun { position: absolute; left: 24%; top: -21px; width: 34px; height: 34px; margin-left: -17px; border-radius: 50%; background: var(--accent); animation: lq-bob 2.2s ease-in-out infinite alternate; }
+@keyframes lq-bob { from { transform: translate(-3px, 5px); } to { transform: translate(3px, -7px); } }
+.lq-marks { position: absolute; inset: 14px; pointer-events: none; mix-blend-mode: difference; color: #ecebe6; }
+.lq-marks > i { position: absolute; width: 18px; height: 18px; border: 0 solid currentColor; }
+.lq-marks > i:nth-child(1) { left: 0; top: 0; border-width: 2px 0 0 2px; }
+.lq-marks > i:nth-child(2) { right: 0; top: 0; border-width: 2px 2px 0 0; }
+.lq-marks > i:nth-child(3) { right: 0; bottom: 0; border-width: 0 2px 2px 0; }
+.lq-marks > i:nth-child(4) { left: 0; bottom: 0; border-width: 0 0 2px 2px; }
+.lq-num { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 2px; text-align: center; mix-blend-mode: difference; color: #ecebe6; }
+.lq-num b { font: 500 52px/1 var(--mono); letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+.lq-num b small { font-size: 22px; letter-spacing: 0; margin-left: 3px; }
+.lq-num span { font-size: 12px; font-weight: 550; }
+
+/* ---- a notice over the picture fills up behind its own words ---- */
+.hud-load { position: relative; overflow: hidden; isolation: isolate; border-radius: 5px; background: rgba(8, 8, 9, .87); padding: 5px 11px 5px 9px; transition: opacity .3s .25s, transform .35s .25s ease-in, margin .25s .5s; }
+.hud-load > * { position: relative; }
+.hud-load > .lq-in { position: absolute; inset: 0; z-index: -1; }
+.hud-load .lq-run > i { --wl: 44px; --amp: 12px; --t: 2.1s; --c: rgba(236, 235, 230, .2); }
+.hud-load .lq-run > i.back { --wl: 60px; --amp: 30px; --t: 3.2s; --c: rgba(236, 235, 230, .13); }
+.hud-load .lq-sea { transform: translateY(58%); }
+.hud-load .lq-sea > i { --wl: 76px; --amp: 7px; --t: 2.4s; --c: rgba(236, 235, 230, .2); }
+.hud-load .lq-sea > i.back { --wl: 104px; --amp: 10px; --t: 3.7s; --c: rgba(236, 235, 230, .13); }
+.hud-load .lq-drop { width: 15px; height: 15px; margin: -1px 0; }
+.hud-load .pct { opacity: .78; }
+.hud-load.out { opacity: 0; transform: translateY(7px); margin-bottom: -28px; }
+
+/* ---- a row of the render queue ---- */
+.lq-row { position: relative; overflow: hidden; isolation: isolate; }
+.lq-row > .lq-in { position: absolute; inset: 0; z-index: -1; }
+.lq-row .lq-run > i { --wl: 52px; --amp: 12px; --t: 2.4s; --c: rgba(236, 235, 230, .14); }
+.lq-row .lq-run > i.back { --wl: 70px; --amp: 30px; --t: 3.6s; --c: rgba(236, 235, 230, .08); }
+
+@media (prefers-reduced-motion: reduce) {
+  .lq-sea > i, .lq-run > i, .lq-drop > i, .lq-drop > i::before, .lq-sun, .lq-bar .lq-slug, .lq-bar .lq-slug > i { animation: none; }
+  .lq-sea, .lq-run, .hud-load { transition-duration: 1ms; transition-delay: 0s; }
+  .lq-drop { animation: lq-breathe 1.6s ease-in-out infinite alternate; }
+}
+@keyframes lq-breathe { from { opacity: .45; } }

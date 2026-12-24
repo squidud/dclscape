@@ -532,6 +532,61 @@ uniform float glassReach;     // how far off (m) walls have their windows (0: no
 // Same as hash2 in native/engine/src/atmosphere.wgsl (Dave Hoskins' hash12).
 float hash2(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 
+// One window's light (cd/m2), black when it is dark. ci: its cell, blk: its 40 m block, pF: the share of floors in use.
+vec3 windowLight(vec2 ci, vec2 blk, float office, float pF) {
+  // Lights go on by floor: a floor is in use (most windows lit) or dark (a few).
+  float floorOn = step(hash2(vec2(ci.y * 0.917, 3.7) + blk * 7.31), pF);
+  if (hash2(ci + blk * 13.17) > mix(0.04, 0.8, floorOn)) return vec3(0.0);
+  // Colour and brightness from night photos of apartment blocks and office
+  // towers (2026-12-12): homes are mostly warm amber (2200-3000 K), some
+  // neutral or cool LED, the odd blue TV glow; curtains make dim orange
+  // windows, and lit windows differ ~5x in brightness. Offices share one
+  // kind of lighting per building (fluorescent, cool LED or warm), often
+  // seen through tinted (greenish) glass.
+  float hb = hash2(ci * 1.37 + blk);
+  float bright = mix(0.25, 1.9, hb * hb);
+  float hc = hash2(ci + 3.3);
+  vec3 cRes = hc < 0.5 ? vec3(1.0, 0.48, 0.16)     // warm LED / incandescent ~2700 K
+            : hc < 0.66 ? vec3(1.0, 0.36, 0.08)    // through curtains / very warm ~2200 K
+            : hc < 0.86 ? vec3(1.0, 0.7, 0.42)     // neutral ~3800 K
+            : hc < 0.96 ? vec3(0.9, 0.95, 1.0)     // cool LED ~6000 K
+            : hc < 0.985 ? vec3(0.55, 0.68, 1.0)   // TV glow
+            : vec3(1.0, 0.6, 0.72);                // coloured lamp
+  bright *= mix(1.0, 0.45, step(0.5, hc) * step(hc, 0.66));
+  float hk = hash2(blk + 2.9);
+  vec3 cOff = hk < 0.45 ? vec3(1.0, 0.88, 0.62)    // fluorescent ~4000 K
+            : hk < 0.8 ? vec3(0.82, 0.92, 1.0)     // cool LED ~5000 K
+            : vec3(1.0, 0.62, 0.3);                // warm ~3000 K
+  cOff *= mix(vec3(0.93), vec3(1.07), vec3(hash2(ci + 7.7), hash2(ci + 8.1), hash2(ci + 8.9)));
+  // tinted curtain walls (about a third of office towers)
+  cOff *= hash2(blk + 4.4) < 0.33 ? vec3(0.82, 1.0, 0.9) : vec3(1.0);
+  // (saturated beyond the photos' look: the tone curve pales bright lights)
+  // each colour carries the same luminance
+  cRes /= dot(cRes, vec3(0.2126, 0.7152, 0.0722));
+  cOff /= dot(cOff, vec3(0.2126, 0.7152, 0.0722));
+  return mix(cRes * 25.0, cOff * 70.0, office) * bright;
+}
+
+// Far away a window covers less than a pixel. Its light must not be spread over the pixel: a lit window is many times
+// brighter than white, so a wall a quarter lit still came out white all over, and distant towers looked far more lit
+// than near ones (user, 2026-12-24). So the cells gather in clusters of 2^lod, about a pixel in size, and each is
+// wholly lit or dark: one of its windows stands in for all, and only as many are kept as the glass covers of the wall
+// (share). The one standing in for a cluster is always one of those that stood in for its halves, so lights stay
+// where they are as the distance changes. g: the place on the wall in cells, whole: it runs on (no panes known).
+vec3 farLight(vec2 g, vec2 fw, vec2 blk, float office, float pF, float share, float lod, float whole) {
+  vec2 cs = vec2(exp2(lod), exp2(max(0.0, lod - 1.0))); // wider than tall: a storey is about two bays high
+  vec2 c = floor(g / cs), f = fract(g / cs);
+  for (int i = 0; i < 12; i++) {
+    float l = lod - float(i);
+    if (l < 0.5) break;
+    float h = hash2(c * 1.731 + blk * 3.1 + l * 7.0);
+    c = vec2(c.x * 2.0 + step(0.5, h), l > 1.5 ? c.y * 2.0 + step(0.5, fract(h * 2.0)) : c.y);
+  }
+  if (hash2(c * 1.91 + blk * 2.3 + 5.5) > share) return vec3(0.0);
+  vec2 edge = clamp((0.5 - abs(f - 0.5)) / max(fw / cs, vec2(1e-3)) + 0.5, 0.0, 1.0);
+  return windowLight(c, blk, office, pF) * mix(1.0, edge.x * edge.y, whole);
+}
+
 // Too narrow for a room behind it: antennas, spires, masts, poles (atmosphere.wgsl thin_here). Along the wall both
 // sides must end within 8 m altogether, with sky or something well behind next to them.
 bool thinHere(vec3 pE, vec3 nE) {
@@ -692,11 +747,13 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     // The window model's panes: each is lit or dark as a whole, by the cell its middle is in. Where the glass
     // runs on (a band of windows, a glass wall) the drawn grid divides it, that way only.
     float share = 1.0;
+    vec2 cg = cell;
     if (known > 0.0) {
       vec4 pn = texture(glassPanes, uv);
       vec2 has = step(0.5, pn.ba / max(gm.g, 1e-4)), to = pn.rg / max(pn.ba, vec2(1e-4)) * has;
       vec2 qc = pE.xy + vec2(-nh.y, nh.x) * to.x + patOff;
-      vec2 cg = vec2((abs(nE.x) > abs(nE.y) ? qc.y : qc.x) / bay, (hAbs + to.y) / floorH), gap = mix(inW, vec2(1.0), has);
+      cg = vec2((abs(nE.x) > abs(nE.y) ? qc.y : qc.x) / bay, (hAbs + to.y) / floorH);
+      vec2 gap = mix(inW, vec2(1.0), has);
       if (known > 0.5) ci = floor(cg);
       vec2 open = mix(2.0 * halfWin, vec2(1.0), has);
       share = open.x * open.y * glassHere;
@@ -704,87 +761,44 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
       fr.y *= 1.0 - known;
     }
     #endif
-    float rw = hash2(ci + blk * 13.17);
     // Buildings differ a lot at night: some are lit up, many are mostly dark
     // (offices after hours, garages, curtains drawn). r4² * 2.2 has mean ~0.73
     // and puts ~20% of blocks below a tenth of the occupancy.
     float act = r4 * r4 * 2.2;
     float occ = clamp(occupancy * (office > 0.5 ? 0.6 : 1.0) * act, 0.0, 0.84);
-    // Lights go on by floor: a floor is in use (most windows lit) or dark (a
-    // few). pF is chosen so the facade still averages occ:
+    // pF, the share of floors in use (windowLight), is chosen so the facade still averages occ:
     // pF * 0.8 + (1 - pF) * 0.04 = occ.
     float pF = clamp((occ - 0.04) / 0.76, 0.0, 1.0);
-    float floorOn = step(hash2(vec2(ci.y * 0.917, 3.7) + blk * 7.31), pF);
-    float lit = step(rw, mix(0.04, 0.8, floorOn));
-    // Colour and brightness from night photos of apartment blocks and office
-    // towers (2026-12-12): homes are mostly warm amber (2200-3000 K), some
-    // neutral or cool LED, the odd blue TV glow; curtains make dim orange
-    // windows, and lit windows differ ~5x in brightness. Offices share one
-    // kind of lighting per building (fluorescent, cool LED or warm), often
-    // seen through tinted (greenish) glass.
-    float hb = hash2(ci * 1.37 + blk);
-    float bright = mix(0.25, 1.9, hb * hb);
-    float hc = hash2(ci + 3.3);
-    vec3 cRes = hc < 0.5 ? vec3(1.0, 0.48, 0.16)     // warm LED / incandescent ~2700 K
-              : hc < 0.66 ? vec3(1.0, 0.36, 0.08)    // through curtains / very warm ~2200 K
-              : hc < 0.86 ? vec3(1.0, 0.7, 0.42)     // neutral ~3800 K
-              : hc < 0.96 ? vec3(0.9, 0.95, 1.0)     // cool LED ~6000 K
-              : hc < 0.985 ? vec3(0.55, 0.68, 1.0)   // TV glow
-              : vec3(1.0, 0.6, 0.72);                // coloured lamp
-    float curtain = step(0.5, hc) * step(hc, 0.66);
-    bright *= mix(1.0, 0.45, curtain);
-    float hk = hash2(blk + 2.9);
-    vec3 cOff = hk < 0.45 ? vec3(1.0, 0.88, 0.62)    // fluorescent ~4000 K
-              : hk < 0.8 ? vec3(0.82, 0.92, 1.0)     // cool LED ~5000 K
-              : vec3(1.0, 0.62, 0.3);                // warm ~3000 K
-    cOff *= mix(vec3(0.93), vec3(1.07), vec3(hash2(ci + 7.7), hash2(ci + 8.1), hash2(ci + 8.9)));
-    // tinted curtain walls (about a third of office towers)
-    cOff *= hash2(blk + 4.4) < 0.33 ? vec3(0.82, 1.0, 0.9) : vec3(1.0);
-    // (saturated beyond the photos' look: the tone curve pales bright lights)
-    // each colour carries the same luminance
-    cRes /= dot(cRes, vec3(0.2126, 0.7152, 0.0722));
-    cOff /= dot(cOff, vec3(0.2126, 0.7152, 0.0722));
-    vec3 Lw = mix(cRes * 25.0, cOff * 70.0, office);
-    // Far away a window covers less than a pixel. A flat facade average looks
-    // like a painted box; real distant towers are mottled, because lights go
-    // on by floor and by office. So: clusters of 2^lod cells, about one pixel
-    // in size, each lit by its own random fraction around the occupancy
-    // (binomial spread for that many windows), fixed in the world and blended
-    // between cluster sizes so nothing pops as the distance changes.
-    float fpx = max(max(fw.x, fw.y), 1e-3);
-    float lodF = max(0.0, log2(fpx * 1.5));
-    float lod0 = floor(lodF), lodT = lodF - lod0;
-    float fr0, fr1;
-    {
-      vec2 cs = vec2(exp2(lod0), exp2(max(0.0, lod0 - 1.0))); // wider than tall: floors read as bands
-      // windows on a floor go together, so a cluster's spread comes from how
-      // many floors it spans, not how many windows; one floor tall is exactly
-      // that floor's state
-      float n = cs.y;
-      // one cell: the same draw as up close, so the lit windows stay where they are
-      float h = lod0 < 0.5 ? rw : hash2(floor(cell / cs) * 1.731 + blk * 3.1 + lod0 * 7.0);
-      // (on a dark floor the odd lit window stays a single light: spread evenly it painted whole
-      // dark towers a flat grey)
-      fr0 = n < 1.5 ? mix(step(h, 0.04 * cs.x) / cs.x, 0.8, floorOn) : clamp(occ + (h - 0.5) * 3.4 * sqrt(0.5776 * pF * (1.0 - pF) / n + 0.0384 / (n * cs.x)), 0.0, 1.0);
-      vec2 cs1 = vec2(exp2(lod0 + 1.0), exp2(lod0));
-      float n1 = cs1.y;
-      float h1 = hash2(floor(cell / cs1) * 1.731 + blk * 3.1 + (lod0 + 1.0) * 7.0);
-      fr1 = n1 < 1.5 ? mix(step(h1, 0.04 * cs1.x) / cs1.x, 0.8, floorOn) : clamp(occ + (h1 - 0.5) * 3.4 * sqrt(0.5776 * pF * (1.0 - pF) / n1 + 0.0384 / (n1 * cs1.x)), 0.0, 1.0);
-    }
-    float frac = mix(fr0, fr1, lodT);
-    float avg = smoothstep(0.3, 0.8, fpx);
-    vec3 one = Lw * win * lit * bright;
+    vec3 lamp = windowLight(ci, blk, office, pF);
+    vec3 one = lamp * win;
     // where the facade photo shows its windows, light those instead of the
     // drawn grid (which floor / bay is lit still comes from the grid cells)
-    one = mix(one, Lw * fr.x * lit * bright, fr.y);
+    one = mix(one, lamp * fr.x, fr.y);
     float cover = 4.0 * halfWin.x * halfWin.y;
     #ifdef GLASS_MAP
     cover = mix(cover, share, known);
     #endif
-    vec3 mean = Lw * cover * frac * 0.95;
+    float fpx = max(max(fw.x, fw.y), 1e-3), lodF = max(0.0, log2(fpx * 1.5)), lod0 = floor(lodF);
+    vec2 at = cell;
+    float whole = 1.0;
+    #ifdef GLASS_MAP
+    if (known > 0.5) { at = cg; whole = 0.0; }
+    #endif
+    // from one size to the next, and from drawn windows to points, each changes over at its own distance
+    float avg = clamp((fpx - 0.3) / 0.5, 0.0, 1.0);
+    vec3 light = one;
+    if (avg > 0.0) {
+      vec2 cs1 = vec2(exp2(lod0 + 1.0), exp2(lod0));
+      float turn = 0.1 + 0.8 * hash2(floor(at / cs1) * 2.17 + blk * 1.7 + lod0), own = 0.1 + 0.8 * hash2(floor(at) * 2.61 + blk * 1.3);
+      float t = smoothstep(turn - 0.1, turn + 0.1, lodF - lod0);
+      vec3 far = vec3(0.0);
+      if (t < 1.0) far += (1.0 - t) * farLight(at, fw, blk, office, pF, cover, lod0, whole);
+      if (t > 0.0) far += t * farLight(at, fw, blk, office, pF, cover, lod0 + 1.0, whole);
+      light = mix(one, far, smoothstep(own - 0.1, own + 0.1, avg));
+    }
     // dark glass / glazed facades show more lit interior than pale masonry
     float glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA) * (1.0 - known));
-    L += mix(one, mean, avg) * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;
+    L += light * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;
   }
 
   // city light scattered into the haze between the camera and this point

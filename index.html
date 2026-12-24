@@ -8,6 +8,49 @@
     <link rel="preconnect" href="https://tile.googleapis.com" />
   </head>
   <body>
+    <!-- boot: shown until the first picture (src/lib/boot.ts drains it). Everything is inline: it has to be there before
+         the scripts and styles are. Only transforms move, so it keeps flowing while the app is being read in. -->
+    <div id="boot" aria-label="DCLScape is starting" role="status">
+      <style>
+        html { background: #0b0b0c }
+        #boot { --wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 10' preserveAspectRatio='none'%3E%3Cpath d='M0 5C18-1.5 32-1.5 50 5S82 11.5 100 5V10H0z'/%3E%3C/svg%3E"); position: fixed; inset: 0; z-index: 9999; overflow: hidden }
+        #boot .sheet { position: absolute; inset: 0; transition: transform 1.05s cubic-bezier(.6, .02, .5, 1) }
+        #boot .sheet.lead { transition-duration: .85s }
+        #boot .sheet > i, #boot .sea > i { position: absolute; left: 0; right: calc(-1 * var(--wl)); top: calc(-1 * var(--up)); bottom: -40%; background: var(--c);
+          -webkit-mask: var(--wave) 0 0 / var(--wl) var(--amp) repeat-x, linear-gradient(#000 0 0) 0 calc(var(--amp) - .5px) / 100% 100% no-repeat;
+          mask: var(--wave) 0 0 / var(--wl) var(--amp) repeat-x, linear-gradient(#000 0 0) 0 calc(var(--amp) - .5px) / 100% 100% no-repeat;
+          animation: boot-x var(--t) linear infinite }
+        #boot .sheet > i { --wl: 620px; --amp: 70px; --up: 72px; --t: 2.6s; --c: #0b0b0c }
+        #boot .sheet > i.mid { --wl: 760px; --amp: 90px; --up: 128px; --t: 3.4s; --c: #56544f; animation-direction: reverse }
+        #boot .sheet > i.top { --wl: 540px; --amp: 80px; --up: 170px; --t: 2.9s; --c: #ecebe6 }
+        #boot .cup { position: absolute; left: 50%; top: 50%; width: 132px; height: 132px; margin: -66px }
+        #boot .cup > b { position: absolute; width: 30px; height: 30px; border: 0 solid #ecebe6 }
+        #boot .cup > b:nth-of-type(1) { left: 0; top: 0; border-width: 6px 0 0 6px }
+        #boot .cup > b:nth-of-type(2) { right: 0; top: 0; border-width: 6px 6px 0 0 }
+        #boot .cup > b:nth-of-type(3) { right: 0; bottom: 0; border-width: 0 6px 6px 0 }
+        #boot .cup > b:nth-of-type(4) { left: 0; bottom: 0; border-width: 0 0 6px 6px }
+        #boot .cup > em { position: absolute; right: 21px; top: 21px; width: 8px; height: 8px; border-radius: 50%; background: #ff453a }
+        #boot .in { position: absolute; inset: 14px; overflow: hidden }
+        #boot .sea { position: absolute; inset: 0; animation: boot-fill 5s cubic-bezier(.2, .7, .3, 1) both }
+        #boot .sea > i { --wl: 104px; --amp: 13px; --up: 6px; --t: 1.9s; --c: #ecebe6 }
+        #boot .sea > i.back { --wl: 140px; --amp: 21px; --up: 13px; --t: 3s; --c: #77756f; animation-direction: reverse }
+        #boot .sea > s { position: absolute; left: 22px; top: -17px; width: 20px; height: 20px; border-radius: 50%; background: #ecebe6; animation: boot-bob .95s ease-in-out infinite alternate }
+        #boot.out { pointer-events: none }
+        #boot.out .sheet { transform: translateY(calc(100% + 190px)) }
+        @keyframes boot-x { to { transform: translateX(calc(-1 * var(--wl))) } }
+        @keyframes boot-fill { from { transform: translateY(104%) } to { transform: translateY(46%) } }
+        @keyframes boot-bob { from { transform: translate(-1px, 4px) } to { transform: translate(2px, -5px) } }
+        @media (prefers-reduced-motion: reduce) {
+          #boot .sheet > i, #boot .sea > i, #boot .sea > s { animation: none }
+          #boot .sea { animation-duration: 1ms }
+          #boot .sheet { transition: none } #boot { transition: opacity .3s } #boot.out { opacity: 0 }
+        }
+      </style>
+      <div class="sheet"><i class="top"></i><i class="mid"></i><i></i>
+        <div class="cup"><div class="in"><div class="sea"><i class="back"></i><s></s><i></i></div></div><b></b><b></b><b></b><b></b><em></em></div>
+      </div>
+    </div>
+    <!-- /boot -->
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

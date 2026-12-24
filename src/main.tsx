@@ -4,6 +4,7 @@ import '@fontsource/ibm-plex-mono/400.css'
 import '@fontsource/ibm-plex-mono/500.css'
 import './index.css'
 import './workspace.css'
+import { endBoot } from './lib/boot'
 import { mirrorDurableStorage, restoreDurableStorage } from './lib/durableStorage'
 
 // restore the desktop app's saved state before the store reads localStorage
@@ -11,6 +12,8 @@ void restoreDurableStorage().then(async () => {
   mirrorDurableStorage()
   const { default: App } = await import('./App')
   createRoot(document.getElementById('root')!).render(<App />)
+  // (Viewport.tsx ends it with its first picture; this is for when none comes)
+  setTimeout(endBoot, 15000)
 })
 
 if (import.meta.env.DEV) {
