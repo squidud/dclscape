@@ -166,7 +166,7 @@ export const LensEditor: FC = () => {
           </div>
           <div className="le-stage">
             <div className="le-3d">
-              <GearStage model={model} yaw={-0.95} />
+              <GearStage model={model} yaw={cutaway ? 1.25 : 0.95} />
               <div className="le-3d-tools">
                 <Toggle value={cutaway} onChange={setCutaway} label="Cutaway" />
                 <span>Iris</span>

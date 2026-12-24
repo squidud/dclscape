@@ -1,17 +1,15 @@
-// The photo studio the 3D models stand in: softboxes for reflections, and pictures
-// built up from many renders with the lamp moved a little each time, which gives
-// soft shadows, dark creases and smooth edges.
+// How the camera and lens models are drawn: a technical line drawing. White outlines, thinner
+// lines for edges and joints, flat dark greys, no perspective; the lens glass keeps its real reflections.
 
 import {
-  AddEquation, BackSide, Box3, BoxGeometry, Color, CustomBlending, DirectionalLight, FloatType, Group, HalfFloatType, Mesh, MeshBasicMaterial, OneFactor, OrthographicCamera,
-  PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Scene, ShaderMaterial, ShadowMaterial, Vector3, WebGLRenderer, WebGLRenderTarget, type Material, type Object3D, type Texture,
+  BackSide, BoxGeometry, Color, DoubleSide, FloatType, HalfFloatType, LinearFilter, Mesh, MeshBasicMaterial, NearestFilter, NoBlending, OrthographicCamera,
+  PlaneGeometry, PMREMGenerator, Scene, ShaderMaterial, Vector3, WebGLRenderer, WebGLRenderTarget, type BufferAttribute, type Material, type Object3D, type Texture,
 } from 'three'
 
-/** what the models reflect: a dark room with a large overhead softbox and two strips */
-export function studioEnvironment(renderer: WebGLRenderer): Texture {
+/** what the lens glass reflects: a dark room with a large overhead softbox and strips */
+function studioEnvironment(renderer: WebGLRenderer): Texture {
   const s = new Scene()
-  const room = new Mesh(new BoxGeometry(20, 12, 20), new MeshBasicMaterial({ color: new Color(0.1, 0.105, 0.115), side: BackSide }))
-  s.add(room)
+  s.add(new Mesh(new BoxGeometry(20, 12, 20), new MeshBasicMaterial({ color: new Color(0.1, 0.105, 0.115), side: BackSide })))
   const lamp = (w: number, h: number, k: number, tint: string, p: [number, number, number]): void => {
     const m = new Mesh(new PlaneGeometry(w, h), new MeshBasicMaterial({ color: new Color(tint).multiplyScalar(k) }))
     m.position.set(...p)
@@ -23,14 +21,10 @@ export function studioEnvironment(renderer: WebGLRenderer): Texture {
   lamp(1.6, 8, 8, '#e6efff', [8.8, 1.5, -1.5])
   lamp(7, 1.6, 4, '#eaf1ff', [2, 2.5, -9])
   lamp(5, 3, 1.2, '#ffffff', [3, 0.5, 9.4])
-  const floor = new Mesh(new PlaneGeometry(20, 20), new MeshBasicMaterial({ color: new Color(0.05, 0.05, 0.055) }))
-  floor.rotation.x = -Math.PI / 2
-  floor.position.y = -3.5
-  s.add(floor)
   const pm = new PMREMGenerator(renderer)
   const t = pm.fromScene(s, 0.015, 0.1, 60).texture
   pm.dispose()
-  s.traverse(o => { if (o instanceof Mesh) { o.geometry.dispose(); (o.material as Material).dispose() } })
+  disposeModel(s)
   return t
 }
 
@@ -42,135 +36,158 @@ export function disposeModel(o: Object3D): void {
   })
 }
 
-/** centres a model on the floor and scales its largest side to 1 */
-export function standModel(model: Object3D): { holder: Group; size: Vector3; scale: number } {
-  const b = new Box3().setFromObject(model)
-  const size = b.getSize(new Vector3()), c = b.getCenter(new Vector3())
-  const scale = 1 / Math.max(size.x, size.y, size.z)
-  const holder = new Group()
-  model.position.sub(new Vector3(c.x, b.min.y, c.z))
-  holder.add(model)
-  holder.scale.setScalar(scale)
-  return { holder, size: size.multiplyScalar(scale), scale }
-}
-
 const FS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }'
-const LIGHTS = 40
 
-let studio: { r: WebGLRenderer; s: Scene; key: DirectionalLight; floor: Mesh; env: Texture } | null = null
-function getStudio(): NonNullable<typeof studio> {
-  if (studio == null) {
-    const r = new WebGLRenderer({ alpha: true, antialias: false, preserveDrawingBuffer: true, premultipliedAlpha: true })
-    r.shadowMap.enabled = true
-    r.shadowMap.type = PCFShadowMap
-    r.setPixelRatio(1)
-    const s = new Scene()
-    const env = studioEnvironment(r)
-    s.environment = env
-    const key = new DirectionalLight('#ffffff', 1)
-    key.castShadow = true
-    key.shadow.mapSize.set(1024, 1024)
-    key.shadow.bias = -0.0008
-    key.shadow.normalBias = 0.004
-    Object.assign(key.shadow.camera, { left: -1.1, right: 1.1, top: 1.1, bottom: -1.1, near: 0.5, far: 9 })
-    s.add(key, key.target)
-    const floor = new Mesh(new PlaneGeometry(12, 12), new ShadowMaterial({ opacity: 0.62 }))
-    floor.rotation.x = -Math.PI / 2
-    floor.receiveShadow = true
-    s.add(floor)
-    studio = { r, s, key, floor, env }
-  }
-  return studio
-}
-
-/**
- * Photographs a model. yaw/pitch: where the camera stands; dist: 1 = just fits.
- * Returns a PNG with a transparent background and the model's shadow on the floor.
- */
-export function photograph(model: Object3D, w: number, h: number, yaw: number, pitch: number, dist = 1): string {
-  const { r, s, key } = getStudio()
-  const { holder, size } = standModel(model)
-  s.add(holder)
-  r.setSize(w, h, false)
-  const cam = new PerspectiveCamera(13, w / h, 0.05, 50)
-  const mid = new Vector3(0, size.y / 2, 0)
-  key.target.position.copy(mid)
-  // fit: project the box corners and step back until all are inside
-  const dir = new Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch))
-  let d = 4
-  const corner = new Vector3()
-  const aim = mid.clone()
-  for (let it = 0; it < 10; it++) {
-    cam.position.copy(aim).addScaledVector(dir, d)
-    cam.lookAt(aim)
-    cam.updateMatrixWorld()
-    let x0 = 9, x1 = -9, y0 = 9, y1 = -9
-    for (let i = 0; i < 8; i++) {
-      corner.set((i & 1 ? 1 : -1) * size.x / 2, i & 2 ? size.y : 0, (i & 4 ? 1 : -1) * size.z / 2).project(cam)
-      x0 = Math.min(x0, corner.x); x1 = Math.max(x1, corner.x); y0 = Math.min(y0, corner.y); y1 = Math.max(y1, corner.y)
-    }
-    // recentre, then step in or out
-    const t = Math.tan(cam.fov * Math.PI / 360) * d
-    aim.addScaledVector(new Vector3(1, 0, 0).applyQuaternion(cam.quaternion), (x0 + x1) / 2 * t * cam.aspect).addScaledVector(new Vector3(0, 1, 0).applyQuaternion(cam.quaternion), (y0 + y1) / 2 * t)
-    d *= Math.max((x1 - x0) / 2, (y1 - y0) / 2) / 0.88
-  }
-  d *= dist
-  cam.position.copy(aim).addScaledVector(dir, d)
-  cam.lookAt(aim)
-
-  const one = new WebGLRenderTarget(w, h, { type: HalfFloatType, samples: 4 })
-  const sum = new WebGLRenderTarget(w, h, { type: FloatType, depthBuffer: false })
-  const flat = new OrthographicCamera(-1, 1, 1, -1, 0, 1)
-  const add = new ShaderMaterial({ uniforms: { t: { value: one.texture } }, vertexShader: FS, fragmentShader: 'uniform sampler2D t; varying vec2 vUv; void main(){ gl_FragColor = min(texture2D(t, vUv), vec4(24.0)); }', blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneFactor, blendDst: OneFactor, depthTest: false, depthWrite: false })
-  const quad = new Mesh(new PlaneGeometry(2, 2), add)
-  quad.frustumCulled = false
+function makeStudio() {
+  const r = new WebGLRenderer({ alpha: true, antialias: false, preserveDrawingBuffer: true, premultipliedAlpha: true })
+  r.setPixelRatio(1)
   r.autoClear = false
+  r.localClippingEnabled = true
   r.setClearColor(0x000000, 0)
-  r.setRenderTarget(sum)
-  r.clear()
-  const right = new Vector3(1, 0, 0).applyQuaternion(cam.quaternion)
-  const front = dir.clone().setY(0).normalize()
-  const golden = Math.PI * (3 - Math.sqrt(5))
-  for (let i = 0; i < LIGHTS; i++) {
-    const u = (i + 0.5) / LIGHTS
-    const p = key.position
-    if (i % 2 === 0) {
-      // the key softbox: up, camera left, spread over about 35 degrees
-      const a = i * golden, q = Math.sqrt(u) * 0.62
-      p.copy(mid).addScaledVector(right, -1.7 + Math.cos(a) * q * 1.6).addScaledVector(front, 1.5 + Math.sin(a) * q).add(new Vector3(0, 2.7 + Math.sin(a) * q * 1.4, 0))
-      key.intensity = 4.3
-      key.color.set('#fff6ea')
-    } else {
-      // the rest of the room, from everywhere above
-      const a = i * golden, y = 0.18 + 0.82 * u, q = Math.sqrt(1 - y * y)
-      p.set(Math.cos(a) * q, y, Math.sin(a) * q).multiplyScalar(3.5).add(mid)
-      key.intensity = 2.1
-      key.color.set('#eaf1ff')
-    }
-    cam.setViewOffset(w, h, ((i * 0.7548776662) % 1) - 0.5, ((i * 0.5698402909) % 1) - 0.5, w, h)
-    r.setRenderTarget(one)
-    r.clear()
-    r.render(s, cam)
-    r.setRenderTarget(sum)
-    r.render(quad, flat)
-  }
-  quad.material = new ShaderMaterial({
-    uniforms: { t: { value: sum.texture }, n: { value: 1 / LIGHTS } }, vertexShader: FS, depthTest: false, depthWrite: false, transparent: false,
-    fragmentShader: `uniform sampler2D t; uniform float n; varying vec2 vUv;
-      vec3 tone(vec3 x){ x *= 1.05; return clamp((x * (2.2 * x + 0.05)) / (x * (2.1 * x + 0.62) + 0.13), 0.0, 1.0); }
-      void main(){ vec4 c = texture2D(t, vUv) * n; float a = clamp(c.a, 0.0, 1.0); vec3 l = tone(c.rgb / max(a, 1e-4));
+  const s = new Scene()
+  s.environment = studioEnvironment(r)
+  const colour = new WebGLRenderTarget(4, 4, { type: HalfFloatType })
+  const shape = new WebGLRenderTarget(4, 4, { type: FloatType, minFilter: NearestFilter, magFilter: NearestFilter })
+  const big = new WebGLRenderTarget(4, 4, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
+  // what the lines are found from: which way a surface faces, which part it is (ribs negative) and its depth
+  const outline = new ShaderMaterial({
+    side: DoubleSide, clipping: true, blending: NoBlending,
+    vertexShader: `#include <clipping_planes_pars_vertex>
+      attribute float groove; attribute float part; varying vec3 vN; varying float vZ; varying float vI;
+      void main(){ vec4 mvPosition = modelViewMatrix * vec4(position, 1.0); vN = normalMatrix * normal; vZ = -mvPosition.z; vI = groove > 0.0 ? -part : part;
+        #include <clipping_planes_vertex>
+        gl_Position = projectionMatrix * mvPosition; }`,
+    fragmentShader: `#include <clipping_planes_pars_fragment>
+      varying vec3 vN; varying float vZ; varying float vI;
+      void main(){
+        #include <clipping_planes_fragment>
+        vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n; gl_FragColor = vec4(n.xy, vI, vZ); }`,
+  })
+  const lines = new ShaderMaterial({
+    uniforms: { t: { value: colour.texture }, g: { value: shape.texture }, px: { value: new Vector3() }, wide: { value: 2 } }, vertexShader: FS, depthTest: false, depthWrite: false, blending: NoBlending,
+    // px: one pixel (x, y) and its size in millimetres (z); wide: width of the outer lines in pixels
+    fragmentShader: `uniform sampler2D t, g; uniform vec3 px; uniform float wide; varying vec2 vUv;
+      vec3 face(vec4 q){ return vec3(q.xy, sqrt(max(0.0, 1.0 - dot(q.xy, q.xy)))); }
+      void main(){
+        vec4 c = texture2D(t, vUv), m = texture2D(g, vUv);
+        if (m.w == 0.0) { gl_FragColor = c; return; }
+        vec3 n = face(m);
+        float outer = 0.0, inner = 0.0, soft_ = 0.0, gap = 1.2 + 4.0 * wide * px.z;
+        for (int i = 0; i < 4; i++) {
+          vec2 d = i == 0 ? vec2(1.0, 0.0) : i == 1 ? vec2(0.0, 1.0) : i == 2 ? vec2(0.707) : vec2(0.707, -0.707);
+          vec2 o = d * px.xy;
+          vec4 a = texture2D(g, vUv - o * wide), b = texture2D(g, vUv + o * wide);
+          if (a.w == 0.0 || b.w == 0.0) outer = 1.0;
+          else outer = max(outer, 0.85 * smoothstep(gap, gap * 1.4, a.w + b.w - 2.0 * m.w));
+          float bend[2];
+          for (int k = 0; k < 2; k++) {
+            vec4 q = texture2D(g, vUv + o * wide * (k == 0 ? -0.36 : 0.36));
+            bend[k] = -1.0;
+            // the nearer of two parts carries the line between them
+            if (q.w == 0.0 || q.w < m.w - gap) continue;
+            bool ribs = q.z < 0.0 && m.z < 0.0;
+            if (abs(abs(q.z) - abs(m.z)) > 0.5) inner = max(inner, 0.62);
+            else if (!ribs) { bend[k] = 1.0 - dot(n, face(q)); inner = max(inner, 0.72 * smoothstep(0.1, 0.2, bend[k])); }
+          }
+          // where a flat face starts to round off
+          if (bend[0] >= 0.0 && bend[1] >= 0.0) soft_ = max(soft_, step(min(bend[0], bend[1]), 2e-5) * smoothstep(0.0004, 0.002, max(bend[0], bend[1])));
+        }
+        c.rgb = mix(c.rgb, vec3(0.9), max(outer, max(inner, soft_ * 0.22)));
+        gl_FragColor = c; }`,
+  })
+  const finish = new ShaderMaterial({
+    uniforms: { t: { value: big.texture }, px: { value: new Vector3() } }, vertexShader: FS, depthTest: false, depthWrite: false, blending: NoBlending,
+    // averages the enlarged drawing down; only the brightest reflections are rolled off
+    fragmentShader: `uniform sampler2D t; uniform vec3 px; varying vec2 vUv;
+      void main(){
+        vec4 c = vec4(0.0); int k = int(px.z);
+        for (int i = 0; i < 9; i++) { if (i >= k * k) break; vec2 q = vec2(float(i % k), float(i / k)) - 0.5 * float(k - 1); vec4 s = texture2D(t, vUv + q * px.xy); s.rgb = max(s.rgb, 0.0); s.rgb = mix(s.rgb, 0.7 + 0.3 * (1.0 - exp(-(s.rgb - 0.7) / 0.3)), step(0.7, s.rgb)); c += s; }
+        c /= float(k * k);
+        float a = clamp(c.a, 0.0, 1.0); vec3 l = c.rgb / max(a, 1e-4);
         vec3 g = mix(l * 12.92, 1.055 * pow(max(l, 1e-5), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, l)); gl_FragColor = vec4(g * a, a); }`,
   })
-  r.setRenderTarget(null)
-  r.clear()
-  r.render(quad, flat)
-  const url = r.domElement.toDataURL('image/png')
-  ;(quad.material as Material).dispose()
-  add.dispose()
-  quad.geometry.dispose()
-  one.dispose()
-  sum.dispose()
-  s.remove(holder)
-  disposeModel(holder)
-  return url
+  const quad = new Mesh(new PlaneGeometry(2, 2), lines)
+  quad.frustumCulled = false
+  return { r, s, colour, shape, big, outline, lines, finish, quad, flat: new OrthographicCamera(-1, 1, 1, -1, 0, 1), cam: new OrthographicCamera(-1, 1, 1, -1, 0, 1) }
+}
+
+let studio: ReturnType<typeof makeStudio> | null = null
+
+/** points to frame: enough of the model's outer shape to fit it exactly */
+function hull(model: Object3D): Vector3[] {
+  const got = model.userData.hull as Vector3[] | undefined
+  if (got != null) return got
+  const v = new Vector3(), best: { d: number; p: Vector3 }[] = Array.from({ length: 98 }, () => ({ d: -Infinity, p: new Vector3() }))
+  const dirs = best.map((_, i) => { const y = 1 - 2 * (i + 0.5) / 98, q = Math.sqrt(1 - y * y), a = i * 2.39996; return new Vector3(Math.cos(a) * q, y, Math.sin(a) * q) })
+  model.updateWorldMatrix(true, true)
+  model.traverse(o => {
+    if (!(o instanceof Mesh)) return
+    const p = o.geometry.getAttribute('position') as BufferAttribute, skip = Math.max(1, Math.floor(p.count / 600))
+    for (let i = 0; i < p.count; i += skip) {
+      v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld)
+      for (let k = 0; k < 98; k++) { const d = v.dot(dirs[k]); if (d > best[k].d) { best[k].d = d; best[k].p.copy(v) } }
+    }
+  })
+  return model.userData.hull = best.map(b => b.p)
+}
+
+export interface GearView { yaw: number; pitch: number; zoom?: number }
+
+/** draws a centred model (millimetres, front along +Z) into a 2D canvas, w × h pixels */
+export function drawGear(model: Object3D, out: CanvasRenderingContext2D, w: number, h: number, view: GearView): void {
+  const { r, s, colour, shape, big, outline, lines, finish, quad, flat, cam } = studio ??= makeStudio()
+  const { yaw, pitch, zoom = 1 } = view
+  const pts = hull(model)
+  // no perspective: frame what is seen from here
+  const dir = new Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch))
+  cam.position.copy(dir).multiplyScalar(4000)
+  cam.up.set(0, 1, 0)
+  cam.lookAt(0, 0, 0)
+  const right = new Vector3().setFromMatrixColumn(cam.matrix.compose(cam.position, cam.quaternion, cam.scale), 0), up = new Vector3().setFromMatrixColumn(cam.matrix, 1)
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
+  for (const p of pts) {
+    const x = p.dot(right), y = p.dot(up)
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
+  }
+  const half = Math.max((x1 - x0) / 2 / (w / h), (y1 - y0) / 2) / 0.9 / zoom
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2
+  cam.left = cx - half * w / h; cam.right = cx + half * w / h; cam.top = cy + half; cam.bottom = cy - half
+  cam.near = 100; cam.far = 8000
+  cam.updateProjectionMatrix()
+
+  // drawn at two or three times the size, then averaged down
+  const k = h > 900 ? 2 : 3, W = w * k, H = h * k
+  if (colour.width !== W || colour.height !== H) { colour.setSize(W, H); shape.setSize(W, H); big.setSize(W, H) }
+  if (r.domElement.width !== w || r.domElement.height !== h) r.setSize(w, h, false)
+  s.add(model)
+  const pass = (target: WebGLRenderTarget | null, scene: Object3D, camera: OrthographicCamera): void => { r.setRenderTarget(target); r.clear(); r.render(scene, camera) }
+  pass(colour, s, cam)
+  // lines come from the solid parts only
+  const hidden: Object3D[] = []
+  model.traverse(o => { if (o instanceof Mesh && (o.material as Material).transparent && o.visible) { o.visible = false; hidden.push(o) } })
+  outline.clippingPlanes = (model.userData.clip as typeof outline.clippingPlanes) ?? null
+  s.overrideMaterial = outline
+  pass(shape, s, cam)
+  s.overrideMaterial = null
+  hidden.forEach(o => { o.visible = true })
+  s.remove(model)
+  ;(lines.uniforms.px.value as Vector3).set(1 / W, 1 / H, 2 * half / H)
+  lines.uniforms.wide.value = k * Math.max(1.15, Math.min(3, h / 330))
+  ;(finish.uniforms.px.value as Vector3).set(1 / W, 1 / H, k)
+  quad.material = lines
+  pass(big, quad, flat)
+  quad.material = finish
+  pass(null, quad, flat)
+  out.clearRect(0, 0, w, h)
+  out.drawImage(r.domElement, 0, 0, w, h)
+}
+
+/** a picture of a centred model, as a PNG with a transparent background */
+export function photograph(model: Object3D, w: number, h: number, yaw: number, pitch: number): string {
+  const cv = document.createElement('canvas')
+  cv.width = w
+  cv.height = h
+  drawGear(model, cv.getContext('2d')!, w, h, { yaw, pitch })
+  disposeModel(model)
+  return cv.toDataURL('image/png')
 }

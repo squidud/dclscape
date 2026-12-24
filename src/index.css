@@ -298,7 +298,10 @@ svg.curves .cmarquee { fill: rgba(122,168,255,.1); stroke: var(--accent2); }
 .le-card.on { border-color: var(--accent); }
 .le-card.mounted b::after { content: ' ●'; color: var(--ok); }
 .le-stage { padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-.le-3d { flex: 1; position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); min-height: 200px; }
+.le-3d { flex: 1; position: relative; background: #101114; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); min-height: 200px; }
+.gear-stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.le-3d:has(.le-3d-tools) .gear-stage { height: calc(100% - 44px); }
+.gear-stage:active { cursor: grabbing; }
 .le-3d-tools { position: absolute; left: 10px; right: 10px; bottom: 10px; display: flex; gap: 10px; align-items: center; background: rgba(10,11,14,.7); backdrop-filter: blur(10px); padding: 6px 10px; border-radius: 8px; }
 .le-3d-tools .slider { flex: 1; }
 .optics-preview { width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line); }

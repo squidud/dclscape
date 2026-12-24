@@ -2,12 +2,12 @@
 // photos of the outside. Simplified, and without any maker's logo or lettering.
 // Front along +Z, up along +Y; the operator's left is +X.
 
-import type { Object3D } from 'three'
+import { Path, RingGeometry, Shape, type Object3D } from 'three'
 
 import type { CameraBody } from '../../lib/bodies'
 import { getLens } from '../../lib/lenses'
 import { buildLens } from './lenses3d'
-import { Kit, blade, cap, glassStack, loft, ribbed } from './parts'
+import { Kit, blade, cap, glassStack, loft, outline, rect, ribbed } from './parts'
 
 const PI = Math.PI
 const lensOn = (k: Kit, id: string, parent: Object3D, p: { x?: number; y?: number; z?: number }): number => buildLens(k, getLens(id, []), k.group(p, parent)).length
@@ -111,7 +111,7 @@ function mini2Head(k: Kit, parent: Object3D, x: number, y: number, z: number): v
   k.box(17, 6, 5.5, 2.2, arm, { x: 7.5, y: 5, z: -13 }, h)
   k.box(23, 20, 17, 5.5, dark, { y: -4, z: 0 }, h)
   k.turn([[0, 8.6], [4, 8.6], [4, 6.6], [2.6, 6]], k.metal('#2b2d30', 0.3), { y: -4, z: 8 }, h)
-  glassStack(k, 6.2, 3.4, 6, '#62ff9c', 0.9, { blades: 0, curve: 1, open: 1 }, k.group({ y: -4, z: 8 }, h))
+  glassStack(k, 6.2, 3.4, 2.8, '#62ff9c', 0.9, { blades: 0, curve: 1, open: 1 }, k.group({ y: -4, z: 8 }, h))
 }
 
 function inspire3(k: Kit): void {
@@ -131,7 +131,7 @@ function inspire3(k: Kit): void {
     k.rod([s * 184, 80, -172], [s * 184, 80, 156], 12.5, 12.5, carbon, g)
     k.box(36, 36, 52, 9, mg, { x: s * 184, y: 80, z: -8 }, g)
     for (const [z, a] of [[172, 0.45], [-188, 1.2]]) {
-      k.turn([[-18, 17], [18, 17]], mg, { x: s * 184, y: 80, z: z * 0.95 }, g)
+      k.turn([[-18, 0.01], [-18, 17], [18, 17], [18, 0.01]], mg, { x: s * 184, y: 80, z: z * 0.95 }, g)
       motor(k, 25, 26, 200, 42, s * a, { x: s * 184, y: 98, z }, tone, '#c7cacd', false, g)
       k.knob(5, 1.6, k.glow(z > 0 ? '#ff4030' : '#39ff88', 1.4), { x: s * 184, y: 80, z: z + (z > 0 ? 8 : -8) * 1.1, ry: z > 0 ? 0 : PI }, g)
     }
@@ -185,7 +185,7 @@ function osmoAction(k: Kit): void {
   const e = k.group({ x: 15, y: 2.5, z: 12.8 }, g)
   k.add(ribbed(0, 6, 13.2, 48, 0.5, 0.5), k.metal('#2b2d30', 0.4), {}, e)
   k.turn([[5.8, 13.2], [7.4, 12.8], [7.4, 10.8], [6, 10.2]], k.metal('#1f2023', 0.35), {}, e, 0.4)
-  glassStack(k, 10.4, 7, 11, '#8a7bff', 1.7, { blades: 0, curve: 1, open: 1 }, e)
+  glassStack(k, 10.4, 7, 6, '#8a7bff', 1.7, { blades: 0, curve: 1, open: 1 }, e)
   k.box(13, 2, 10, 2.6, k.plastic('#26282a', 0.5), { x: -18, y: 21.2 }, g)
   k.turn([[0, 3.8], [0.6, 3.8], [0.6, 2.9]], k.paint('#c4362f'), { x: -18, y: 22, rx: -PI / 2 }, g, 0.1)
   k.box(9, 1.6, 8, 2.2, k.plastic('#26282a', 0.5), { x: 2, y: 21.2 }, g)
@@ -196,7 +196,7 @@ function fx3(k: Kit): void {
   const g = k.root, grey = '#4a4c4f'
   const body = k.plastic(grey, 0.58, 0.8), dark = k.plastic('#1b1c1e', 0.55, 0.5)
   k.box(122, 74, 42, 7, body, {}, g)
-  k.add(loft([{ z: -16, w: 35, h: 71, n: 4 }, { z: 10, w: 34, h: 70, n: 3.6 }, { z: 32, w: 27, h: 66, x: -1, n: 3 }, { z: 41, w: 17, h: 58, x: -2, n: 2.6 }]), k.leather('#1c1d1f'), { x: -47, y: -2 }, g)
+  k.slab(rect(-17.5, -35.5, 17.5, 35.5, 9), -16, 43, k.leather('#1c1d1f'), 15, 6, { x: -47, y: -2 }, g)
   k.box(66, 4, 40, 2, body, { x: 12, y: 38 }, g)
   // threads in the body, the FX3's signature
   for (const [x, y, z, rx, ry] of [[36, 40.1, 6, -PI / 2, 0], [36, 40.1, -11, -PI / 2, 0], [61.1, 18, 4, 0, PI / 2]]) {
@@ -226,25 +226,47 @@ function fx3(k: Kit): void {
 }
 
 function r5(k: Kit): void {
-  const g = k.root
-  const body = k.plastic('#17181a', 0.58, 0.9), skin = k.leather('#141416')
-  // shoulders slope down from the finder hump
-  k.add(loft([{ z: -22, w: 132, h: 70, n: 5 }, { z: -14, w: 136, h: 74, n: 5 }, { z: 14, w: 134, h: 74, n: 5 }, { z: 20, w: 128, h: 70, n: 5 }]), body, { y: -6 }, g)
-  k.add(loft([{ z: -34, w: 36, h: 24, n: 4 }, { z: -20, w: 44, h: 32, n: 3.6 }, { z: 6, w: 50, h: 36, n: 3 }, { z: 25, w: 42, h: 26, y: -3, n: 2.8 }, { z: 31, w: 30, h: 14, y: -7, n: 2.6 }]), body, { x: 6, y: 33 }, g)
-  k.add(loft([{ z: -10, w: 38, h: 66, n: 4 }, { z: 16, w: 37, h: 66, n: 3.6 }, { z: 38, w: 29, h: 62, x: -1, n: 3 }, { z: 48, w: 18, h: 54, x: -2, n: 2.6 }]), skin, { x: -50, y: -8 }, g)
-  k.box(33, 50, 3, 3, skin, { x: 52, y: -12, z: 19.6 }, g)
-  k.box(24, 2, 17, 1.4, k.gloss('#0c0d0c'), { x: -34, y: 32.4, z: -4 }, g)
-  k.dial(9, 5, 34, body, k.metal('#26272a', 0.4), { x: -56, y: 30, z: -10, rx: -PI / 2 }, g)
-  k.dial(7, 9, 30, body, body, { x: -50, y: 30, z: 20, ry: PI / 2, rx: 0 }, g)
-  k.knob(5.4, 3, k.metal('#2b2c2f', 0.32), { x: -52, y: 29, z: 33, rx: -PI / 2 + 0.45 }, g)
-  k.knob(3, 1.5, k.paint('#b3201d'), { x: -40, y: 31, z: 12, rx: -PI / 2 }, g)
-  k.box(14, 3, 16, 1.5, body, { x: 54, y: 31, z: -4 }, g)
-  k.box(20, 4, 20, 0.8, k.metal('#8d9095', 0.35), { x: 6, y: 51.4, z: -10 }, g)
-  for (const s of [-1, 1]) k.turn([[-1, 5], [1, 5], [1, 3.2], [-1, 3.2], [-1, 5]], k.metal('#9b9ea2', 0.3), { x: s * 69, y: 22, z: 0, ry: PI / 2 }, g, 0.2)
-  k.turn([[0, 35], [5, 35], [5, 27], [2, 26]], k.metal('#c1c4c8', 0.22), { x: 8, y: -6, z: 19 }, g)
-  k.turn([[-2, 37], [2, 37], [2, 35]], body, { x: 8, y: -6, z: 19 }, g)
-  k.knob(1.6, 0.5, k.paint('#c4242a'), { x: 8, y: 24.6, z: 24, ry: 0 }, g, 0.1)
-  lensOn(k, 'canon-rf-24-105', g, { x: 8, y: -6, z: 24 })
+  const g = k.root, up = { rx: -PI / 2 }
+  const body = k.plastic('#2c2d30'), dark = k.plastic('#141517'), skin = k.leather('#1c1d1f'), steel = k.metal('#c9ccd0'), light = k.paint('#d8dade')
+  k.slab(outline([[-78, 36, 13], [62, 36, 13], [62, -42, 9], [-78, -42, 9]]), -22, 14, body, 2.6, 1.6, {}, g)
+  k.slab(rect(33, -36, 59, 18, 5), 13, 14.9, skin, 0.5, 0.5, {}, g)
+  k.box(100, 0.7, 0.6, 0.2, k.matte(), { x: 6, y: -38.8, z: 13.9 }, g)
+  // finder hump with the flash shoe on it
+  k.slab(outline([[-31, 33, 4], [-22, 50, 6], [-12, 56, 5], [12, 56, 5], [22, 50, 6], [31, 33, 4]]), -20, 25, body, 9, 6, {}, g)
+  k.box(21, 3.4, 23, 0.6, steel, { y: 57, z: -6 }, g)
+  k.box(14, 1, 21.4, 0.3, k.matte(), { y: 58.5, z: -5 }, g)
+  for (const s of [-1, 1]) { k.box(3.4, 2.4, 23, 0.5, steel, { x: s * 8.8, y: 59.2, z: -6 }, g); k.box(1.6, 1, 22, 0.3, steel, { x: s * 6.6, y: 60, z: -6 }, g) }
+  for (const [x, z] of [[0, -4], [-3, -9], [3, -9], [-3, -12.5], [3, -12.5]]) k.knob(x === 0 ? 1.3 : 0.8, 0.4, steel, { x, y: 58.9, z, ...up }, g, 0.1)
+  // left and right dials, standing on the top plate
+  k.knob(11.4, 2.6, body, { x: -61, y: 35, z: -11, ...up }, g)
+  k.dial(10, 7, 46, body, dark, { x: -61, y: 37.4, z: -11, ...up }, g)
+  k.turn([[0, 3], [0.4, 3], [0.4, 2.3]], light, { x: -61, y: 44.7, z: -11, ...up }, g, 0.05)
+  k.knob(10.4, 2.4, body, { x: 45, y: 35.2, z: -4, ...up }, g)
+  k.dial(8.8, 4.4, 38, body, dark, { x: 45, y: 37.4, z: -4, ...up }, g)
+  k.box(1, 0.4, 4.4, 0.1, light, { x: 45, y: 42.2, z: -7.4 }, g)
+  // top display
+  k.box(16, 1.6, 21, 0.7, body, { x: -39, y: 36.2, z: -5 }, g)
+  k.box(14, 0.8, 19, 0.4, k.gloss(), { x: -39, y: 36.9, z: -5 }, g)
+  for (const [x, z, w] of [[-42.2, -11.4, 5.4], [-35.4, -11.4, 3.6], [-40.6, -7, 8.6], [-40.9, 1.6, 8]]) k.box(w, 0.3, 1.3, 0.1, light, { x, y: 37.3, z }, g)
+  // grip, its rubber, the dial let into it and the shutter button
+  k.slab(outline([[-80, 38, 11], [-46, 38, 11], [-42, -44, 13], [-80, -44, 12]]), -4, 47, dark, 17, 7, {}, g)
+  k.slab(outline([[-71.5, 24, 5], [-53.5, 24, 5], [-51, -35, 6], [-71.5, -35, 6]]), 40, 48, skin, 0.7, 0.7, {}, g)
+  k.dial(7, 15, 40, dark, dark, { x: -70, y: 36, z: 21, ry: PI / 2 }, g)
+  k.knob(7.4, 8, body, { x: -62, y: 32, z: 34, ...up }, g)
+  k.knob(5.2, 2.4, steel, { x: -62, y: 39.8, z: 34, ...up }, g)
+  k.knob(2.6, 1.6, light, { x: -46, y: 35.6, z: 9.5, ...up }, g)
+  // strap lugs: a plate on the body with the frame hanging from it
+  for (const [e, s] of [[-78, -1], [62, 1]]) {
+    k.box(8, 10, 9, 1.4, steel, { x: e + s * 2, y: 24, z: -7.5 }, g)
+    const q = e + s * 8, f = outline([[q - 5.4, 28, 1.4], [q + 5.4, 28, 1.4], [q + 6.6, 11, 1.4], [q - 6.6, 11, 1.4]])
+    f.holes.push(new Path(outline([[q - 3.3, 26, 0.8], [q + 3.3, 26, 0.8], [q + 4.3, 13, 0.8], [q - 4.3, 13, 0.8]]).getPoints(4)))
+    k.slab(f, -8.8, -6.2, steel, 0.4, 0.4, {}, g)
+  }
+  // mount and release button
+  k.turn([[0, 37], [4, 37], [5, 35.4], [5, 30]], body, { y: -3, z: 13 }, g)
+  k.turn([[4, 33.6], [6.6, 33.6], [6.6, 24]], steel, { y: -3, z: 13 }, g)
+  k.knob(5, 5, dark, { x: 40, y: -21, z: 13.6 }, g)
+  lensOn(k, 'canon-rf-24-105', g, { y: -3, z: 19.6 })
 }
 
 function komodo(k: Kit): void {
@@ -304,7 +326,7 @@ function alexa(k: Kit, w: number, h: number, d: number, big: boolean, lens: stri
   k.rod([-w * 0.3, 14, 10], [2, 14, 10], 6, 6, mg, f)
   k.box(38, 40, 66, 8, dark, { y: 14, z: 2 }, f)
   k.rod([0, 14, -30], [0, 14, -76], 16, 17, dark, f)
-  k.turn([[0, 20], [14, 25], [16, 23], [16, 14]], k.rubber(), { y: 14, z: -74, ry: PI }, f)
+  k.turn([[-2, 13], [0, 20], [14, 25], [16, 23], [16, 14]], k.rubber(), { y: 14, z: -74, ry: PI }, f)
   // battery and base with rods
   k.box(w * 0.72, h * 0.8, 40, 7, k.plastic('#222326', 0.6), { z: -d * 0.42 - 20 }, g)
   k.box(w * 0.8, 20, d * 0.8, 4, mg, { y: -h * 0.42 - 10, z: 0 }, g)
@@ -312,33 +334,81 @@ function alexa(k: Kit, w: number, h: number, d: number, big: boolean, lens: stri
   lensOn(k, lens, g, { z: d * 0.44 + 19 })
 }
 
-/** a 1960s spring-wound news camera: lens turret and twin-reel magazine */
+/** a 1960s news camera, seen from the crank side: twin film chambers and a lens turret */
 function film16(k: Kit): void {
-  const g = k.root
-  const grey = k.paint('#6b6f72', 0.45), skin = k.leather('#17181a'), chrome = k.metal('#c9ccd0', 0.2), dark = k.metal('#232427', 0.4)
-  k.add(loft([{ z: -86, w: 74, h: 128, n: 4 }, { z: -78, w: 82, h: 138, n: 4.4 }, { z: 46, w: 82, h: 138, n: 4.4 }, { z: 54, w: 74, h: 128, n: 4 }]), grey, {}, g)
-  k.box(85, 92, 104, 6, skin, { y: -8, z: -16 }, g)
-  for (const [y, z, r] of [[122, -44, 62], [122, 44, 62]]) {
-    k.turn([[-24, r - 3], [-22, r], [22, r], [24, r - 3], [24, 0.01]], grey, { y, z, ry: PI / 2 }, g, 2)
-    k.turn([[24, r * 0.8], [25.4, r * 0.8], [25.4, r * 0.74]], chrome, { y, z, ry: PI / 2 }, g, 0.3)
-    k.dial(9, 5, 24, dark, chrome, { x: 24, y, z, ry: PI / 2 }, g)
+  // here x runs towards the front and z out of the door
+  const g = k.group({ ry: -PI / 2 })
+  const grey = k.paint('#6f7377'), pale = k.paint('#8a8e93'), skin = k.leather('#1c1d1f'), chrome = k.metal('#c9ccd0'), dark = k.metal('#1c1d20'), light = k.paint('#eceef1')
+  k.slab(rect(-26, -78, 18, -68, 2), -16, 16, dark, 0.8, 0.8, {}, g)
+  k.slab(outline([[-64, 58, 22], [54, 58, 16], [54, -72, 15], [-64, -72, 15]]), -32, 21, grey, 2, 1.4, {}, g)
+  // one closed magazine: two film chambers on a neck that stands on the body
+  k.slab(outline([[-62, 94, 2], [56, 94, 2], [40, 54, 2], [-46, 54, 2]]), -13, 13, grey, 0.8, 0.8, {}, g)
+  for (const [cx, full] of [[-47, 0.55], [41, 0.92]]) {
+    const c = k.group({ x: cx, y: 116 }, g)
+    k.turn([[-15, 0.01], [-15, 43.5], [15, 43.5], [15, 0.01]], grey, {}, c, 1)
+    // the wound film, seen through three windows in the cover
+    k.knob(34, 0.3, k.matte(), { z: 15 }, c, 0.05)
+    for (let r = 12; r < 12 + 21 * full; r += 3.4) k.add(new RingGeometry(r, r + 1.7, 72), k.rubber('#4a4d53'), { z: 15.4 }, c)
+    const cover = new Shape()
+    cover.absarc(0, 0, 41, 0, PI * 2, false)
+    for (let i = 0; i < 3; i++) {
+      const a = i * PI * 2 / 3 + 0.35, w = new Path()
+      w.absarc(0, 0, 32, a - 0.78, a + 0.78, false)
+      w.absarc(0, 0, 15, a + 0.62, a - 0.62, true)
+      w.closePath()
+      cover.holes.push(w)
+    }
+    k.slab(cover, 14.6, 17.4, grey, 0.4, 0.4, {}, c)
+    k.turn([[17.2, 37], [17.8, 37], [17.8, 36.2], [17.2, 36.2]], chrome, {}, c, 0.1)
+    for (let i = 0; i < 6; i++) k.screw({ x: Math.cos(i * PI / 3 + 0.2) * 39, y: Math.sin(i * PI / 3 + 0.2) * 39, z: 17.3 }, 1.2, c)
+    k.knob(11, 3.4, chrome, { z: 17 }, c)
+    k.dial(7, 6, 28, dark, dark, { z: 20.2 }, c)
   }
-  k.turn([[0, 48], [7, 48], [9, 45], [9, 0.01]], chrome, { y: 2, z: 54 }, g)
-  lensOn(k, 'helios-44', g, { y: 26, z: 68 })
-  const small = (a: number, len: number, r: number): void => {
-    const q = k.group({ x: Math.cos(a) * 27, y: 2 + Math.sin(a) * 27, z: 63 }, g)
-    k.turn([[0, r * 0.8], [len * 0.2, r * 0.8], [len * 0.2, r]], chrome, {}, q)
-    k.add(ribbed(len * 0.2, len * 0.5, r, 30, 0.8), dark, {}, q)
-    k.turn([[len * 0.5, r], [len, r * 1.05], [len, r * 0.8], [len * 0.9, r * 0.75]], chrome, {}, q)
-    glassStack(k, r * 0.74, len * 0.92, len * 0.6, '#ffb45e', r * 0.12, { blades: 6, curve: 0.2, open: 1 }, q)
+  // lens turret at the front
+  const t = k.group({ x: 53, y: -8, ry: PI / 2 }, g)
+  k.add(ribbed(0, 7, 37.4, 90, 0.6), chrome, {}, t)
+  k.turn([[6.6, 37], [7.6, 36], [7.6, 0.01]], pale, {}, t)
+  k.knob(6, 2, dark, { z: 7.4 }, t)
+  k.screw({ z: 9.2 }, 2.6, t)
+  for (const a of [0.52, 2.62, 4.71]) k.screw({ x: Math.cos(a) * 31, y: Math.sin(a) * 31, z: 7.5 }, 1.5, t)
+  const tube = (x: number, y: number, q: number, len: number): void => {
+    const u = k.group({ x, y, z: 7 }, t), n = len / 100
+    k.turn([[0, 8.5 * q], [6, 8.5 * q], [6, 5]], chrome, {}, u)
+    k.turn([[5.6, 6], [5.6, 11 * q], [6 + 82 * n, 11 * q], [6 + 82 * n, 6]], dark, {}, u)
+    k.add(ribbed(6 + 4 * n, 6 + 34 * n, 11.4 * q, 40, 0.7), dark, {}, u)
+    k.turn([[6 + 38 * n, 10.6 * q], [6 + 38 * n, 11.8 * q], [6 + 46 * n, 11.8 * q], [6 + 46 * n, 10.6 * q]], chrome, {}, u)
+    k.add(ribbed(6 + 48 * n, 6 + 78 * n, 12 * q, 48, 0.6), chrome, {}, u)
+    k.turn([[6 + 80 * n, 11 * q], [6 + 80 * n, 13 * q], [6 + len, 13 * q], [6 + len, 11.6 * q], [6 + 88 * n, 10 * q]], chrome, {}, u)
+    glassStack(k, 10.4 * q, 6 + 92 * n, Math.max(14, 60 * n), '#ffb45e', 1.3 * q, { blades: 6, curve: 0.2, open: 1 }, u)
   }
-  small(PI * 1.18, 30, 13)
-  small(-PI * 0.18, 64, 14)
-  k.rod([50, 40, -70], [50, 40, 52], 12, 12, dark, g)
-  k.turn([[0, 14], [10, 18], [12, 16], [12, 9]], k.rubber(), { x: 50, y: 40, z: -70, ry: PI }, g)
-  k.turn([[0, 10], [2, 26], [6, 26], [6, 8]], chrome, { x: -43, y: -20, z: -20, ry: -PI / 2 }, g)
-  k.rod([-49, -20, -20], [-49, 14, 6], 4, 4, chrome, g)
-  k.rod([-60, 14, 6], [-47, 14, 6], 6, 6, k.plastic('#1b1c1e'), g)
+  tube(-2, 21, 1, 46)
+  tube(18, -16, 0.86, 22)
+  tube(-18, -16, 0.86, 30)
+  // the door and all that is mounted on it
+  k.slab(outline([[-60, 54, 19], [50, 54, 13], [50, -68, 12], [-60, -68, 12]]), 18, 30, pale, 1.6, 1.4, {}, g)
+  k.slab(rect(-53, -61, 43, 47, 8), 29, 31, skin, 0.5, 0.5, {}, g)
+  k.box(24, 14, 3, 1.4, chrome, { x: -35.5, y: -7.5, z: 31 }, g)
+  k.box(20.5, 10.5, 1, 0.4, dark, { x: -35.5, y: -7.5, z: 32.4 }, g)
+  k.print('042', '#f0f1f3', 20, 10, 7.6, { x: -35.5, y: -7.7, z: 32.95 }, g)
+  k.knob(13, 2.4, chrome, { x: -35.5, y: -38, z: 30.6 }, g)
+  for (let i = 0; i < 24; i++) k.box(i % 4 === 0 ? 2.4 : 1.4, 0.45, 0.3, 0.1, k.matte(), { x: -35.5 + Math.cos(i * PI / 12) * 11.2, y: -38 + Math.sin(i * PI / 12) * 11.2, z: 33.05, rz: i * PI / 12 }, g)
+  k.dial(8.6, 5, 34, dark, dark, { x: -35.5, y: -38, z: 32.8 }, g)
+  k.box(1, 5, 0.4, 0.1, light, { x: -35.5, y: -33.6, z: 38.3 }, g)
+  // the crank
+  k.add(ribbed(30.4, 33, 23.6, 100, 0.4), chrome, { x: 12, y: -30 }, g)
+  k.turn([[32.6, 23], [33.4, 23], [33.4, 20], [32.9, 19.4], [32.9, 0.01]], pale, { x: 12, y: -30 }, g, 0.2)
+  k.knob(8.5, 7.4, chrome, { x: 12, y: -30, z: 32.8 }, g)
+  const arm = k.group({ x: 12, y: -30, rz: 0.95 }, g)
+  k.slab(outline([[-7, 6.4, 5.5], [8, 5.6, 4], [36, 4.4, 4], [41, 0, 3], [36, -4.4, 4], [8, -5.6, 4], [-7, -6.4, 5.5]]), 40, 44, chrome, 0.5, 0.5, {}, arm)
+  k.screw({ z: 43.9 }, 2.6, arm)
+  k.turn([[43.6, 3], [46, 3], [46, 5.4], [60, 6], [62.4, 4], [62.4, 0.01]], dark, { x: 36 }, arm, 0.8)
+  // finder tube on two brackets
+  const f = k.group({ x: -66, y: 35, z: 38, ry: PI / 2 }, g)
+  k.turn([[0, 0.01], [0, 9], [8, 9.6], [8, 7]], k.rubber(), {}, f)
+  k.turn([[7.6, 7.6], [12, 7.6], [12, 6.8], [92, 6.8], [92, 8], [96, 8]], chrome, {}, f)
+  k.turn([[95.6, 7], [95.6, 8.8], [111, 8.8], [111, 7.6], [107, 6.8]], dark, {}, f)
+  glassStack(k, 6.9, 107, 8, '#7a8cff', 0.8, { blades: 0, curve: 1, open: 1 }, f)
+  for (const x of [-37.5, 16.5]) k.box(6, 9, 6, 1, chrome, { x, y: 32, z: 31.6 }, g)
 }
 
 /** an early-80s shoulder camcorder */
@@ -369,10 +439,10 @@ function tapeCam(k: Kit): void {
   // finder tube, microphone, handle
   const f = k.group({ x: 66, y: 66, z: 42 }, g)
   k.rod([0, 0, 44], [0, 0, -70], 17, 17, body, f)
-  k.turn([[0, 20], [20, 27], [24, 25], [24, 14]], k.rubber(), { z: -70, ry: PI }, f)
+  k.turn([[-2, 14], [0, 20], [20, 27], [24, 25], [24, 14]], k.rubber(), { z: -70, ry: PI }, f)
   k.rod([-36, 2, 10], [-10, 0, 10], 7, 7, chrome, f)
-  k.rod([0, 88, 96], [0, 88, -8], 10, 10, k.plastic('#141517', 0.9, 1.5), g)
-  k.rod([0, 64, 16], [0, 80, 16], 6, 6, chrome, g)
+  k.rod([0, 88, 118], [0, 88, 22], 10, 10, k.plastic('#141517', 0.9, 1.5), g)
+  k.rod([0, 60, 46], [0, 80, 46], 6, 6, chrome, g)
   k.rod([0, 104, -170], [0, 104, 12], 11, 11, k.rubber('#1b1c1e'), g)
   for (const z of [-160, 0]) k.rod([0, 60, z], [0, 104, z], 8, 8, body, g)
   k.box(60, 10, 96, 5, k.rubber(), { y: -68, z: -96 }, g)
@@ -396,9 +466,9 @@ function engCam(k: Kit): void {
   k.rod([-58, -6, 0], [0, -4, 0], 7, 7, mg, f)
   k.box(48, 42, 62, 8, dark, {}, f)
   k.rod([0, 0, -30], [0, 0, -84], 20, 18, dark, f)
-  k.turn([[0, 22], [18, 29], [22, 27], [22, 14]], k.rubber(), { z: -84, ry: PI }, f)
+  k.turn([[-2, 15], [0, 22], [18, 29], [22, 27], [22, 14]], k.rubber(), { z: -84, ry: PI }, f)
   k.rod([-58, 112, -40], [-58, 112, 128], 11, 11, k.plastic('#141517', 0.95, 2), g)
-  k.rod([-46, 78, 40], [-58, 104, 40], 6, 6, mg, g)
+  k.rod([-46, 68, 40], [-58, 104, 40], 6, 6, mg, g)
   k.box(92, 116, 56, 7, dark, { y: 4, z: -166 }, g)
   k.box(76, 18, 118, 8, k.rubber(), { y: -82, z: -52 }, g)
 }
@@ -415,10 +485,10 @@ export function buildBuiltIn(k: Kit, lensId: string): boolean {
 
 const LEGACY: Record<string, string> = { 'pro-drone': 'dji-mavic3-pro', 'cine-drone': 'dji-inspire3', 'fpv-action': 'gopro-hero11', cinewhoop: 'dji-osmo-action', 'heli-s35': 'red-komodo', 'heli-ff': 'arri-mini-lf', 'cinema-s35-43': 'arri-alexa35' }
 
-/** view for the picture: yaw and pitch in radians, distance factor */
-export const CAMERA_VIEW: Record<string, [number, number, number]> = {
-  'sony-fx3': [-0.62, 0.24, 1], 'canon-r5': [-0.62, 0.26, 1], 'red-komodo': [0.75, 0.3, 1], 'tape-composite': [0.72, 0.2, 1],
-  'dji-mavic3-pro': [0.62, 0.32, 0.92], 'dji-inspire3': [0.62, 0.26, 0.92], 'dji-mini2': [0.62, 0.32, 0.92], 'gopro-hero11': [0.5, 0.22, 1], 'dji-osmo-action': [0.5, 0.22, 1],
+/** where the picture is taken from: yaw and pitch in radians */
+export const CAMERA_VIEW: Record<string, [number, number]> = {
+  'sony-fx3': [-0.56, 0.26], 'canon-r5': [-0.52, 0.28], 'red-komodo': [0.75, 0.3], 'tape-composite': [0.72, 0.2], 'film-16-bw': [-1.07, 0.2],
+  'dji-mavic3-pro': [0.62, 0.36], 'dji-inspire3': [0.62, 0.28], 'dji-mini2': [0.62, 0.36], 'gopro-hero11': [0.42, 0.22], 'dji-osmo-action': [0.42, 0.22],
 }
 
 export function buildCamera(k: Kit, body: CameraBody): void {

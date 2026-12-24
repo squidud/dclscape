@@ -2,9 +2,10 @@
 // a model's front looks along +Z. No maker's logo appears on any model.
 
 import {
-  AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, Color, DoubleSide, FrontSide, Group, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
-  MeshStandardMaterial, Path, PlaneGeometry, Quaternion, RepeatWrapping, Shape, ShapeGeometry, SRGBColorSpace, Vector3, type Material, type Object3D, type Plane, type Texture,
+  AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, Color, DoubleSide, ExtrudeGeometry, FrontSide, Group, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
+  Path, PlaneGeometry, Quaternion, RepeatWrapping, ShaderMaterial, Shape, ShapeGeometry, SRGBColorSpace, Vector3, type Material, type Object3D, type Plane, type Texture,
 } from 'three'
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 
 type P2 = [number, number]
@@ -54,6 +55,7 @@ function strip(profile: P2[], seg: number, smooth: boolean): BufferGeometry {
 
 /** a turned part with softened edges: [z, r] profile, rear to front */
 export function turned(p: P2[], bevel = 0.5, seg = 96): BufferGeometry {
+  bevel *= 0.15 // corners stay sharp, a line is drawn along them
   const out: P2[] = [p[0]]
   for (let i = 1; i < p.length - 1; i++) {
     const a = p[i - 1], b = p[i], c = p[i + 1]
@@ -91,8 +93,8 @@ export function ribbed(z0: number, z1: number, r: number, n: number, depth: numb
     const w = duty / n, s = slope / n
     ring.push([a, r], [a + s, r + depth], [a + w, r + depth], [a + w + s, r])
   }
-  const pos: number[] = [], idx: number[] = []
-  const quad = (a: number[], b: number[], c: number[], d: number[]): void => { const i = pos.length / 3; pos.push(...a, ...b, ...c, ...d); idx.push(i, i + 1, i + 2, i, i + 2, i + 3) }
+  const pos: number[] = [], idx: number[] = [], groove: number[] = []
+  const quad = (a: number[], b: number[], c: number[], d: number[]): void => { const i = pos.length / 3; pos.push(...a, ...b, ...c, ...d); for (const v of [a, b, c, d]) groove.push(Math.hypot(v[0], v[1]) > r + depth * 0.5 ? 0.01 : 1); idx.push(i, i + 1, i + 2, i, i + 2, i + 3) }
   const at = (p: P2, z: number, dr = 0): number[] => { const t = p[0] * Math.PI * 2, q = p[1] + dr; return [Math.cos(t) * q, Math.sin(t) * q, z] }
   const ch = Math.min(0.35, (z1 - z0) * 0.08)
   for (let i = 0; i < ring.length; i++) {
@@ -106,10 +108,26 @@ export function ribbed(z0: number, z1: number, r: number, n: number, depth: numb
   }
   const g = new BufferGeometry()
   g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3))
+  g.setAttribute('groove', new BufferAttribute(new Float32Array(groove), 1))
   g.setIndex(idx)
   g.computeVertexNormals()
   return g
 }
+
+/** a closed outline with rounded corners: [x, y, radius] */
+export function outline(p: [number, number, number][]): Shape {
+  const s = new Shape(), n = p.length
+  p.forEach(([x, y, r], i) => {
+    const [ax, ay] = p[(i + n - 1) % n], [bx, by] = p[(i + 1) % n]
+    const la = Math.hypot(ax - x, ay - y), lb = Math.hypot(bx - x, by - y), d = Math.min(r, la * 0.49, lb * 0.49)
+    const x0 = x + (ax - x) / la * d, y0 = y + (ay - y) / la * d
+    if (i === 0) s.moveTo(x0, y0); else s.lineTo(x0, y0)
+    if (d > 0) s.quadraticCurveTo(x, y, x + (bx - x) / lb * d, y + (by - y) / lb * d)
+  })
+  s.closePath()
+  return s
+}
+export const rect = (x0: number, y0: number, x1: number, y1: number, r: number): Shape => outline([[x0, y0, r], [x1, y0, r], [x1, y1, r], [x0, y1, r]])
 
 export interface Section { z: number; w: number; h: number; x?: number; y?: number; n?: number }
 
@@ -217,49 +235,10 @@ function texture(key: string, w: number, h: number, draw: (c: CanvasRenderingCon
   return t
 }
 
-const grain = (): Texture => texture('grain', 256, 256, c => {
-  const d = c.createImageData(256, 256)
-  let s = 7
-  for (let i = 0; i < 65536; i++) {
-    s = (s * 16807) % 2147483647
-    const v = 118 + (s % 20)
-    d.data.set([v, v, v, 255], i * 4)
-  }
-  c.putImageData(d, 0, 0)
-}, false)
-
-const leather = (): Texture => texture('leather', 512, 512, c => {
-  c.fillStyle = '#6a6a6a'
-  c.fillRect(0, 0, 512, 512)
-  let s = 11
-  const rnd = (): number => { s = (s * 16807) % 2147483647; return s / 2147483647 }
-  for (let i = 0; i < 2600; i++) {
-    const x = rnd() * 512, y = rnd() * 512, r = 4 + rnd() * 5
-    for (const [ox, oy] of [[0, 0], [512, 0], [0, 512], [-512, 0], [0, -512]]) {
-      const g = c.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r)
-      g.addColorStop(0, 'rgba(200,200,200,.75)')
-      g.addColorStop(0.8, 'rgba(150,150,150,.3)')
-      g.addColorStop(1, 'rgba(60,60,60,0)')
-      c.fillStyle = g
-      c.fillRect(x + ox - r, y + oy - r, r * 2, r * 2)
-    }
-  }
-}, false)
-
-const weave = (): Texture => texture('weave', 64, 64, c => {
-  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
-    const on = (x + y) % 4 < 2
-    const g = on ? c.createLinearGradient(x * 8, 0, x * 8 + 8, 0) : c.createLinearGradient(0, y * 8, 0, y * 8 + 8)
-    g.addColorStop(0, on ? '#1a1b1d' : '#101113')
-    g.addColorStop(0.5, on ? '#2c2e31' : '#1d1e20')
-    g.addColorStop(1, on ? '#1a1b1d' : '#101113')
-    c.fillStyle = g
-    c.fillRect(x * 8, y * 8, 8, 8)
-  }
-}, true)
-
 /** engraved markings around a barrel: labels spread evenly, with ticks between them */
 function scaleTexture(labels: string[], colour: string, second: string | undefined, repeat: number, ticks: number): Texture {
+  colour = '#e8eaed'
+  if (second != null) second = '#9a9da4'
   return texture(`scale:${labels.join('|')}:${colour}:${second}:${repeat}:${ticks}`, 4096, 128, c => {
     c.clearRect(0, 0, 4096, 128)
     c.textAlign = 'center'
@@ -282,37 +261,68 @@ function scaleTexture(labels: string[], colour: string, second: string | undefin
 }
 
 const printed = (text: string, colour: string, size: number, w: number, h: number): Texture => texture(`print:${text}:${colour}:${size}:${w}:${h}`, w, h, c => {
-  c.fillStyle = colour
+  c.fillStyle = '#e8eaed'
   c.font = `600 ${size}px Arial, Helvetica, sans-serif`
   c.textAlign = 'center'
   c.textBaseline = 'middle'
   text.split('\n').forEach((l, i, a) => c.fillText(l, w / 2, h / 2 + (i - (a.length - 1) / 2) * size * 1.15))
 }, true)
 
-/** a small live-looking screen: horizon, frame lines and readouts */
+/** a small camera screen: frame lines and readouts */
 const screenTexture = (): Texture => texture('screen', 512, 320, c => {
-  const g = c.createLinearGradient(0, 0, 0, 320)
-  g.addColorStop(0, '#5f8fc0')
-  g.addColorStop(0.55, '#d8c3a2')
-  g.addColorStop(0.56, '#46505a')
-  g.addColorStop(1, '#20262c')
-  c.fillStyle = g
+  c.fillStyle = '#17181c'
   c.fillRect(0, 0, 512, 320)
-  c.fillStyle = '#2b323a'
+  c.fillStyle = '#3a3d43'
   let s = 5
-  for (let x = 0; x < 512; x += 26) { s = (s * 16807) % 2147483647; const h = 20 + (s % 90); c.fillRect(x, 182 - h, 22, h + 20) }
-  c.fillStyle = 'rgba(0,0,0,.55)'
-  c.fillRect(0, 0, 512, 34)
-  c.fillRect(0, 284, 512, 36)
-  c.fillStyle = '#f2f2f2'
-  c.font = '600 22px Arial'
-  c.fillText('24.000   180.0°   ISO 800', 14, 25)
-  c.fillText('5600K    00:12:08', 14, 310)
-  c.fillStyle = '#ff4136'
+  for (let x = 40; x < 472; x += 26) { s = (s * 16807) % 2147483647; const h = 24 + (s % 90); c.fillRect(x, 226 - h, 20, h) }
+  c.strokeStyle = '#8d9097'
+  c.lineWidth = 4
+  for (const [x, y, u, v] of [[36, 62, 1, 1], [476, 62, -1, 1], [36, 252, 1, -1], [476, 252, -1, -1]]) { c.beginPath(); c.moveTo(x + u * 34, y); c.lineTo(x, y); c.lineTo(x, y + v * 28); c.stroke() }
+  c.fillStyle = '#e6e8eb'
+  for (const [x, w] of [[22, 74], [120, 60], [204, 92]]) c.fillRect(x, 20, w, 14)
+  for (const [x, w] of [[22, 58], [104, 110]]) c.fillRect(x, 286, w, 14)
   c.beginPath()
-  c.arc(488, 17, 8, 0, 7)
+  c.arc(484, 27, 10, 0, 7)
   c.fill()
 }, true)
+
+// --- the line drawing look --------------------------------------------------------
+
+const lum = (color: string): number => { const h = new Color(color).getHexString(); return (parseInt(h.slice(0, 2), 16) * 0.3 + parseInt(h.slice(2, 4), 16) * 0.59 + parseInt(h.slice(4, 6), 16) * 0.11) / 255 }
+
+/** a flat grey in even steps: tone 0 to 1; dots: a fine grip pattern; lit: glows the same from all sides */
+function flat(tone: number, dots = 0, lit = false): ShaderMaterial {
+  return new ShaderMaterial({
+    clipping: true, uniforms: { tone: { value: tone }, dots: { value: dots }, lit: { value: lit ? 1 : 0 } },
+    vertexShader: `#include <clipping_planes_pars_vertex>
+      attribute float groove; varying vec3 vN; varying vec3 vP; varying float vG;
+      void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vec4 mvPosition = viewMatrix * w; vP = w.xyz; vG = groove; vN = transpose(inverse(mat3(modelMatrix))) * normal;
+        #include <clipping_planes_vertex>
+        gl_Position = projectionMatrix * mvPosition; }`,
+    fragmentShader: `#include <clipping_planes_pars_fragment>
+      uniform float tone, dots, lit; varying vec3 vN; varying vec3 vP; varying float vG;
+      void main(){
+        #include <clipping_planes_fragment>
+        vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
+        // one lamp from the upper left front, a weak one from the right; four flat steps
+        float t = 0.25 + 0.75 * max(dot(n, vec3(-0.458, 0.657, 0.598)), 0.0) + 0.3 * max(dot(n, vec3(0.94, 0.1, 0.33)), 0.0);
+        t = floor(min(t, 1.0) * 4.0 + 0.5) / 4.0;
+        float v = mix((0.05 + 0.36 * tone) * (0.42 + 0.58 * t), 0.95, lit);
+        // ribs: a dark groove and a thin line along each flank, fading where they get too fine to see
+        float w = max(fwidth(vG), 1e-4);
+        v *= mix(1.0, 0.45, smoothstep(0.3, 0.7, vG));
+        if (vG > 0.0) v = mix(v, 0.8, 0.8 * (1.0 - smoothstep(0.6, 1.6, abs(vG - 0.5) / w)) * (1.0 - smoothstep(0.3, 0.9, w)));
+        if (dots > 0.0) {
+          vec3 a = abs(n); vec2 p = (a.z > a.x && a.z > a.y ? vP.xy : a.x > a.y ? vP.zy : vP.xz) / dots;
+          p.y /= 0.866; float row = floor(p.y); p.x += 0.5 * mod(row, 2.0); vec2 q = (fract(p) - 0.5) * vec2(1.0, 0.866);
+          float f = max(fwidth(vP.x) + fwidth(vP.y) + fwidth(vP.z), 1e-4) / dots;
+          v += 0.09 * t * (1.0 - smoothstep(0.24 - f * 0.5, 0.24 + f * 0.5, length(q))) * (1.0 - smoothstep(0.35, 0.8, f));
+        }
+        vec3 c = vec3(v, v + 0.004, v + 0.012);
+        gl_FragColor = vec4(mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)), 1.0);
+      }`,
+  })
+}
 
 // --- a kit: materials and placing parts --------------------------------------
 
@@ -335,24 +345,20 @@ export class Kit {
     return m as T
   }
 
-  /** moulded plastic or painted magnesium with a fine texture */
-  plastic(color: string, rough = 0.62, bump = 0.5): Material {
-    return this.mat(`p${color}${rough}${bump}`, () => {
-      const t = grain().clone()
-      t.repeat.set(3, 3)
-      return new MeshStandardMaterial({ color, roughness: rough, metalness: 0.02, bumpMap: t, bumpScale: bump })
-    })
-  }
-  paint(color: string, rough = 0.32): Material { return this.mat(`c${color}${rough}`, () => new MeshPhysicalMaterial({ color, roughness: rough + 0.15, metalness: 0, clearcoat: 0.6, clearcoatRoughness: rough })) }
+  /** moulded plastic or painted magnesium */
+  plastic(color: string, _rough = 0.62, _bump = 0.5): Material { return this.mat(`p${color}`, () => flat(0.3 + 0.62 * lum(color))) }
+  paint(color: string, _rough = 0.32): Material { return this.mat(`c${color}`, () => flat(0.5 + 0.45 * lum(color))) }
   /** anodised or bare metal */
-  metal(color: string, rough = 0.34): Material { return this.mat(`m${color}${rough}`, () => new MeshStandardMaterial({ color, roughness: rough, metalness: 0.92 })) }
-  rubber(color = '#121214'): Material { return this.mat(`r${color}`, () => new MeshStandardMaterial({ color, roughness: 0.86, metalness: 0 })) }
-  leather(color = '#151516'): Material { return this.mat(`l${color}`, () => new MeshStandardMaterial({ color, roughness: 0.78, metalness: 0, bumpMap: leather(), bumpScale: 1.6 })) }
-  carbon(): Material { return this.mat('carbon', () => { const t = weave().clone(); t.repeat.set(12, 6); return new MeshPhysicalMaterial({ map: t, roughness: 0.45, metalness: 0.2, clearcoat: 0.8, clearcoatRoughness: 0.18 }) }) }
+  metal(color: string, _rough = 0.34): Material { return this.mat(`m${color}`, () => flat(0.36 + 0.68 * lum(color))) }
+  rubber(color = '#121214'): Material { return this.mat(`r${color}`, () => flat(0.24 + 0.6 * lum(color))) }
+  leather(color = '#151516'): Material { return this.mat(`l${color}`, () => flat(0.22 + 0.6 * lum(color), 2.2)) }
+  carbon(): Material { return this.mat('carbon', () => flat(0.34)) }
   /** black tinted window over a sensor or screen */
-  gloss(color = '#050506'): Material { return this.mat(`g${color}`, () => new MeshPhysicalMaterial({ color, roughness: 0.06, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.03 })) }
-  glow(color: string, k = 1): Material { return this.mat(`e${color}${k}`, () => new MeshStandardMaterial({ color, emissive: new Color(color), emissiveIntensity: k, roughness: 0.4 })) }
-  matte(color = '#040405'): Material { return this.mat(`k${color}`, () => new MeshStandardMaterial({ color, roughness: 1, metalness: 0, side: DoubleSide })) }
+  gloss(_color = '#050506'): Material { return this.mat('gloss', () => flat(0.05)) }
+  glow(_color: string, _k = 1): Material { return this.mat('glow', () => flat(0.95, 0, true)) }
+  /** the dark inside of a lens */
+  inner(): Material { return this.mat('inner', () => flat(0.13)) }
+  matte(_color = '#040405'): Material { return this.mat('matte', () => { const m = flat(0.04); m.side = DoubleSide; return m }) }
   /** a coated lens surface: almost clear, with a coloured mirror sheen */
   glass(coat: string, strength = 1): Material {
     return this.mat(`x${coat}${strength}`, () => new MeshPhysicalMaterial({
@@ -362,11 +368,13 @@ export class Kit {
     }))
   }
 
+  private parts = 0
   add(g: BufferGeometry, m: Material, p: Place = {}, parent: Object3D = this.root): Mesh {
+    // numbered, so that a line can be drawn where two parts meet
+    g.setAttribute('part', new BufferAttribute(new Float32Array(g.getAttribute('position').count).fill(++this.parts), 1))
     const o = new Mesh(g, m)
     o.position.set(p.x ?? 0, p.y ?? 0, p.z ?? 0)
     o.rotation.set(p.rx ?? 0, p.ry ?? 0, p.rz ?? 0)
-    o.castShadow = o.receiveShadow = !(m.transparent)
     parent.add(o)
     return o
   }
@@ -378,7 +386,13 @@ export class Kit {
     return g
   }
   box(w: number, h: number, d: number, r: number, m: Material, p: Place = {}, parent?: Object3D): Mesh {
-    return this.add(new RoundedBoxGeometry(w, h, d, 5, Math.min(r, w / 2.01, h / 2.01, d / 2.01)), m, p, parent)
+    return this.add(new RoundedBoxGeometry(w, h, d, 5, Math.min(r > 1.5 ? r : r * 0.15, w / 2.01, h / 2.01, d / 2.01)), m, p, parent)
+  }
+  /** an outline given thickness from z0 to z1; its ends are rounded over `soft` along Z and `inset` sideways */
+  slab(shape: Shape, z0: number, z1: number, m: Material, soft = 0.8, inset = soft, p: Place = {}, parent?: Object3D): Mesh {
+    const g = new ExtrudeGeometry(shape, { depth: Math.max(0.01, z1 - z0 - soft * 2), bevelEnabled: soft > 0, bevelThickness: soft, bevelSize: inset, bevelOffset: -inset, bevelSegments: soft > 4 ? 9 : 4, curveSegments: 14 })
+    g.translate(0, 0, z0 + soft)
+    return this.add(toCreasedNormals(g, 0.6), m, p, parent)
   }
   /** a turned part along the parent's Z */
   turn(profile: P2[], m: Material, p: Place = {}, parent?: Object3D, bevel = 0.5): Mesh { return this.add(turned(profile, bevel), m, p, parent) }
@@ -402,19 +416,19 @@ export class Kit {
   /** engraved scale around a barrel of radius r between z0 and z1 */
   scale(z0: number, z1: number, r: number, labels: string[], colour = '#f1f1ee', second?: string, repeat = 2, ticks = 4, parent?: Object3D): Mesh {
     const t = scaleTexture(labels, colour, second, repeat, ticks)
-    const m = this.mat(`s${labels.join()}${colour}${second}${repeat}${ticks}`, () => new MeshStandardMaterial({ map: t, transparent: true, roughness: 0.5, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }))
+    const m = this.mat(`s${labels.join()}${colour}${second}${repeat}${ticks}`, () => new MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }))
     return this.add(strip([[z0, r + 0.06], [z1, r + 0.06]], 96, false), m, {}, parent)
   }
   /** flat print on a face looking along +Z */
   print(text: string, colour: string, w: number, h: number, size: number, p: Place = {}, parent?: Object3D): Mesh {
     const t = printed(text, colour, size * 8, Math.round(w * 8), Math.round(h * 8))
-    const m = this.mat(`t${text}${colour}${w}`, () => new MeshStandardMaterial({ map: t, transparent: true, roughness: 0.5, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }))
+    const m = this.mat(`t${text}${colour}${w}`, () => new MeshBasicMaterial({ map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }))
     return this.add(new PlaneGeometry(w, h), m, p, parent)
   }
   screen(w: number, h: number, p: Place = {}, parent?: Object3D): void {
     const g = this.group(p, parent)
     this.box(w + 5, h + 5, 1.6, 1.4, this.gloss(), {}, g)
-    const m = this.mat('screen', () => new MeshBasicMaterial({ map: screenTexture(), toneMapped: true, color: '#b9b9b9' }))
+    const m = this.mat('screen', () => new MeshBasicMaterial({ map: screenTexture() }))
     this.add(new PlaneGeometry(w, h), m, { z: 0.95 }, g)
   }
   /** a socket-head screw facing +Z */
@@ -429,7 +443,7 @@ export class Kit {
 export function glassStack(k: Kit, r: number, zFront: number, depth: number, coat: string, sag: number, iris: { blades: number; curve: number; open: number }, parent?: Object3D, squeeze = 1): void {
   const g = k.group({}, parent)
   k.turn([[zFront - depth, r * 0.5], [zFront - depth * 0.5, r * 0.72], [zFront - sag * 0.3, r]], k.matte(), {}, g, 0)
-  k.add(irisGeometry(r * 0.62, r * 0.46 * Math.max(0.1, iris.open), iris.blades, iris.curve), k.metal('#2b2c30', 0.4), { z: zFront - depth * 0.78 }, g)
+  k.add(irisGeometry(r * 0.62, r * 0.46 * Math.max(0.1, iris.open), iris.blades, iris.curve), k.inner(), { z: zFront - depth * 0.78 }, g)
   k.add(cap(r * 0.6, 0.02, zFront - depth * 0.97), k.gloss('#020205'), {}, g)
   const o = k.group({}, g)
   o.scale.set(1 / Math.sqrt(squeeze), 1, 1)

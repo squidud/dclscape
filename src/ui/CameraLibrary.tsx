@@ -8,7 +8,7 @@ import { getLens } from '../lib/lenses'
 import { LOOKS } from '../lib/looks'
 import { getState, useStore } from '../state/store'
 import { GearStage, TRADEMARKS } from './GearStage'
-import { CameraThumb, buildCameraModel } from './LensModel'
+import { CameraThumb, buildCameraModel, cameraView } from './LensModel'
 import { Section, Segmented } from './controls'
 
 /** switches the project to a camera, with its usual lens, mount and own colour */
@@ -69,7 +69,7 @@ export const CameraLibrary: FC = () => {
             <p className="hint">{TRADEMARKS}</p>
           </div>
           <div className="le-stage">
-            <div className="le-3d"><GearStage model={model} yaw={0.6} /></div>
+            <div className="le-3d"><GearStage model={model} yaw={cameraView(body.id)[0]} pitch={cameraView(body.id)[1]} /></div>
             <div className="btnrow"><button className="primary big" onClick={() => use(body.id)}>Use this camera</button></div>
           </div>
           <div className="le-params">

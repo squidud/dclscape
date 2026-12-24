@@ -2,7 +2,7 @@
 // the housing type sets the rings, gears, scales and mount. A lens stands on its
 // mount at z = 0 and looks along +Z. Millimetres.
 
-import type { Object3D } from 'three'
+import { Shape, type Object3D } from 'three'
 
 import type { LensHousing, LensSpec } from '../../lib/lenses'
 import { Kit, cap, glassStack, irisGeometry, ribbed } from './parts'
@@ -72,6 +72,8 @@ export function buildLens(k: Kit, l: LensSpec, parent: Object3D = k.root, o: Len
   const steel = k.metal('#b9bcc0', 0.24)
   const T = (p: P2[], m = body, b = 0.6): void => { k.turn(p, m, {}, g, b) }
   const wall = (z0: number, z1: number, r: number, m = body): void => T([[z0, r - 4], [z0, r], [z1, r], [z1, r - 4]], m)
+  // the tube the rings sit on, so that no gap shows between them
+  const core = (z0: number, z1: number, r: number, m = body): void => { k.turn([[z0, r], [z1, r]], m, {}, g, 0) }
   const line = (z: number, r: number, c: string, w = 1.6): void => T([[z, r - 1], [z, r + 0.25], [z + w, r + 0.25], [z + w, r - 1]], k.paint(c, 0.25), 0.2)
   // a real coating sits on clear glass: blend towards neutral
   const coat = l.coatingColor
@@ -111,13 +113,14 @@ export function buildLens(k: Kit, l: LensSpec, parent: Object3D = k.root, o: Len
       wall(3, L * 0.3, R * 0.96)
       k.add(ribbed(L * 0.3, L * 0.62, R - 1, 72, 1), satin, {}, g)
       line(L * 0.66, R * 0.97, l.accent, 0.9)
-      T([[L * 0.62, R * 0.96], [L * 0.9, R * 0.96], [L, R], [L, R * 0.88], [L * 0.86, R * 0.8]])
+      T([[L * 0.62, R * 0.96], [L * 0.9, R * 0.96], [L, R], [L, R * 0.88], [L * 0.86, R * 0.7]])
       front(R * 0.72, L * 0.88, L * 0.55, R * 0.12)
       break
     }
     case 'cine': {
       const rb = Math.min(R * 0.94, Math.max(40, R * 0.8)), s = l.accent
       plMount(rb, L * 0.12)
+      core(L * 0.1, L * 0.8, rb - 2)
       // iris: scale then gear
       wall(L * 0.12, L * 0.25, rb * 0.97)
       k.scale(L * 0.145, L * 0.225, rb * 0.97, stops(l), '#f3f3ef', undefined, 2, 3, g)
@@ -126,19 +129,25 @@ export function buildLens(k: Kit, l: LensSpec, parent: Object3D = k.root, o: Len
       wall(L * 0.35, L * 0.6, rb)
       k.scale(L * 0.39, L * 0.57, rb, distances(l), '#f3f3ef', '#f0c53a', 2, 5, g)
       gear(k, L * 0.6, L * 0.6 + Math.max(9, L * 0.09), rb + 1.6, undefined, g)
-      T([[L * 0.695, rb], [L * 0.76, rb], [L * 0.82, R * 0.985], [L * 0.87, R * 0.985], [L * 0.87, R * 0.97], [L * 0.885, R * 0.97], [L * 0.885, R], [L, R], [L, R * 0.93], [L * 0.95, R * 0.9], [L * 0.9, R * 0.84]])
+      T([[L * 0.695, rb - 4], [L * 0.695, rb], [L * 0.76, rb], [L * 0.82, R * 0.985], [L * 0.87, R * 0.985], [L * 0.87, R * 0.97], [L * 0.885, R * 0.97], [L * 0.885, R], [L, R], [L, R * 0.93], [L * 0.95, R * 0.9], [L * 0.92, R * 0.8]])
       for (const a of [0.4, 2.5, 4.6]) k.screw({ x: Math.cos(a) * rb * 0.7, y: Math.sin(a) * rb * 0.7, z: 2.2 }, 1.4, g)
       if (l.kind === 'anamorphic') {
         // the front group's rectangular mask is what gives a scope lens its look
         line(L * 0.79, R * 0.96, l.streakColor, 2)
         front(R * 0.8, L * 0.945, L * 0.4, R * 0.1)
-        for (const y of [-1, 1]) k.box(R * 1.36, R * 0.22, 3, 2, k.matte('#0b0b0d'), { y: y * R * 0.74, z: L * 0.955 }, g)
+        const bar = new Shape()
+        bar.absarc(0, 0, R * 0.86, 0.8, Math.PI - 0.8, false)
+        bar.closePath()
+        for (const s of [0, Math.PI]) k.slab(bar, L * 0.95, L * 0.95 + 2, k.matte(), 0, 0, { rz: s }, g)
       } else front(R * 0.82, L * 0.945, L * 0.4, R * 0.13)
       break
     }
     case 'cinezoom': {
       const rb = Math.max(48, R * 0.74)
       plMount(rb * 0.8, L * 0.06)
+      core(L * 0.1, L * 0.24, rb * 0.92 - 2)
+      core(L * 0.2, L * 0.5, rb - 2)
+      core(L * 0.6, L * 0.82, R * 0.86 - 2)
       T([[L * 0.06, rb * 0.7], [L * 0.1, rb * 0.92], [L * 0.2, rb * 0.92]])
       k.scale(L * 0.12, L * 0.155, rb * 0.92, stops(l), '#f3f3ef', undefined, 2, 3, g)
       gear(k, L * 0.17, L * 0.2, rb * 0.92 + 2, undefined, g)
@@ -146,10 +155,10 @@ export function buildLens(k: Kit, l: LensSpec, parent: Object3D = k.root, o: Len
       k.scale(L * 0.25, L * 0.32, rb, focals(l), '#f3f3ef', undefined, 2, 4, g)
       gear(k, L * 0.35, L * 0.385, rb + 2.4, undefined, g)
       line(L * 0.43, rb, l.accent, 2)
-      T([[L * 0.46, rb], [L * 0.6, R * 0.86], [L * 0.72, R * 0.86]])
+      T([[L * 0.46, rb - 4], [L * 0.46, rb], [L * 0.6, R * 0.86], [L * 0.72, R * 0.86], [L * 0.72, R * 0.86 - 4]])
       k.scale(L * 0.625, L * 0.7, R * 0.86, distances(l), '#f3f3ef', '#f0c53a', 2, 5, g)
       gear(k, L * 0.72, L * 0.755, R * 0.86 + 2.4, undefined, g)
-      T([[L * 0.755, R * 0.86], [L * 0.8, R * 0.88], [L * 0.86, R], [L, R], [L, R * 0.94], [L * 0.965, R * 0.9]])
+      T([[L * 0.755, R * 0.86 - 4], [L * 0.755, R * 0.86], [L * 0.8, R * 0.88], [L * 0.86, R], [L, R], [L, R * 0.94], [L * 0.965, R * 0.9], [L * 0.94, R * 0.82]])
       // the foot that carries it on the rods
       k.box(26, R * 0.34, 34, 3, k.metal('#2a2b2e', 0.4), { y: -rb - R * 0.12, z: L * 0.42 }, g)
       k.box(44, 7, 42, 2, k.metal('#2a2b2e', 0.4), { y: -rb - R * 0.3, z: L * 0.42 }, g)
@@ -168,16 +177,17 @@ export function buildLens(k: Kit, l: LensSpec, parent: Object3D = k.root, o: Len
       k.turn([[-2.9, rm - 6], [-2, rm * 0.55]], k.matte(), {}, g, 0)
       k.add(cap(rm * 0.55, 3, -3), k.glass(coat, 0.8), {}, g)
       const rb = R * 0.93
-      T([[2.6, rm], [L * 0.09, rb], [L * 0.24, rb]], satin)
+      T([[2.6, rm], [L * 0.09, rb], [L * 0.24, rb], [L * 0.24, rb - 4]], satin)
       k.box(9, 20, 17, 2, k.gloss('#0e0e10'), { x: rb * 0.985 - 3.6, y: 0, z: L * 0.165 }, g)
       for (const y of [-4.5, 4.5]) k.box(2, 4, 7, 0.8, k.metal('#8d9095', 0.4), { x: rb + 1.1, y, z: L * 0.165 }, g)
+      core(L * 0.2, L * 0.84, rb - 2, satin)
       if (zoom) {
         k.add(ribbed(L * 0.25, L * 0.45, rb - 0.2, 74, 1.1, 0.62), k.rubber(), {}, g)
         wall(L * 0.45, L * 0.6, rb, satin)
         k.scale(L * 0.48, L * 0.555, rb, focals(l), '#eeeeea', undefined, 3, 1, g)
       } else wall(L * 0.24, L * 0.6, rb, satin)
       k.add(ribbed(L * 0.61, L * 0.78, rb + 0.2, 96, 0.8, 0.5), k.rubber(), {}, g)
-      T([[L * 0.78, rb], [L * 0.86, R * 0.985], [L * 0.96, R], [L, R], [L, R * 0.93], [L * 0.965, R * 0.9], [L * 0.94, R * 0.84]], satin)
+      T([[L * 0.78, rb - 4], [L * 0.78, rb], [L * 0.86, R * 0.985], [L * 0.96, R], [L, R], [L, R * 0.93], [L * 0.965, R * 0.9], [L * 0.93, R * 0.78]], satin)
       if (/sony/i.test(l.maker)) k.knob(2.4, 0.5, k.paint(l.accent), { x: rb * 0.99, y: 0, z: L * 0.52, ry: Math.PI / 2 }, g, 0.2)
       else line(L * 0.93, R, l.accent, 1.6)
       front(R * 0.8, L * 0.945, L * 0.5, R * (l.focalMin < 30 ? 0.2 : 0.1))
@@ -199,12 +209,13 @@ export function buildLens(k: Kit, l: LensSpec, parent: Object3D = k.root, o: Len
       }
       const t = k.group({ z: L * 0.37, y: 3, rx: -(l.tiltMax ?? 0) * 0.45 * Math.PI / 180 }, g)
       const M = L * 0.63
-      k.turn([[0, R * 0.74], [M * 0.12, R * 0.84], [M * 0.3, R * 0.84]], satin, {}, t)
+      k.turn([[-M * 0.12, R * 0.7], [0, R * 0.74], [M * 0.12, R * 0.84], [M * 0.3, R * 0.84]], satin, {}, t)
+      k.turn([[M * 0.2, R * 0.838], [M * 0.68, R * 0.838]], satin, {}, t, 0)
       k.add(ribbed(M * 0.3, M * 0.6, R * 0.86, 70, 1.1, 0.6), k.rubber(), {}, t)
       k.scale(M * 0.14, M * 0.27, R * 0.84, distances(l), '#eeeeea', undefined, 2, 1, t)
       k.turn([[M * 0.6, R * 0.86], [M * 0.72, R * 0.97], [M * 0.84, R * 0.97]], satin, {}, t)
       k.turn([[M * 0.84, R * 0.96], [M * 0.84, R * 0.99], [M * 0.865, R * 0.99], [M * 0.865, R * 0.96]], k.paint(l.accent), {}, t, 0.2)
-      k.turn([[M * 0.865, R * 0.97], [M, R], [M, R * 0.93], [M * 0.94, R * 0.85]], satin, {}, t)
+      k.turn([[M * 0.865, R * 0.97], [M, R], [M, R * 0.93], [M * 0.86, R * 0.8]], satin, {}, t)
       if (o.cutaway === true) elements(k, l, t, M, R * 0.8, M * 0.95, iris)
       else glassStack(k, R * 0.82, M * 0.96, M * 0.75, coat, R * (l.focalMin < 22 ? 0.42 : 0.12), iris, t)
       break
@@ -214,8 +225,9 @@ export function buildLens(k: Kit, l: LensSpec, parent: Object3D = k.root, o: Len
       T([[-5, 17], [-5, 20.6], [0, 20.6]], chrome, 0.4)
       for (let i = 0; i < 5; i++) T([[-4.6 + i * 0.9, 20.4], [-4.2 + i * 0.9, 21.1], [-3.8 + i * 0.9, 20.4]], chrome, 0)
       k.add(cap(15, 3, -4), k.glass(coat, 0.8), {}, g)
-      T([[0, 20.6], [0, R * 0.92], [L * 0.16, R * 0.92]], chrome)
+      T([[0, 20.6], [0, R * 0.92], [L * 0.16, R * 0.92], [L * 0.16, R * 0.82]], chrome)
       k.scale(L * 0.03, L * 0.14, R * 0.92, ['16', '8', '4', '2', '|', '2', '4', '8', '16'], '#1a1a1a', undefined, 1, 1, g)
+      core(L * 0.12, L * 0.88, R * 0.84, dark)
       // the deep-scalloped focus ring
       k.add(ribbed(L * 0.17, L * 0.4, R * 0.96, 22, 1.9, 0.6, 0.12), chrome, {}, g)
       wall(L * 0.4, L * 0.56, R * 0.95, dark)
@@ -223,7 +235,7 @@ export function buildLens(k: Kit, l: LensSpec, parent: Object3D = k.root, o: Len
       if (zoom) {
         k.add(ribbed(L * 0.57, L * 0.68, R * 0.9, 40, 1.4, 0.55), dark, {}, g)
         k.rod([0, R * 0.9, L * 0.62], [0, R * 0.9 + 26, L * 0.62], 2.4, 3.4, dark, g)
-        T([[L * 0.68, R * 0.88], [L * 0.8, R * 0.88], [L * 0.86, R]], chrome)
+        T([[L * 0.68, R * 0.88], [L * 0.8, R * 0.88]], chrome)
       } else T([[L * 0.56, R * 0.9], [L * 0.62, R * 0.86], [L * 0.72, R * 0.86]], chrome)
       k.add(ribbed(L * (zoom ? 0.8 : 0.72), L * 0.86, R * 0.88, 48, 0.9, 0.5), dark, {}, g)
       T([[L * 0.86, R * 0.9], [L * 0.9, R * 0.95], [L, R * 0.95], [L, R * 0.88], [L * 0.94, R * 0.82], [L * 0.9, R * 0.62]], chrome)
@@ -241,7 +253,7 @@ export function buildLens(k: Kit, l: LensSpec, parent: Object3D = k.root, o: Len
       gear(k, L * 0.42, L * 0.48, rb + 2, undefined, g)
       T([[L * 0.5, rb], [L * 0.56, R * 0.9], [L * 0.64, R * 0.9]])
       k.add(ribbed(L * 0.64, L * 0.76, R * 0.9, 60, 1.2, 0.55), k.rubber(), {}, g)
-      T([[L * 0.76, R * 0.9], [L * 0.82, R], [L, R], [L, R * 0.92], [L * 0.94, R * 0.86]])
+      T([[L * 0.76, R * 0.9], [L * 0.82, R], [L, R], [L, R * 0.92], [L * 0.93, R * 0.8]])
       line(L * 0.8, R * 0.965, l.accent, 1.6)
       // servo grip with the zoom rocker
       k.box(38, 92, 104, 15, satin, { x: -rb - 17, y: -8, z: L * 0.3 }, g)

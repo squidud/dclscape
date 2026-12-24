@@ -12,9 +12,12 @@ import { photograph } from './gear/studio'
 
 /** a lens for the live view: millimetres, centred, pointing along +Z */
 export function buildLensModel(spec: LensSpec, opts: LensOptions = {}): Group {
-  const k = new Kit(opts.cutaway === true ? [new Plane(new Vector3(0, 0, -1), 0)] : [])
+  const clip = opts.cutaway === true ? [new Plane(new Vector3(-1, 0, 0), 0)] : []
+  const k = new Kit(clip)
   if (opts.cutaway === true || !buildBuiltIn(k, spec.id)) buildLens(k, spec, k.root, opts)
-  return centred(k.root)
+  const model = centred(k.root)
+  if (clip.length > 0) model.userData.clip = clip
+  return model
 }
 
 /** a camera for the live view: millimetres, front along +Z */
@@ -24,15 +27,16 @@ export function buildCameraModel(body: CameraBody): Group {
   return centred(k.root)
 }
 
-/** centre at the origin; userData.size holds the box */
+/** centre at the origin */
 function centred(model: Group): Group {
-  const b = new Box3().setFromObject(model)
-  model.position.sub(b.getCenter(new Vector3()))
+  model.position.sub(new Box3().setFromObject(model).getCenter(new Vector3()))
   const holder = new Group()
   holder.add(model)
-  holder.userData.size = b.getSize(new Vector3())
   return holder
 }
+
+/** where a camera is seen from: yaw and pitch in radians */
+export const cameraView = (id: string): [number, number] => CAMERA_VIEW[id] ?? [0.62, 0.24]
 
 // --- pictures ------------------------------------------------------------------
 // One at a time, a frame apart, so opening the library doesn't freeze the view.
@@ -72,12 +76,12 @@ export function lensPicture(spec: LensSpec, size: number): string {
   const k = new Kit()
   if (!buildBuiltIn(k, spec.id)) buildLens(k, spec)
   // lying on its side, front towards the viewer
-  return photograph(k.root, size, Math.round(size * 0.62), 0.72, 0.2)
+  return photograph(centred(k.root), size, Math.round(size * 0.62), 0.72, 0.2)
 }
 
 export function cameraPicture(body: CameraBody, size: number): string {
-  const [yaw, pitch, dist] = CAMERA_VIEW[body.id] ?? [0.62, 0.24, 1]
-  return photograph(buildCameraModel(body), size, Math.round(size * 0.62), yaw, pitch, dist)
+  const [yaw, pitch] = cameraView(body.id)
+  return photograph(buildCameraModel(body), size, Math.round(size * 0.62), yaw, pitch)
 }
 
 export const LensThumb: FC<{ spec: LensSpec; size?: number }> = ({ spec, size = 220 }) => {
