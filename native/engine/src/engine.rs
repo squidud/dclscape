@@ -1278,14 +1278,6 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             log(&status, format!("frame {f}: GPU memory had drifted, dropped all tiles to start clean (now {} MB real)", g.vram_mb().0));
         }
         g.begin_frame(subs[0].w_axis.truncate());
-        {
-            let (dev, q, o) = (g.device.clone(), g.queue.clone(), g.origin());
-            if let Some(gl) = g.glass.as_mut() {
-                let ts = Instant::now();
-                let n = gl.frame(&dev, &q, f as usize, subs[0].w_axis.truncate(), o)?;
-                log(&status, format!("frame {f}: {n} wall looks with windows {:.1}s", ts.elapsed().as_secs_f64()));
-            }
-        }
         g.sub_cams = subs.clone();
         if g.traffic.is_some() {
             let (dev, q, o) = (g.device.clone(), g.queue.clone(), g.origin());
@@ -1296,9 +1288,18 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         let positions: Vec<DVec3> = subs.iter().map(|c| c.w_axis.truncate()).collect();
         let tv = lenses.iter().map(|l| (l.vfov * 0.5).tan()).fold(f64::INFINITY, f64::min);
         let th = tv * job.width as f64 / job.height as f64;
+        let tv_max = lenses.iter().map(|l| (l.vfov * 0.5).tan()).fold(0.0, f64::max);
         // (the farthest corner, which a shifted lens moves out)
         let sh = lenses.iter().fold([0f64; 2], |a, l| [a[0].max(l.shift[0].abs()), a[1].max(l.shift[1].abs())]);
         let cos2 = 1.0 / (1.0 + (tv * (1.0 + sh[1])).powi(2) + (th * (1.0 + sh[0])).powi(2));
+        {
+            let (dev, q, o) = (g.device.clone(), g.queue.clone(), g.origin());
+            if let Some(gl) = g.glass.as_mut() {
+                let ts = Instant::now();
+                let n = gl.frame(&dev, &q, f as usize, &subs, (tv_max * (1.0 + sh[1]), tv_max * job.width as f64 / job.height as f64 * (1.0 + sh[0])), o)?;
+                log(&status, format!("frame {f}: {n} walls with windows {:.1}s{}", ts.elapsed().as_secs_f64(), if gl.reach.is_finite() { format!(", none past {:.0} m", gl.reach) } else { String::new() }));
+            }
+        }
         let px_angle = 2.0 * tv / job.height as f64 * cos2;
         let mip_skip = job.mip_skip;
         let mut atmos = match &job.atmosphere {

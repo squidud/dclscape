@@ -110,6 +110,47 @@ fn read_file(path: String) -> Result<tauri::ipc::Response, String> {
   std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
 }
 
+/// Only the unfinished files the app writes while it exports: never the user's own.
+fn unfinished(p: &str) -> Result<PathBuf, String> {
+  if p.ends_with(".part") || p.ends_with(".partial.mp4") { Ok(PathBuf::from(p)) } else { Err("not an unfinished file".into()) }
+}
+
+/// One piece of a big file, at a position (x-at). x-fresh starts the file anew. Big videos come
+/// over in pieces while they render: one message with the whole file can take the webview down,
+/// and what is on disk survives a crash.
+#[tauri::command]
+fn write_part(request: tauri::ipc::Request) -> Result<(), String> {
+  let head = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok());
+  let p = unfinished(&percent_decode(head("x-path").ok_or("missing x-path header")?))?;
+  let at: u64 = head("x-at").and_then(|v| v.parse().ok()).ok_or("missing x-at header")?;
+  let fresh = head("x-fresh") == Some("1");
+  let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+    return Err("expected raw body".into());
+  };
+  put_piece(&p, at, fresh, bytes)
+}
+
+fn put_piece(p: &std::path::Path, at: u64, fresh: bool, bytes: &[u8]) -> Result<(), String> {
+  use std::io::{Seek, SeekFrom, Write};
+  if let (true, Some(dir)) = (fresh, p.parent()) {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+  }
+  let mut f = std::fs::File::options().write(true).create(fresh).truncate(fresh).open(p).map_err(|e| e.to_string())?;
+  f.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
+  f.write_all(bytes).map_err(|e| e.to_string())
+}
+
+/// The unfinished file is complete: give it its real name.
+#[tauri::command]
+fn finish_part(part: String, path: String) -> Result<(), String> {
+  std::fs::rename(unfinished(&part)?, PathBuf::from(path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn drop_part(part: String) -> Result<(), String> {
+  std::fs::remove_file(unfinished(&part)?).map_err(|e| e.to_string())
+}
+
 fn percent_decode(s: &str) -> String {
   let bytes = s.as_bytes();
   let mut out = Vec::with_capacity(bytes.len());
@@ -136,16 +177,28 @@ fn percent_decode(s: &str) -> String {
 #[cfg(windows)]
 fn reload_on_renderer_crash(window: &tauri::WebviewWindow) {
   use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
   };
   use webview2_com::ProcessFailedEventHandler;
-  let result = window.with_webview(|wv| unsafe {
+  let app = window.app_handle().clone();
+  let started = std::time::Instant::now();
+  let result = window.with_webview(move |wv| unsafe {
     let Ok(core) = wv.controller().CoreWebView2() else { return };
     let mut recent: Vec<std::time::Instant> = Vec::new();
     let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
       let (Some(sender), Some(args)) = (sender, args) else { return Ok(()) };
       let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
       args.ProcessFailedKind(&mut kind)?;
+      // the whole webview is gone: this window can't be brought back, only the app started again
+      // (a dev run can't restart itself; nor does one that crashes right after starting)
+      if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+        log::error!("the whole webview exited");
+        if !cfg!(debug_assertions) && started.elapsed().as_secs() > 60 {
+          app.request_restart();
+        }
+        return Ok(());
+      }
       if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
         return Ok(());
       }
@@ -275,7 +328,7 @@ pub fn run() {
     .manage(capture::CaptureJobs::default())
     .manage(tool_install::ToolInstall::default())
     .manage(engine::Engine::default())
-    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, read_file, load_state, save_state, osm_read, osm_write, osm_names, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::install_ffmpeg, tool_install::cancel_tool_install, prores::ffmpeg_available, prores::encode_prores, tool_install::has_homebrew, tool_install::install_homebrew, engine::engine_start])
+    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::install_ffmpeg, tool_install::cancel_tool_install, prores::ffmpeg_available, prores::encode_prores, tool_install::has_homebrew, tool_install::install_homebrew, engine::engine_start])
     .setup(|app| {
       capture::init_tools_dir(app.handle());
       #[cfg(windows)]
@@ -309,4 +362,29 @@ pub fn run() {
       }
     }
   });
+}
+
+#[cfg(test)]
+mod part_tests {
+  use super::*;
+  #[test]
+  fn pieces_land_where_they_belong() {
+    let d = std::env::temp_dir().join(format!("dcl_part_test_{}", std::process::id()));
+    let part = d.join("shot é.mp4.part");
+    let name = part.to_string_lossy().to_string();
+    put_piece(&part, 0, true, &[9; 64]).unwrap(); // an older, longer file of the same name
+    put_piece(&part, 0, true, b"head").unwrap();
+    put_piece(&part, 8, false, b"tail").unwrap();
+    put_piece(&part, 4, false, b"body").unwrap(); // out of order, as the video's index is
+    let out = d.join("shot é.mp4");
+    std::fs::write(&out, b"the last render").unwrap();
+    finish_part(name.clone(), out.to_string_lossy().into()).unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), b"headbodytail");
+    assert!(!part.exists());
+    // never a file that isn't an unfinished one
+    assert!(drop_part(out.to_string_lossy().into()).is_err());
+    assert!(finish_part(out.to_string_lossy().into(), name).is_err());
+    assert!(put_piece(&d.join("gone.part"), 4, false, b"x").is_err());
+    let _ = std::fs::remove_dir_all(&d);
+  }
 }

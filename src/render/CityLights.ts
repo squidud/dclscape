@@ -523,6 +523,7 @@ ${FACADE_RECT_GLSL}
 uniform sampler2D glassMap;   // r: glass, g: weight (0: not looked at)
 uniform sampler2D glassPanes; // rg: where the window's middle is (m along the wall and up), ba: it has one that way
 uniform float glassOn;
+uniform float glassReach;     // how far off (m) walls have their windows (0: no limit)
 #endif
 
 // Without sin: sin of large numbers differs between WebGL (ANGLE) and the native engine's
@@ -530,6 +531,27 @@ uniform float glassOn;
 // lit windows differed, 2026-12-18). Multiply, add and fract round the same everywhere.
 // Same as hash2 in native/engine/src/atmosphere.wgsl (Dave Hoskins' hash12).
 float hash2(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+
+// Too narrow for a room behind it: antennas, spires, masts, poles (atmosphere.wgsl thin_here). Along the wall both
+// sides must end within 8 m altogether, with sky or something well behind next to them.
+bool thinHere(vec3 pE, vec3 nE) {
+  vec3 nh = normalize(vec3(nE.xy, 0.0) + vec3(1e-5, 0.0, 0.0)), tw = vec3(-nh.y, nh.x, 0.0);
+  float wide = 0.0;
+  for (float side = -1.0; side < 2.0; side += 2.0) {
+    bool ended = false;
+    for (int i = 1; i <= 5; i++) {
+      vec3 e = pE + tw * (side * 1.5 * float(i));
+      vec2 q = enuToUv(e);
+      if (q.x < 0.0 || q.y < 0.0 || q.x >= 1.0 || q.y >= 1.0) return false;
+      float d = readDepth(q);
+      vec4 v = projInv * vec4(q * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+      if (d >= 0.9999999 || length(v.xyz / v.w) > length(e - camEnu) + 8.0) { ended = true; break; }
+      wide += 1.5;
+    }
+    if (!ended || wide > 7.5) return false;
+  }
+  return true;
+}
 
 void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
   outputColor = inputColor;
@@ -614,11 +636,13 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   float known = 0.0, glassHere = 0.0;
   #ifdef GLASS_MAP
   vec4 gm = texture(glassMap, uv);
-  known = glassOn * smoothstep(0.02, 0.3, gm.g) * (1.0 - smoothstep(560.0, 650.0, dist));
+  known = glassOn * smoothstep(0.02, 0.3, gm.g) * (glassReach > 0.0 ? 1.0 - smoothstep(glassReach * 0.86, glassReach, dist) : 1.0);
   glassHere = clamp(gm.r / max(gm.g, 1e-4), 0.0, 1.0);
+  // low walls on which next to no glass was found (glassRects.ts BARE) get the drawn windows
+  known *= 1.0 - smoothstep(0.3, 0.7, -texture(glassPanes, uv).b / max(gm.g, 1e-4)) * (1.0 - smoothstep(25.0, 40.0, hG));
   #endif
   // (a wall known to have no window here has no light either)
-  if (vertical > 0.0 && hG > 3.0 && (leafy < 0.5 || known > 0.5) && water < 0.5 && builtUp > 0.01 && (known < 0.99 || glassHere > 0.004)) {
+  if (vertical > 0.0 && hG > 3.0 && (leafy < 0.5 || known > 0.5) && water < 0.5 && builtUp > 0.01 && (known < 0.99 || glassHere > 0.004) && !thinHere(pE, nE)) {
     // world-anchored pattern coordinates (metres east/north of a fixed point)
     vec2 q = pE.xy + patOff;
     // run along the facade on the axis it is closest to: photogrammetry
@@ -653,7 +677,13 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     vec3 nh = normalize(vec3(nE.xy, 0.0) + vec3(1e-5, 0.0, 0.0));
     vec2 uH = enuToUv(pE + vec3(-nh.y, nh.x, 0.0) * 0.5) - uv;
     vec2 uV = enuToUv(pE + vec3(0.0, 0.0, 0.5)) - uv;
-    vec4 fr = known > 0.99 ? vec4(0.0) : facadeWindowRect(uv, texelSize, uH, uV, max(1.0, frameHeight / 720.0), false);
+    // (with the model's windows the rest keep the drawn grid: panes measured from the picture shift as the camera moves)
+    #ifdef GLASS_MAP
+    bool drawn = glassOn > 0.5;
+    #else
+    bool drawn = false;
+    #endif
+    vec4 fr = drawn ? vec4(0.0) : facadeWindowRect(uv, texelSize, uH, uV, max(1.0, frameHeight / 720.0), false);
     if (fr.y > 0.5) {
       vec2 qc = pE.xy + vec2(-nh.y, nh.x) * fr.z + patOff;
       ci = floor(vec2((abs(nE.x) > abs(nE.y) ? qc.y : qc.x) / bay, (hAbs + fr.w) / floorH));
@@ -827,6 +857,7 @@ export class CityLightsEffect extends Effect {
         ['glassMap', new Uniform(null)],
         ['glassPanes', new Uniform(null)],
         ['glassOn', new Uniform(0)],
+        ['glassReach', new Uniform(0)],
       ]),
     })
   }
@@ -839,12 +870,12 @@ export class CityLightsEffect extends Effect {
     return t
   })()
   /** the windows found by the window model (src/glass/glassMarks.ts), or none */
-  useGlass(g: { map: Texture; panes: Texture } | null): void {
+  useGlass(g: { map: Texture; panes: Texture; reach: number } | null): void {
     if ((g != null) !== this.defines.has('GLASS_MAP')) {
       if (g != null) this.defines.set('GLASS_MAP', '1'); else this.defines.delete('GLASS_MAP')
       this.setChanged()
     }
-    this.set('glassMap', g?.map ?? null); this.set('glassPanes', g?.panes ?? null); this.set('glassOn', g != null ? 1 : 0)
+    this.set('glassMap', g?.map ?? null); this.set('glassPanes', g?.panes ?? null); this.set('glassOn', g != null ? 1 : 0); this.set('glassReach', g?.reach ?? 0)
   }
 
   private groundKey = ''

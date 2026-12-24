@@ -8,7 +8,8 @@
 //  - a single encode to Rec.709 display or camera log.
 
 import { getSettings } from '../state/settings'
-import { BufferTarget, CanvasSource, Mp4OutputFormat, Output, QUALITY_VERY_HIGH, canEncodeVideo } from 'mediabunny'
+import { CanvasSource, QUALITY_VERY_HIGH, canEncodeVideo } from 'mediabunny'
+import { chooseFile, openMp4, writeDest } from './videoOut'
 import { groundStatus } from './GroundTraffic'
 import { cityNet } from './CityLights'
 import { Scheduler } from '3d-tiles-renderer/core'
@@ -24,7 +25,7 @@ import { encodePNG16, toImageData } from './encoders'
 import { PIECE_MARGIN, PieceRenderer, slotBytes, type Piece } from './pieceRender'
 import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
-import { encodeProres, nativePickDirectory, nativeSave } from '../lib/native'
+import { encodeProres, nativePickDirectory, writeBytes } from '../lib/native'
 import { tileMemory } from './tileMemory'
 import * as NE from './nativeExport'
 import { resetTrafficLibrary } from './nativeTraffic'
@@ -112,7 +113,14 @@ export async function canEncodeH264(w: number, h: number): Promise<boolean> {
 interface Sink {
   write: (frame: number, px: Float32Array, w: number, h: number) => Promise<void>
   close: () => Promise<void>
+  /** the render ended early: keep the finished frames; the file's path, or null */
+  abort?: () => Promise<string | null>
+  /** the folder the user chose the file in (desktop app) */
+  folder?: string
 }
+
+/** the playable part of the last export that ended early (the export window names it) */
+export const partialVideo: { path: string | null } = { path: null }
 
 // the camera at the frame's own time (no sub-frame offset, jitter or render
 // piece): labels are drawn with this, so they sit at the centre of the motion blur
@@ -144,6 +152,7 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
   if (opts.still === true || labels.length === 0 || !(st.project.labelsTrack ?? false)) return inner
   const frames: { frame: number; time: number; labels: TrackSample[] }[] = []
   return {
+    abort: inner.abort,
     write: async (frame, px, ww, hh) => {
       const cp = passRefs.current?.camera.params
       frames.push({ frame, time: labelTime, labels: trackSample(labels, labelTime, labelCam, w, h, { distortion: cp?.distortion ?? 0, mumps: cp?.mumps ?? 0, fill: runtime.lensFill }) })
@@ -154,8 +163,12 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
       const json = { width: w, height: h, fps, origin: 'top-left, y down, pixels (lens distortion applied)', labels: labels.map(a => ({ id: a.id, text: a.text, sub: a.sub, kind: a.kind })), frames }
       const rows = ['frame,time,id,text,x,y,alpha']
       for (const f of frames) for (const l of f.labels) rows.push([f.frame, f.time.toFixed(4), l.id, JSON.stringify(l.text), l.x ?? '', l.y ?? '', l.alpha].join(','))
-      await saveFile(new Blob([JSON.stringify(json)], { type: 'application/json' }), `${name}.track.json`, opts.directory)
-      await saveFile(new Blob([rows.join('\n')], { type: 'text/csv' }), `${name}.track.csv`, opts.directory)
+      const beside = async (blob: Blob, file: string): Promise<void> => {
+        if (inner.folder != null) await writeBytes(`${inner.folder}${file}`, blob)
+        else await saveFile(blob, file, opts.directory)
+      }
+      await beside(new Blob([JSON.stringify(json)], { type: 'application/json' }), `${name}.track.json`)
+      await beside(new Blob([rows.join('\n')], { type: 'text/csv' }), `${name}.track.csv`)
     },
   }
 }
@@ -182,23 +195,25 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
   if (opts.format === 'mp4' || opts.format === 'mp4-log') {
     const canvas = new OffscreenCanvas(w, h)
     const ctx = canvas.getContext('2d')!
-    const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() })
-    const source = new CanvasSource(canvas, { codec: 'avc', quality: QUALITY_VERY_HIGH, keyFrameInterval: 1 })
-    output.addVideoTrack(source, { frameRate: fps })
-    await output.start()
+    // asked before the render, and written while it runs
+    const dest = await chooseFile(`${name}${opts.format === 'mp4-log' ? `_${fmt.id}` : ''}.mp4`, FILE_KINDS.mp4, opts.directory)
+    const out = openMp4(dest, fps)
+    const source = new CanvasSource(canvas, { codec: 'avc', quality: QUALITY_VERY_HIGH, keyFrameInterval: 1, onEncodedPacket: out.packet })
+    out.output.addVideoTrack(source, { frameRate: fps, maximumPacketCount: Math.max(1, Math.round((opts.end - opts.start) * fps)) + 2 })
+    let written = 0
+    await out.start()
+    await out.output.start()
     return {
+      folder: dest.path?.replace(/[^\\/]*$/, ''),
+      abort: () => out.abort(written),
       write: async (frame, px) => {
         ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
         if (burnLabels) drawLabels(ctx)
         if (burn) drawCredit(ctx, credit, w, h)
         await source.add(frame / fps, 1 / fps)
+        written++
       },
-      close: async () => {
-        await output.finalize()
-        const buf = (output.target as BufferTarget).buffer!
-        const suffix = opts.format === 'mp4-log' ? `_${fmt.id}` : ''
-        await saveFile(new Blob([buf], { type: 'video/mp4' }), `${name}${suffix}.mp4`, opts.directory)
-      },
+      close: out.close,
     }
   }
 
@@ -355,20 +370,19 @@ async function exrData(exporter: EXRExporter, px: Float32Array, w: number, h: nu
   return await exporter.parse(tex, { type: HalfFloatType, compression: ZIP_COMPRESSION })
 }
 
-/** Single-frame sink: encode the frame and offer one save dialog. */
-function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string, burn: boolean, fmt: { id: string; name: string }, drawLabels: ((ctx: OffscreenCanvasRenderingContext2D) => void) | null): Sink {
+/** Single-frame sink: ask where the picture goes, then encode it. */
+async function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string, burn: boolean, fmt: { id: string; name: string }, drawLabels: ((ctx: OffscreenCanvasRenderingContext2D) => void) | null): Promise<Sink> {
   let blob: Blob | null = null
-  let fname = ''
   const tc = (t: number): string => { const f = Math.round(t * fps); return `f${f.toString().padStart(5, '0')}` }
+  const ext = opts.format === 'exr' ? 'exr' : opts.format === 'jpg' ? 'jpg' : 'png'
+  const dest = await chooseFile(`${name}_${tc(opts.start)}${opts.format === 'png16-log' ? `_${fmt.id}` : ''}.${ext}`, FILE_KINDS[ext], opts.directory)
   return {
     write: async (_frame, px) => {
       if (opts.format === 'exr') {
         const data = await exrData(new EXRExporter(), px, w, h)
         blob = new Blob([data as BlobPart], { type: 'image/x-exr' })
-        fname = `${name}_${tc(opts.start)}.exr`
       } else if (opts.format === 'png16-log') {
         blob = await encodePNG16(px, w, h, { Software: 'DCLScape', Description: fmt.name, ...(credit !== '' ? { Copyright: credit } : {}) })
-        fname = `${name}_${tc(opts.start)}_${fmt.id}.png`
       } else {
         const canvas = new OffscreenCanvas(w, h)
         const ctx = canvas.getContext('2d')!
@@ -377,10 +391,9 @@ function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, n
         if (burn) drawCredit(ctx, credit, w, h)
         const jpg = opts.format === 'jpg'
         blob = await canvas.convertToBlob(jpg ? { type: 'image/jpeg', quality: 0.95 } : { type: 'image/png' })
-        fname = `${name}_${tc(opts.start)}.${jpg ? 'jpg' : 'png'}`
       }
     },
-    close: async () => { if (blob != null) await saveFile(blob, fname, opts.directory) },
+    close: async () => { if (blob != null) await writeDest(dest, blob) },
   }
 }
 
@@ -392,26 +405,7 @@ async function saveFile(blob: Blob, name: string, directory?: FileSystemDirector
     await writer.close()
     return
   }
-  const ext = name.split('.').pop()!.toLowerCase()
-  const kind = FILE_KINDS[ext] ?? FILE_KINDS.mp4
-  if (await nativeSave(blob, name, { name: kind.desc, extensions: [ext] })) return
-  const w = window as unknown as { showSaveFilePicker?: (o?: object) => Promise<FileSystemFileHandle> }
-  if (w.showSaveFilePicker != null) {
-    try {
-      const fh = await w.showSaveFilePicker({ suggestedName: name, types: [{ description: kind.desc, accept: { [kind.mime]: [`.${ext}`] } }] })
-      const ws = await fh.createWritable()
-      await ws.write(blob)
-      await ws.close()
-      return
-    } catch (e) {
-      if ((e as Error).name === 'AbortError') throw e
-    }
-  }
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = name
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+  await writeDest(await chooseFile(name, FILE_KINDS[name.split('.').pop()!.toLowerCase()] ?? FILE_KINDS.mp4), blob)
 }
 
 const exportTargets: { accum: WebGLRenderTarget | null; out: WebGLRenderTarget | null } = { accum: null, out: null }
@@ -542,6 +536,8 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
   const credit = credits !== '' ? `Map data: ${credits}` : ''
   const isLog = opts.format === 'mp4-log' || opts.format === 'mov-log' || opts.format === 'png16-log' || opts.format === 'exr'
 
+  partialVideo.path = null
+  onProgress({ frame: 0, total, stage: 'Choose where to save', eta: 0 })
   const sink = await makeSink(opts, w, h, fps, name, credit)
 
   // take over rendering
@@ -954,6 +950,9 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
     }
     onProgress({ frame: total, total, stage: 'Finalising', eta: 0 })
     await sink.close()
+  } catch (e) {
+    partialVideo.path = await sink.abort?.().catch(() => null) ?? null
+    throw e
   } finally {
     Scheduler.setXRSession(null as unknown as XRSession)
     frames.close()
@@ -1085,6 +1084,8 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   const name = opts.outputName ?? (project.name.replace(/[^\w-]+/g, '_') || 'dclscape')
   const credits = [runtime.attribution, runtime.osmCredit].filter(s => s !== '').join(' · ')
   const credit = credits !== '' ? `Map data: ${credits}` : ''
+  partialVideo.path = null
+  onProgress({ frame: 0, total, stage: 'Choose where to save', eta: 0 })
   const sink = await makeSink(opts, w, h, fps, name, credit)
   const isLog = opts.format === 'mp4-log' || opts.format === 'mov-log' || opts.format === 'png16-log' || opts.format === 'exr'
   const S = Math.max(1, opts.motionSamples)
@@ -1122,6 +1123,10 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
     let vfov = 0, trafficDir: string | null = null, shutterFrac = 0
     glass?.record()
     let unplaceable = 0
+    const prepTimes: number[] = [] // when each of the latest frames was ready
+    // the first frame waits for the whole view to load: say so, or it looks stuck
+    const first = (what: string): void => { onProgress({ frame: 0, total, stage: 'Preparing frames', eta: 0, line: `First frame: ${what}. This can take a minute or two, the rest go faster`, previewNote: prepNote, live: true }) }
+    first('loading the map')
     for (let f = 0; f < total; f++) {
       if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
       const t = opts.start + f / fps
@@ -1135,7 +1140,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       // wait only while tiles are still arriving (preview detail: a few seconds at most)
       const deadline = performance.now() + (f === 0 ? 60000 : 3000)
       do { step(1000 / fps); await sleep(f === 0 ? 100 : 20) } while (runtime.tilesBusy() && performance.now() < deadline)
-      if (f === 0) await settleGround(() => step(1000 / fps), signal)
+      if (f === 0) { first('placing roads and traffic'); await settleGround(() => step(1000 / fps), signal) }
       else {
         // cars that came into view wait for their road's height (they would pop in mid-shot)
         runtime.exportSettling = true
@@ -1151,6 +1156,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       }
       unplaceable = groundStatus.unplaced ?? 0
       // the windows in this view, and what they mirror
+      if (f === 0 && glass != null) first('finding windows')
       await glass?.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') }, f === 0 || f === total - 1)
       if (f === 0) enterShot(t, fps, () => step(1000 / fps))
       for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
@@ -1193,8 +1199,12 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       }
       cameras.push(subCams)
       lenses.push(subLens)
-      const el = (performance.now() - t0) / 1000
-      const prepEta = (el / (f + 1)) * (total - f - 1)
+      // the time left goes by the latest frames: the first one's long wait for the map would count for every frame
+      const now = performance.now()
+      prepTimes.push(now)
+      if (prepTimes.length > 31) prepTimes.shift()
+      const perPrep = prepTimes.length > 1 ? (now - prepTimes[0]) / (prepTimes.length - 1) / 1000 : est?.prepPerFrame ?? 0
+      const prepEta = perPrep * (total - f - 1)
       const left = est == null ? 0 : prepEta + est.settle + est.perFrame * Math.max(0, total - 1)
       const totalNote = left > 0 ? ` · total ${formatDuration(left)} left` : ''
       onProgress({ frame: f + 1, total, stage: 'Preparing frames', eta: prepEta, line: `Preparing frames · frame ${f + 1} / ${total}${prepEta > 0 ? ` · ${formatEta(prepEta)} in this step` : ''}${totalNote}`, previewNote: prepNote, live: true })
@@ -1312,6 +1322,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   } catch (e) {
     // why the export ended early: sent with the stop request, so the engine's log says who stopped it
     stopWhy = signal.aborted ? 'the user cancelled the export' : `the export failed in the app: ${String((e as Error)?.message ?? e)}`
+    partialVideo.path = await sink.abort?.().catch(() => null) ?? null
     throw e
   } finally {
     exactPixels = false

@@ -1,7 +1,8 @@
 // Windows found by the window model (test, dev builds of the app only): the app's looks at each wall are laid
 // back over the G-buffer, as src/glass/glassMarks.ts does it in the viewport. Two targets:
 //   marks: r glass (weighted), g the weight (0: no look covers it), ba which way the pane faces (east, north), weighted
-//   panes: rg how far along the wall and up the window's middle is (m), ba whether it has one that way; weighted
+//   panes: rg how far along the wall and up the window's middle is (m), ba whether it has one that way (-1: next to no
+//   glass was found on the wall around); weighted
 struct GlassU {
   // frame-relative world -> piece clip, and back
   vp: mat4x4<f32>,
@@ -105,11 +106,13 @@ struct Out { @location(0) marks: vec4<f32>, @location(1) panes: vec4<f32> }
   let ps = vec2<f32>(textureDimensions(pane_mid));
   let cell = floor(q * ps);
   let m = floor(textureLoad(pane_mid, clamp(vec2<i32>(cell), vec2<i32>(0), vec2<i32>(ps) - 1), layer, 0).rg * 255.0 + 0.5);
-  let has = step(vec2<f32>(0.5), m);
+  // (both 255: next to no glass found around here; told apart by a negative weight)
+  let bare = step(254.5, min(m.x, m.y));
+  let has = step(vec2<f32>(0.5), m) * (1.0 - bare);
   // (measured from the middle of the map's cell: add the way there)
   let way = ((cell + 0.5) / ps - q) * vec2<f32>(WM, -HM / gu.size.z);
   var o: Out;
   o.marks = vec4<f32>(c / 16.0 * w, w, fc * w);
-  o.panes = vec4<f32>(((m - 128.0) / 127.0 * REACH + way) * has, has) * w;
+  o.panes = vec4<f32>(((m - 128.0) / 127.0 * REACH + way) * has, has - bare) * w;
   return o;
 }

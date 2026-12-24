@@ -4,7 +4,7 @@ import { useStore } from '../state/store'
 import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { formatTimecode } from '../lib/timeline'
-import { canEncodeH264, estimateEngine, hasEngineTimes, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress } from '../render/exporter'
+import { canEncodeH264, estimateEngine, hasEngineTimes, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress, partialVideo } from '../render/exporter'
 import { ffmpegAvailable, installFfmpeg, isTauri } from '../lib/native'
 import { engineSupport } from '../render/nativeExport'
 import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
@@ -102,7 +102,9 @@ export const ExportDialog: FC = () => {
       setDone(true)
     } catch (e) {
       const err = e as Error
-      setError(err.name === 'AbortError' ? 'Export cancelled.' : err.message)
+      // what was finished is kept as a video of its own
+      const kept = partialVideo.path != null ? ` The finished part is saved as ${partialVideo.path.split(/[\\/]/).pop()}, next to where the full video would be.` : ''
+      setError((err.name === 'AbortError' ? 'Export cancelled.' : err.message) + kept)
     } finally {
       abortRef.current = null
       setProgress(null)

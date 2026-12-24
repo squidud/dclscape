@@ -212,6 +212,7 @@ uniform vec3 glassMix;  // user scales: x sun glint, y brightness of what is mir
 #ifdef GLASS_MAP
 // glass found by the window model (src/glass/glassMarks.ts); r: glass, g: weight, ba: the pane's facing
 uniform sampler2D glassMap;
+uniform float glassReach; // how far off (m) walls have their windows (0: no limit)
 uniform sampler2D glassSky;    // the city and sky around the camera, every direction, in the map's frame
 uniform mat3 glassToView;
 uniform float glassGain;
@@ -500,7 +501,7 @@ vec3 glassFacade(vec3 inputColor, vec2 uv, float depth) {
   float known = 0.0, found = 0.0;
   #ifdef GLASS_MAP
   vec4 gm = texture(glassMap, uv);
-  known = smoothstep(0.02, 0.3, gm.g) * (1.0 - smoothstep(560.0, 650.0, dist));
+  known = smoothstep(0.02, 0.3, gm.g) * (glassReach > 0.0 ? 1.0 - smoothstep(glassReach * 0.86, glassReach, dist) : 1.0);
   found = smoothstep(0.05, 0.95, gm.r / max(gm.g, 1e-4));
   if (known > 0.99 && found < 0.01) return inputColor;
   #endif
@@ -856,6 +857,7 @@ export class WaterEffect extends Effect {
         ['glassK', new Uniform(1)],
         ['glassMix', new Uniform(new Vector3(1, 1, 1))],
         ['glassMap', new Uniform(null)],
+        ['glassReach', new Uniform(0)],
         ['glassShow', new Uniform(0)],
         ['glassSky', new Uniform(null)],
         ['glassToView', new Uniform(new Matrix3())],
@@ -883,7 +885,7 @@ export class WaterEffect extends Effect {
     /** building glass: view-space normals and reflectivity (0 off) */
     normalBuffer?: Texture | null; glass?: number
     /** the window model's glass on screen (src/glass/glassMarks.ts), and whether to show it */
-    glassMap?: { map: Texture; sky: Texture; toView: Matrix3; gain: number } | null; glassShow?: boolean; glassMix?: [number, number, number]
+    glassMap?: { map: Texture; sky: Texture; toView: Matrix3; reach: number; gain: number } | null; glassShow?: boolean; glassMix?: [number, number, number]
     sunWorld: Vector3; sunE: { r: number; g: number; b: number }
     shadow: { [k: string]: Uniform } | null
     /** mapped water by kind, in the street map frame (uniform values shared with the city lights) */
@@ -940,6 +942,7 @@ export class WaterEffect extends Effect {
       this.setChanged()
     }
     this.set('glassMap', o.glassMap?.map ?? null)
+    this.set('glassReach', o.glassMap?.reach ?? 0)
     this.set('glassSky', o.glassMap?.sky ?? null)
     if (o.glassMap != null) this.set('glassToView', o.glassMap.toView)
     this.set('glassGain', o.glassMap?.gain ?? 1)

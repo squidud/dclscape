@@ -7,11 +7,42 @@ export const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_
 
 export async function writeBytes(path: string, data: Blob | Uint8Array): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core')
+  const size = data instanceof Blob ? data.size : data.byteLength
+  if (size > PIECE) {
+    // big files go over in pieces: one huge message can take the whole web view down
+    const part = `${path}.part`
+    for (let at = 0; at < size; at += PIECE) {
+      const bytes = data instanceof Blob ? new Uint8Array(await data.slice(at, at + PIECE).arrayBuffer()) : data.subarray(at, at + PIECE)
+      await writeAt(part, at, bytes, at === 0)
+    }
+    await finishPart(part, path)
+    return
+  }
   const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data
   await invoke('write_file', bytes, { headers: { 'x-path': encodeURIComponent(path) } })
 }
 
-const abort = (): Error => { const e = new Error('Cancelled'); e.name = 'AbortError'; return e }
+const PIECE = 8 << 20
+
+/** Write bytes at a position of an unfinished file (.part or .partial.mp4); `fresh` starts it anew. */
+export async function writeAt(path: string, at: number, bytes: Uint8Array, fresh: boolean): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  for (let i = 0; i < bytes.byteLength; i += PIECE) {
+    await invoke('write_part', bytes.subarray(i, i + PIECE), { headers: { 'x-path': encodeURIComponent(path), 'x-at': String(at + i), 'x-fresh': fresh && i === 0 ? '1' : '0' } })
+  }
+}
+/** The unfinished file is complete: give it its real name (replacing an older file of that name). */
+export async function finishPart(part: string, path: string): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('finish_part', { part, path })
+}
+/** Remove an unfinished file this app wrote. */
+export async function dropPart(part: string): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('drop_part', { part })
+}
+
+export const abortError = (): Error => { const e = new Error('Cancelled'); e.name = 'AbortError'; return e }
 
 /** Native save dialog + write. Returns false when not running in the app. */
 export async function nativeSave(data: Blob, suggestedName: string, filter: { name: string; extensions: string[] }): Promise<boolean> {
@@ -21,10 +52,16 @@ export async function nativeSave(data: Blob, suggestedName: string, filter: { na
 }
 
 export async function nativeSaveAs(data: Blob, suggestedName: string, filter: { name: string; extensions: string[] }): Promise<string> {
+  const path = await nativePickSave(suggestedName, filter)
+  await writeBytes(path, data)
+  return path
+}
+
+/** Native save dialog only: the chosen path. */
+export async function nativePickSave(suggestedName: string, filter: { name: string; extensions: string[] }): Promise<string> {
   const { save } = await import('@tauri-apps/plugin-dialog')
   const path = await save({ defaultPath: suggestedName, filters: [filter] })
-  if (path == null) throw abort()
-  await writeBytes(path, data)
+  if (path == null) throw abortError()
   return path
 }
 
@@ -36,7 +73,7 @@ export async function nativePickDirectory(): Promise<FileSystemDirectoryHandle |
   if (!isTauri()) return null
   const { open } = await import('@tauri-apps/plugin-dialog')
   const picked = await open({ directory: true, title: 'Choose export folder' })
-  if (picked == null || Array.isArray(picked)) throw abort()
+  if (picked == null || Array.isArray(picked)) throw abortError()
   const sep = picked.includes('\\') ? '\\' : '/'
   const dirHandle = (base: string): unknown => ({
     kind: 'directory',
@@ -69,7 +106,7 @@ export async function readBytes(path: string): Promise<Uint8Array> {
 export async function nativeOpenPath(title: string, filters: { name: string; extensions: string[] }[]): Promise<string> {
   const { open } = await import('@tauri-apps/plugin-dialog')
   const picked = await open({ title, multiple: false, directory: false, filters })
-  if (picked == null || Array.isArray(picked)) throw abort()
+  if (picked == null || Array.isArray(picked)) throw abortError()
   return picked
 }
 

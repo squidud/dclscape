@@ -1194,7 +1194,7 @@ impl Gpu {
             flash0: { let f = a.flash[slice.min(31)]; [f[0], f[1], f[2], f[3]] },
             flash1: { let f = a.flash[slice.min(31)]; [f[4], f[5], f[6], 0.0] },
             up: f4(crate::engine::enu_at(cam)[2], 0.0),
-            glass: [u8::from(a.glass_found && self.glass.is_some()) as f32, a.glass_far as f32, 0.0, 0.0],
+            glass: [u8::from(a.glass_found && self.glass.is_some()) as f32, a.glass_far as f32, self.glass.as_ref().map_or(1e9, |g| g.reach.min(1e9)) as f32, 0.0],
         };
         self.queue.write_buffer(&self.atmos_buf, 0, bytemuck::bytes_of(&ubo));
     }

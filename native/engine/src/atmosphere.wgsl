@@ -104,7 +104,8 @@ struct Atmos {
   flash1: vec4<f32>,
   // xyz the up direction at the camera
   up: vec4<f32>,
-  // x: windows found by the app's model are laid over the frame (glass.wgsl), y: even sheen of far walls
+  // x: windows found by the app's model are laid over the frame (glass.wgsl), y: even sheen of far walls,
+  // z: how far off (m) every found wall had room
   glass: vec4<f32>,
 }
 @group(0) @binding(16) var glass_marks: texture_2d<f32>;
@@ -350,6 +351,28 @@ fn built_up_at(pE: vec3<f32>) -> f32 {
   return b;
 }
 
+// Too narrow for a room behind it: antennas, spires, masts, poles (CityLights.ts thinHere). Along the wall both
+// sides must end within 8 m altogether, with sky or something well behind next to them.
+fn thin_here(pE: vec3<f32>, nE: vec3<f32>) -> bool {
+  let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
+  let tw = vec3<f32>(-nh.y, nh.x, 0.0);
+  var wide = 0.0;
+  for (var side = -1.0; side < 2.0; side += 2.0) {
+    var ended = false;
+    for (var i = 1; i <= 5; i++) {
+      let e = pE + tw * (side * 1.5 * f32(i));
+      let p = enu_to_px(e);
+      if (p.x < 0.0 || p.y < 0.0 || p.x >= at.piece.z || p.y >= at.piece.w) { return false; }
+      let r = rel_at(vec2<i32>(floor(p)));
+      let there = at.enu0.xyz * e.x + at.enu1.xyz * e.y + at.enu2.xyz * e.z + at.enu_rel.xyz;
+      if (r.w < 0.5 || length(r.xyz - at.cam_rel.xyz) > length(there - at.cam_rel.xyz) + 8.0) { ended = true; break; }
+      wide += 1.5;
+    }
+    if (!ended || wide > 7.5) { return false; }
+  }
+  return true;
+}
+
 fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sky: bool) -> vec3<f32> {
   let k = at.c0.x;
   let urban = at.c0.y;
@@ -413,11 +436,13 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
   var gm = vec4<f32>(0.0);
   if (at.glass.x > 0.5) {
     gm = textureLoad(glass_marks, g_px, 0);
-    known = smoothstep(0.02, 0.3, gm.g) * (1.0 - smoothstep(560.0, 650.0, dist));
+    known = smoothstep(0.02, 0.3, gm.g) * (1.0 - smoothstep(at.glass.z * 0.86, at.glass.z, dist));
     glassHere = clamp(gm.r / max(gm.g, 1e-4), 0.0, 1.0);
+    // low walls on which next to no glass was found (glassRects.ts BARE) get the drawn windows
+    known *= 1.0 - smoothstep(0.3, 0.7, -textureLoad(glass_panes, g_px, 0).b / max(gm.g, 1e-4)) * (1.0 - smoothstep(25.0, 40.0, hG));
   }
   // (a wall known to have no window here has no light either)
-  if (vertical > 0.0 && hG > 3.0 && (leafy < 0.5 || known > 0.5) && water < 0.5 && builtUp > 0.01 && (known < 0.99 || glassHere > 0.004)) {
+  if (vertical > 0.0 && hG > 3.0 && (leafy < 0.5 || known > 0.5) && water < 0.5 && builtUp > 0.01 && (known < 0.99 || glassHere > 0.004) && !thin_here(pE, nE)) {
     let q = pE.xy + at.c2.xy;
     let along = select(q.x, q.y, abs(nE.x) > abs(nE.y));
     let blk = floor(q / 40.0);
@@ -440,7 +465,8 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     let uH = enu_to_px(pE + vec3<f32>(-nh.y, nh.x, 0.0) * 0.5) - p0;
     let uV = enu_to_px(pE + vec3<f32>(0.0, 0.0, 0.5)) - p0;
     var fr = vec4<f32>(0.0);
-    if (known <= 0.99) { fr = facade_window_rect(uH, uV, max(1.0, at.c3.z / 720.0), false); }
+    // (with the model's windows the rest keep the drawn grid: panes measured from the picture shift as the camera moves)
+    if (at.glass.x < 0.5) { fr = facade_window_rect(uH, uV, max(1.0, at.c3.z / 720.0), false); }
     if (fr.y > 0.5) {
       let qc = pE.xy + vec2<f32>(-nh.y, nh.x) * fr.z + at.c2.xy;
       ci = floor(vec2<f32>(select(qc.x, qc.y, abs(nE.x) > abs(nE.y)) / bay, (hAbs + fr.w) / floorH));
@@ -501,7 +527,7 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     var one = Lw * win * lit * bright;
     one = mix(one, Lw * fr.x * lit * bright, fr.y);
     let mean = Lw * mix(4.0 * halfWin.x * halfWin.y, share, known) * frac_ * 0.95;
-    let glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA));
+    let glass = mix(1.0, 0.55, smoothstep(0.1, 0.45, lumA) * (1.0 - known));
     L += mix(one, mean, avg) * glass * vertical * smoothstep(3.0, 6.0, hG) * builtUp;
   }
   let inscatter = at.glow.rgb * skyGlow * urban * 0.3 * (1.0 - T);
@@ -1085,7 +1111,7 @@ struct LightOut {
       var gm = vec4<f32>(0.0);
       if (model) {
         gm = textureLoad(glass_marks, px, 0);
-        glass_known = smoothstep(0.02, 0.3, gm.g) * (1.0 - smoothstep(560.0, 650.0, length(rel - at.cam_rel.xyz)));
+        glass_known = smoothstep(0.02, 0.3, gm.g) * (1.0 - smoothstep(at.glass.z * 0.86, at.glass.z, length(rel - at.cam_rel.xyz)));
       }
       if (vert > 0.01 && cosV > 0.02 && (!leafy || glass_known >= 0.5)) {
         let pE = to_enu(rel - at.enu_rel.xyz);

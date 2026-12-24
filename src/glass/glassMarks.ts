@@ -33,6 +33,7 @@ const CW = 50, CH = 35, CD = 30 // the cell it is for
 const FRONT = 12, BACK = 45, DEEP = FRONT + BACK
 export const FAR = 650 // walls further away are too small to find windows on: they get an even sheen
 const MAX = 512 // looks kept
+const MAX_FAR = 2048 // more for an export's further walls, at half size, in each of up to three sets (glass.rs TIERS)
 const TILT = 12 * Math.PI / 180
 const PW = 192, PH = 108 // the plan's copy of the frame
 
@@ -45,6 +46,8 @@ export interface KeptLook { key: string; at: Vector3; f: Vector3; glass: Uint8Ar
 export interface KeptMirror { image: Blob; scale: number }
 const AT_ONCE = 3 // looks under way together: each spends most of its time waiting for the graphics card
 const AT_ONCE_EXPORT = 8 // (an export needn't stay smooth meanwhile)
+/** an export's further walls, half size */
+interface FarSet { maps: DataArrayTexture[]; boxes: InstancedMesh; slots: Map<string, number>; free: number[] }
 interface Tile { at: Vector3; r: number; fine: number; soft: boolean }
 
 const full = new BufferGeometry()
@@ -109,6 +112,9 @@ export class GlassMarksPass extends Pass {
   private kept: Map<string, KeptLook> | null = null
   private mirrorsKept: (KeptMirror | null)[] = []
   private playing = false
+  private far: FarSet[] = []
+  /** walls further away than this keep the drawn lights and the even sheen: how far looks are made, or all of an export's (0: no limit) */
+  reach = FAR
   private pano: DataTexture | null = null
   private readonly panoQuad = this.quad(new ShaderMaterial({
     vertexShader: VERT, uniforms: { map: new Uniform<Texture | null>(null), scale: new Uniform(1) }, depthTest: false, depthWrite: false, blending: NoBlending,
@@ -163,10 +169,21 @@ export class GlassMarksPass extends Pass {
     this.panesOf.format = RGFormat
     this.panesOf.unpackAlignment = 1
     this.panesOf.needsUpdate = true
+    this.boxes = this.boxesFor(this.atlas, this.shape, this.panesOf, MAX)
+    this.boxScene.add(this.boxes)
+    this.wallCam.matrixAutoUpdate = false
+    this.worker.onmessage = (e: MessageEvent<Squared & { id: number }>) => { this.squares.get(e.data.id)?.(e.data); this.squares.delete(e.data.id) }
+    this.worker.onerror = e => { this.net = null; this.stats.state = `stopped: ${e.message}`; console.warn('glass model', this.stats.state) }
+    loadGlassNet(why => { this.net = null; this.stats.state = `stopped: ${why}` })
+      .then(n => { this.net = n; this.stats.state = 'ready' })
+      .catch((e: unknown) => { this.stats.state = `off: ${e instanceof Error ? e.message : String(e)}`; console.warn('glass model', this.stats.state) })
+  }
+
+  private boxesFor(atlas: DataArrayTexture, shape: DataArrayTexture, panes: DataArrayTexture, max: number): InstancedMesh {
     const g = new BoxGeometry(1, 1, 1)
-    for (const [k, n] of [['iAt', 3], ['iF', 3], ['iLayer', 2]] as const) g.setAttribute(k, new InstancedBufferAttribute(new Float32Array(MAX * n), n))
-    this.boxes = new InstancedMesh(g, new ShaderMaterial({
-      uniforms: { ...this.view, atlas: new Uniform(this.atlas), shape: new Uniform(this.shape), panes: new Uniform(this.panesOf), toView: new Uniform(new Matrix3()), proj: new Uniform(new Matrix4()), size: new Uniform(new Vector2(1, 1)), pixel: new Uniform(.001) },
+    for (const [k, n] of [['iAt', 3], ['iF', 3], ['iLayer', 2]] as const) g.setAttribute(k, new InstancedBufferAttribute(new Float32Array(max * n), n))
+    const m = new InstancedMesh(g, new ShaderMaterial({
+      uniforms: { ...this.view, atlas: new Uniform(atlas), shape: new Uniform(shape), panes: new Uniform(panes), toView: new Uniform(new Matrix3()), proj: new Uniform(new Matrix4()), size: new Uniform(new Vector2(1, 1)), pixel: new Uniform(.001) },
       side: BackSide, depthTest: false, depthWrite: false, transparent: true, blending: CustomBlending, blendEquation: AddEquation, blendSrc: OneFactor, blendDst: OneFactor,
       vertexShader: `attribute vec3 iAt; attribute vec3 iF; attribute vec2 iLayer; uniform mat3 toView; uniform mat4 proj; uniform vec3 camLocal;
         flat varying vec3 vAt; flat varying vec3 vF; flat varying vec3 vR; flat varying vec3 vU; flat varying vec2 vL;
@@ -180,8 +197,8 @@ export class GlassMarksPass extends Pass {
           vec3 d = p - vAt; vec2 q = vec2(dot(d, vR) / ${WM.toFixed(1)}, -dot(d, vU) / ${HM.toFixed(1)}); vec2 e = .5 - abs(q); if (min(e.x, e.y) <= 0.) discard; q += .5;
           float z = dot(d, vF) + ${FRONT.toFixed(1)}; if (z < 0. || z > ${DEEP.toFixed(1)}) discard;
           // the nearest of the four cells around whose wall is this wall
-          vec4 g = vec4(0.); float off = 99.; ivec2 b = ivec2(floor(q * vec2(${GW}., ${GH}.) - .5));
-          for (int i = 0; i < 4; i++) { vec4 c = texelFetch(shape, ivec3(clamp(b + ivec2(i & 1, i >> 1), ivec2(0), ivec2(${GW - 1}, ${GH - 1})), int(vL.x)), 0); float o = abs(c.r * ${DEEP.toFixed(1)} - z); if (c.a > .5 && o < off) { off = o; g = c; } }
+          vec4 g = vec4(0.); float off = 99.; ivec2 gs = textureSize(shape, 0).xy, b = ivec2(floor(q * vec2(gs) - .5));
+          for (int i = 0; i < 4; i++) { vec4 c = texelFetch(shape, ivec3(clamp(b + ivec2(i & 1, i >> 1), ivec2(0), gs - 1), int(vL.x)), 0); float o = abs(c.r * ${DEEP.toFixed(1)} - z); if (c.a > .5 && o < off) { off = o; g = c; } }
           float w = 1. - smoothstep(2., 3.5, off); if (w <= 0.) discard;
           w *= pow(face, 4.) * smoothstep(0., .1, min(e.x, e.y)) * vL.y;
           float a = (g.g * 255. - 128.) / 127. * ${(Math.PI / 3).toFixed(6)}; vec2 f = sin(a) * vR.xy - cos(a) * normalize(vF.xy);
@@ -189,20 +206,14 @@ export class GlassMarksPass extends Pass {
           float px = length(p - camLocal) * pixel; vec2 s = vec2(px / max(face, .25) / ${WM.toFixed(1)}, px / ${HM.toFixed(1)}); float c = 0.;
           for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) c += texture(atlas, vec3(q + (vec2(float(x), float(y)) - 1.5) / 3. * s, vL.x)).r;
           gl_FragColor = vec4(c / 16. * w, w, f * w);
-          vec2 m = texelFetch(panes, ivec3(clamp(ivec2(q * vec2(${QW}., ${QH}.)), ivec2(0), ivec2(${QW - 1}, ${QH - 1})), int(vL.x)), 0).rg * 255., has = step(.5, m);
+          vec2 ps = vec2(textureSize(panes, 0).xy); vec2 m = texelFetch(panes, ivec3(clamp(ivec2(q * ps), ivec2(0), ivec2(ps) - 1), int(vL.x)), 0).rg * 255., has = step(.5, m); float bare = step(254.5, min(m.x, m.y)); has *= 1. - bare;
           // (measured from the middle of the map's cell: add the way there)
-          vec2 cell = ((floor(q * vec2(${QW}., ${QH}.)) + .5) / vec2(${QW}., ${QH}.) - q) * vec2(${WM.toFixed(1)}, ${(-HM / Math.cos(TILT)).toFixed(4)});
-          pane = vec4(((m - 128.) / 127. * ${REACH.toFixed(1)} + cell) * has, has) * w; }`,
-    }), MAX)
-    this.boxes.frustumCulled = false
-    this.boxes.count = 0
-    this.boxScene.add(this.boxes)
-    this.wallCam.matrixAutoUpdate = false
-    this.worker.onmessage = (e: MessageEvent<Squared & { id: number }>) => { this.squares.get(e.data.id)?.(e.data); this.squares.delete(e.data.id) }
-    this.worker.onerror = e => { this.net = null; this.stats.state = `stopped: ${e.message}`; console.warn('glass model', this.stats.state) }
-    loadGlassNet(why => { this.net = null; this.stats.state = `stopped: ${why}` })
-      .then(n => { this.net = n; this.stats.state = 'ready' })
-      .catch((e: unknown) => { this.stats.state = `off: ${e instanceof Error ? e.message : String(e)}`; console.warn('glass model', this.stats.state) })
+          vec2 cell = ((floor(q * ps) + .5) / ps - q) * vec2(${WM.toFixed(1)}, ${(-HM / Math.cos(TILT)).toFixed(4)});
+          pane = vec4(((m - 128.) / 127. * ${REACH.toFixed(1)} + cell) * has, has - bare) * w; }`,
+    }), max)
+    m.frustumCulled = false
+    m.count = 0
+    return m
   }
 
   /** the model runs and its map can be used */
@@ -245,7 +256,7 @@ export class GlassMarksPass extends Pass {
       if (this.looking < (this.kept != null ? AT_ONCE_EXPORT : AT_ONCE)) this.next(gl)
     }
     // lay the looks over the frame
-    const m = this.boxes.material as ShaderMaterial, g = this.boxes.geometry, at = g.getAttribute('iAt'), f = g.getAttribute('iF'), layer = g.getAttribute('iLayer')
+    const g = this.boxes.geometry, at = g.getAttribute('iAt'), f = g.getAttribute('iF'), layer = g.getAttribute('iLayer')
     let n = 0
     const now = performance.now()
     for (const l of this.looks.values()) {
@@ -254,13 +265,16 @@ export class GlassMarksPass extends Pass {
     }
     at.needsUpdate = f.needsUpdate = layer.needsUpdate = true
     this.boxes.count = n
-    m.uniforms.toView.value.copy(v.toLocal.value).transpose()
-    m.uniforms.proj.value.copy(cam.projectionMatrix)
-    m.uniforms.size.value.set(this.target.width, this.target.height)
-    m.uniforms.pixel.value = 2 * Math.tan(cam.getEffectiveFOV() * Math.PI / 360) / this.target.height
+    for (const x of [this.boxes, ...this.far.map(o => o.boxes)]) {
+      const m = x.material as ShaderMaterial
+      m.uniforms.toView.value.copy(v.toLocal.value).transpose()
+      m.uniforms.proj.value.copy(cam.projectionMatrix)
+      m.uniforms.size.value.set(this.target.width, this.target.height)
+      m.uniforms.pixel.value = 2 * Math.tan(cam.getEffectiveFOV() * Math.PI / 360) / this.target.height
+    }
     gl.setRenderTarget(this.target)
     gl.clear(true, false, false)
-    if (n > 0) gl.render(this.boxScene, cam)
+    if (n > 0 || this.far.length > 0) gl.render(this.boxScene, cam)
     gl.setRenderTarget(target); gl.autoClear = auto; gl.setClearColor(clear, alpha)
     this.stats.looks = n
     // local frame -> view, for the panes' facing
@@ -497,13 +511,17 @@ export class GlassMarksPass extends Pass {
   }
   private halves: Float32Array | null = null
 
-  /** the looks around the camera, the shot's nearest MAX, and this frame's mirrored surroundings; from here on nothing new is looked for */
+  /**
+   * the looks this frame can see, and its mirrored surroundings; from here on nothing new is looked for. Every wall found
+   * anywhere along the shot is used in every frame that shows it, so no wall changes its lights or panes on the way.
+   */
   async play(frame: number, gl: WebGLRenderer): Promise<void> {
     if (this.kept == null || this.origin == null) return
     this.playing = true
     this.queue = []
     const eye = new Vector3().setFromMatrixPosition(this.cam.matrixWorld).sub(this.origin).applyMatrix3(this.rot)
-    const near = this.nearest(eye), want = new Set(near.map(k => k.key))
+    const all = this.inView(eye), near = all.slice(0, MAX), want = new Set(near.map(k => k.key))
+    this.reach = this.playFar(gl, all.slice(MAX), eye)
     for (const l of [...this.looks.values()]) if (!want.has(l.key)) { this.looks.delete(l.key); this.free.push(l.slot) }
     for (const k of near) {
       if (this.looks.get(k.key)?.geo != null) continue
@@ -527,9 +545,67 @@ export class GlassMarksPass extends Pass {
     gl.setRenderTarget(this.city.target); gl.render(this.panoQuad, this.cam); gl.setRenderTarget(back)
   }
 
-  /** the MAX looks nearest to a point (map frame); all of the shot's when there are fewer */
-  private nearest(eye: Vector3): KeptLook[] {
-    return [...this.kept!.values()].map(k => [k.at.distanceTo(eye), k] as const).filter(x => x[0] < FAR + 80).sort((a, b) => a[0] - b[0]).slice(0, MAX).map(x => x[1])
+  /** an export's looks that this frame can see, nearest first */
+  private inView(eye: Vector3): KeptLook[] {
+    const size = 75, cam = this.cam, v = new Matrix3().setFromMatrix4(cam.matrixWorld).transpose().multiply(this.inv), d = new Vector3(), e = cam.projectionMatrix.elements
+    // (half the view at distance 1, with a shifted lens's far side; pieces of a frame show less)
+    const x = Math.max(Math.abs(1 + e[8]), Math.abs(1 - e[8])) / e[0] * 1.05, y = Math.max(Math.abs(1 + e[9]), Math.abs(1 - e[9])) / e[5] * 1.05, nx = Math.hypot(1, x), ny = Math.hypot(1, y), out: [number, KeptLook][] = []
+    for (const k of this.kept!.values()) {
+      d.copy(k.at).sub(eye)
+      const far = d.length()
+      if (far > 2 * size && d.dot(k.f) < -size) continue // seen from behind
+      if (cam.view?.enabled !== true) { d.applyMatrix3(v); if (d.z > size || Math.abs(d.x) > -d.z * x + size * nx || Math.abs(d.y) > -d.z * y + size * ny) continue }
+      out.push([far, k])
+    }
+    return out.sort((a, b) => a[0] - b[0]).map(o => o[1])
+  }
+
+  /** the walls beyond the nearest, at half size; returns how far off every wall had room (0: all) */
+  private playFar(gl: WebGLRenderer, looks: KeptLook[], eye: Vector3): number {
+    const most = Math.min(MAX_FAR, gl.capabilities.maxTextureSize > 0 ? (gl.getContext() as WebGL2RenderingContext).getParameter(WebGL2RenderingContext.MAX_ARRAY_TEXTURE_LAYERS) as number : MAX_FAR)
+    while (looks.length > this.far.length * most && this.far.length < 3) {
+      const room = Math.min(most, Math.max(256, this.kept!.size - MAX - this.far.length * most)), mk = (w: number, h: number, n: number, f: typeof RGBAFormat | typeof RGFormat | typeof RedFormat): DataArrayTexture => {
+        const t = new DataArrayTexture(new Uint8Array(w * h * n * room), w, h, room)
+        t.format = f; t.unpackAlignment = 1; t.needsUpdate = true
+        return t
+      }
+      const maps = [mk(NW / 2, NH / 2, 1, RedFormat), mk(GW / 2, GH / 2, 4, RGBAFormat), mk(QW / 2, QH / 2, 2, RGFormat)]
+      maps[0].minFilter = maps[0].magFilter = LinearFilter
+      const boxes = this.boxesFor(maps[0], maps[1], maps[2], room)
+      this.boxScene.add(boxes)
+      this.far.push({ maps, boxes, slots: new Map(), free: Array.from({ length: room }, (_, i) => room - 1 - i) })
+    }
+    const shares: KeptLook[][] = this.far.map(() => []), homeless: KeptLook[] = []
+    let reach = 0
+    for (const k of looks) { const i = this.far.findIndex(o => o.slots.has(k.key)); if (i >= 0) shares[i].push(k); else homeless.push(k) }
+    for (const k of homeless) {
+      const i = this.far.findIndex((o, j) => shares[j].length < o.slots.size + o.free.length)
+      if (i < 0) { reach = k.at.distanceTo(eye); break }
+      shares[i].push(k)
+    }
+    this.far.forEach((o, i) => {
+      const want = new Set(shares[i].map(k => k.key)), g = o.boxes.geometry, at = g.getAttribute('iAt'), f = g.getAttribute('iF'), layer = g.getAttribute('iLayer')
+      for (const [key, slot] of [...o.slots]) if (!want.has(key)) { o.slots.delete(key); o.free.push(slot) }
+      shares[i].forEach((k, n) => {
+        let slot = o.slots.get(k.key)
+        if (slot == null) {
+          slot = o.free.pop()!
+          o.slots.set(k.key, slot)
+          const half = [shrink(k.glass, NW, NH, 1, true), shrink(k.geo, GW, GH, 4, false), shrinkPanes(k.panes)]
+          o.maps.forEach((t, j) => { (t.image.data as Uint8Array).set(half[j], slot! * half[j].length); t.addLayerUpdate(slot!); t.needsUpdate = true })
+        }
+        at.setXYZ(n, k.at.x, k.at.y, k.at.z); f.setXYZ(n, k.f.x, k.f.y, k.f.z); layer.setXY(n, slot, 1)
+      })
+      at.needsUpdate = f.needsUpdate = layer.needsUpdate = true
+      o.boxes.count = shares[i].length
+    })
+    return reach
+  }
+
+  private dropFar(): void {
+    for (const o of this.far) { this.boxScene.remove(o.boxes); o.boxes.geometry.dispose(); (o.boxes.material as ShaderMaterial).dispose(); for (const t of o.maps) t.dispose() }
+    this.far = []
+    this.reach = FAR
   }
 
   /** the record, for the native engine; mapToWorld: the map frame (metres east, north, up) in the world */
@@ -539,7 +615,7 @@ export class GlassMarksPass extends Pass {
   }
 
   /** back to the live view */
-  stop(): void { this.playing = false; this.kept = null; this.mirrorsKept = []; this.pano?.dispose(); this.pano = null }
+  stop(): void { this.playing = false; this.dropFar(); this.kept = null; this.mirrorsKept = []; this.pano?.dispose(); this.pano = null }
 
   private put(slot: number, o: Squared): void {
     ;(this.atlas.image.data as Uint8Array).set(o.glass, slot * NW * NH)
@@ -555,8 +631,33 @@ export class GlassMarksPass extends Pass {
 
   override dispose(): void {
     super.dispose()
+    this.dropFar()
     this.era++; this.net = null; this.worker.terminate(); this.mirror.dispose(); this.city.dispose(); this.mirrored.dispose()
     for (const t of [this.shape, this.panesOf, this.target, this.planTarget, this.photo, ...this.benches.map(b => b.small), this.atlas]) t.dispose()
     this.boxes.geometry.dispose(); (this.boxes.material as ShaderMaterial).dispose()
   }
+}
+
+/** a map half its size: averaged, or each block's first texel as it is (as glass.rs shrink) */
+function shrink(b: Uint8Array, w: number, h: number, n: number, average: boolean): Uint8Array {
+  const out = new Uint8Array((w / 2) * (h / 2) * n)
+  for (let y = 0, o = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) for (let k = 0; k < n; k++) {
+    const i = (y * w + x) * n + k
+    out[o++] = average ? (b[i] + b[i + n] + b[i + w * n] + b[i + w * n + n] + 2) >> 2 : b[i]
+  }
+  return out
+}
+
+/** window middles are measured from their own texel's middle: here from the bigger one's, so a window stays in the same cell of lights (as glass.rs shrink_panes) */
+function shrinkPanes(b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(QW / 2 * QH / 2 * 2), sx = WM / QW / REACH * 127 / 2, sy = HM / QH / Math.cos(TILT) / REACH * 127 / 2
+  for (let y = 0, o = 0; y < QH; y += 2) for (let x = 0; x < QW; x += 2, o += 2) {
+    let best = -1, i = 0, j = 0
+    for (let k = 0; k < 4; k++) { const a = ((y + (k >> 1)) * QW + x + (k & 1)) * 2, has = b[a] === 255 && b[a + 1] === 255 ? 0.5 : +(b[a] > 0) + +(b[a + 1] > 0); if (has > best) { best = has; i = k & 1; j = k >> 1 } }
+    const a = ((y + j) * QW + x + i) * 2
+    if (best === 0.5) { out[o] = out[o + 1] = 255; continue }
+    if (b[a] > 0) out[o] = Math.min(254, Math.max(1, Math.round(b[a] + (i * 2 - 1) * sx)))
+    if (b[a + 1] > 0) out[o + 1] = Math.min(254, Math.max(1, Math.round(b[a + 1] - (j * 2 - 1) * sy)))
+  }
+  return out
 }

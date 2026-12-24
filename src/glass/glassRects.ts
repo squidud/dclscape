@@ -11,6 +11,7 @@ export const QW = 240, QH = 180 // the panes map: half the picture each way
 export const REACH = 2.6 // metres a pane's centre can be away, in the panes map
 const PXM = 8, DEEP = 57, TILT = 12 * Math.PI / 180
 const CUT = 118 // of 255: this sure counts as glass
+const BARE = 0.04, BARE_X = 36, BARE_Y = 24 // less glass than this within 9 m to the sides and 6 m up and down
 
 /** the rectangle with the largest sum in v (w x h), [x0, y0, x1, y1) and the sum */
 function best(v: Float32Array, w: number, h: number): [number, number, number, number, number] {
@@ -35,7 +36,8 @@ function best(v: Float32Array, w: number, h: number): [number, number, number, n
  * p: the model's answer (0-255), a: the look's picture (alpha: distance into the look, 0 where there is nothing); top row first.
  * glass: 0 or 255; geo (GW x GH, RGBA): r distance, g the pane's facing across the look (128 = square on, +-60 degrees), a 255 where there is a wall
  * panes (QW x QH, RG): how far right of and above here the middle of this pane is, (v - 128) / 127 x REACH metres; 0 where
- * the glass runs on that way (a band of windows, a glass wall), so the lights know which window they are in
+ * the glass runs on that way (a band of windows, a glass wall), so the lights know which window they are in; both 255: next to
+ * no glass was found on the wall around here (BARE), which on low walls says more about the photo than about the wall
  */
 export function straighten(p: Uint8Array, a: Uint8Array, w = 480, h = 360): { glass: Uint8Array; geo: Uint8Array; panes: Uint8Array } {
   const n = w * h, m = new Uint8Array(n), lab = new Int32Array(n), glass = new Uint8Array(n)
@@ -195,7 +197,7 @@ export function straighten(p: Uint8Array, a: Uint8Array, w = 480, h = 360): { gl
     }
     boxes.push(b)
   }
-  const code = (d: number): number => Math.max(1, Math.min(255, Math.round(128 + d / REACH * 127)))
+  const code = (d: number): number => Math.max(1, Math.min(254, Math.round(128 + d / REACH * 127)))
   for (let y = 0; y < QH; y++) for (let x = 0; x < QW; x++) {
     // (a cell on a pane's edge, or right beside it, belongs to that pane)
     let k = 0
@@ -204,6 +206,19 @@ export function straighten(p: Uint8Array, a: Uint8Array, w = 480, h = 360): { gl
     const b = boxes[k], o = (y * QW + x) * 2
     if (b[2] - b[0] < 4.2 * PXM && b[0] > 0 && b[2] < w - 1) panes[o] = code(((b[0] + b[2]) / 2 - (x * 2 + .5)) / PXM)
     if (b[3] - b[1] < 4.2 * PXM && b[1] > 0 && b[3] < h - 1) panes[o + 1] = code(((y * 2 + .5) - (b[1] + b[3]) / 2) / PXM / Math.cos(TILT))
+  }
+  // Walls low down, seen by the map's planes from above, are often too smeared to show their windows (Chicago 2026-12-24:
+  // 0.1-0.4% glass more than 50 m below the camera, 33% level with it). The lights fall back on drawn windows there.
+  const W1 = QW + 1, sum = new Float64Array(W1 * (QH + 1)), wall = new Float64Array(W1 * (QH + 1))
+  for (let y = 0; y < QH; y++) for (let x = 0; x < QW; x++) {
+    const i = (y * 2 * w + x * 2), k = (y + 1) * W1 + x + 1, on = a[i * 4 + 3] > 0 ? 1 : 0
+    sum[k] = sum[k - 1] + sum[k - W1] - sum[k - W1 - 1] + on * (glass[i] + glass[i + 1] + glass[i + w] + glass[i + w + 1]) / 1020
+    wall[k] = wall[k - 1] + wall[k - W1] - wall[k - W1 - 1] + on
+  }
+  for (let y = 0; y < QH; y++) for (let x = 0; x < QW; x++) {
+    const x0 = Math.max(0, x - BARE_X), x1 = Math.min(QW, x + BARE_X + 1), y0 = Math.max(0, y - BARE_Y) * W1, y1 = Math.min(QH, y + BARE_Y + 1) * W1
+    const area = (t: Float64Array): number => t[y1 + x1] - t[y1 + x0] - t[y0 + x1] + t[y0 + x0]
+    if (area(sum) < BARE * area(wall)) { const o = (y * QW + x) * 2; panes[o] = panes[o + 1] = 255 }
   }
   return { glass, geo, panes }
 }

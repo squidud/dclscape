@@ -253,7 +253,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         const lights = getSettings().glassLights && (project.cityLights ?? 1) > 0 && runtime.sunElevation < 6
         glassMarks.mirrors = (v.glassReflect ?? 1) > 0
         glassMarks.on = getSettings().glassModel && !debugView && (glassMarks.mirrors || lights)
-        cityLights.useGlass(glassMarks.ready && lights ? { map: glassMarks.target.texture, panes: glassMarks.panes } : null)
+        cityLights.useGlass(glassMarks.ready && lights ? { map: glassMarks.target.texture, panes: glassMarks.panes, reach: glassMarks.reach } : null)
         glassMarks.normals = np?.renderTarget.texture ?? null
         glassMarks.sky = (composer?.passes.flatMap(ps => (ps as unknown as { effects?: { name: string }[] }).effects ?? []).find(e => e.name === 'AerialPerspectiveEffect') ?? null) as unknown as SkySource | null
       }
@@ -268,7 +268,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         time: t * (v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1,
         strength: (project.liveWater ?? true) && np != null ? 1 : 0,
         normalBuffer: debugView ? null : np?.renderTarget.texture ?? null, glass: v.glassReflect ?? 1,
-        glassMix: [v.glassGlint ?? 1, v.glassMirror ?? 1, v.glassFar ?? 1], glassMap: glassMarks?.ready === true ? { map: glassMarks.target.texture, sky: glassMarks.city.target.texture, toView: glassMarks.toView, gain: (1 - 0.7 * (v.fog ?? 0)) * (1 - 0.5 * (v.rain ?? 0)) * (1 - 0.35 * cov * cov) } : null, glassShow: getSettings().glassModelShow && !runtime.exportMode,
+        glassMix: [v.glassGlint ?? 1, v.glassMirror ?? 1, v.glassFar ?? 1], glassMap: glassMarks?.ready === true ? { map: glassMarks.target.texture, sky: glassMarks.city.target.texture, toView: glassMarks.toView, reach: glassMarks.reach, gain: (1 - 0.7 * (v.fog ?? 0)) * (1 - 0.5 * (v.rain ?? 0)) * (1 - 0.35 * cov * cov) } : null, glassShow: getSettings().glassModelShow && !runtime.exportMode,
         sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
         shadow: (project.sunShadows ?? true) ? sunShadows.uniforms : null,
         clouds: cloudShadowSource(composerRef.current),

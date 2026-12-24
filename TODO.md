@@ -14,7 +14,8 @@ The one shared to-do list for every agent on this repo. Read it before you start
 ## Window model (public/glass, src/glass; ships with the next release)
 
 - Runs with WebGPU, or WebGL 2 in a worker where there is none (`?glassgl` forces it on the dev server); both agree to 2/255. The user decided to ship it (2026-12-23), knowing Google's tile policy is a grey area for it. Never train, mark or score on Google tiles; never ship or commit final.pt or tools/glasslab. Credits: README and public/glass/README.txt (the DINOv3 licence must stay beside the model). History and scores: tools/glassmark/NOTES.md.
-- [ ] Not tested: Mac, 4K, long shots. An export first searches the shot for windows (about 20 s for the first frame of a dense city view, 1-3 s per later frame). Known limits: some netting and dark bare walls still read as glass; the balconies of melbourne-13x12-916582094 are marked as whole columns (agreed rule: doors only).
+- [ ] Not tested: Mac. A 30 s 4K night shot was rendered once (2026-12-24, before the fix below). An export first searches the shot for windows (about 20 s for the first frame of a dense city view, 1-3 s per later frame). Known limits: some netting and dark bare walls still read as glass; the balconies of melbourne-13x12-916582094 are marked as whole columns (agreed rule: doors only).
+- [ ] Window lights (2026-12-24): an export now uses every wall found anywhere in the shot in every frame that shows it (glass.rs TIERS, glassMarks.ts playFar), so lights no longer change as the camera comes near; low walls with next to no glass found (glassRects.ts BARE) get drawn windows; narrow masts get none (thin_here / thinHere). Confirm on a full 30 s shot; the Willis Tower masts still glow faintly near the bottom.
 
 ## Native engine (native/engine, Rust + wgpu; export renderer since 0.7.0)
 
@@ -34,6 +35,7 @@ The one shared to-do list for every agent on this repo. Read it before you start
 ## To check in the installed app (needs the user or their machine)
 
 - [ ] Export: live render view on a slow 4K frame, MOV on macOS (Homebrew).
+- [ ] Export asks for the file first and writes as it goes (src/render/videoOut.ts, write_part in lib.rs): X.mp4.part plus a playable X.partial.mp4, kept after a cancel, error or crash. Before, a 1 GB MP4 sent in one piece killed the web view. Tested in the sandbox; confirm in the desktop app with a long 4K MP4. A 30 s 4K night MP4 is about 1 GB: consider a lower default quality.
 - [ ] Projects: a .dclpack with map data; the desktop file store for street maps.
 - [ ] Context menus, Settings (UI scale, autosave, Check now), small window sizes, onboarding, placed birds/aircraft at the user's window size, imperial readouts.
 - [ ] Splats: scan tools on Windows, a first real scan from photos, phone/HEIC.
