@@ -32,7 +32,6 @@ The one shared to-do list for every agent on this repo. Read it before you start
 - [ ] Not built: a pass picker in the live render view, a view during the map download.
 - [ ] Long term (decided 2026-12-09): one native renderer for preview and export, embedded under the Tauri webview.
 
-- [ ] 0.7.7 has a bug fixed since, not released: stills from the native engine could miss vehicles.
 
 ## To check in the installed app (needs the user or their machine)
 
