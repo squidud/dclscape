@@ -37,7 +37,7 @@ const TILT = 12 * Math.PI / 180
 const PW = 192, PH = 108 // the plan's copy of the frame
 
 interface Look { key: string; at: Vector3; f: Vector3; r: Vector3; u: Vector3; slot: number; seen: number; tris: number; checked: number; born: number; n: number; blind: number; geo: Uint8Array | null }
-interface Want { key: string; k: number; c: [number, number, number]; n: number; miss: number; first: number; score: number }
+interface Want { news: boolean; key: string; k: number; c: [number, number, number]; n: number; miss: number; first: number; score: number }
 interface Squared { glass: Uint8Array; geo: Uint8Array; panes: Uint8Array }
 /** a look kept for an export (map frame) */
 export interface KeptLook { key: string; at: Vector3; f: Vector3; glass: Uint8Array; geo: Uint8Array; panes: Uint8Array }
@@ -68,7 +68,7 @@ export class GlassMarksPass extends Pass {
   readonly target = new WebGLRenderTarget(1, 1, { count: 2, type: HalfFloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter })
   /** which window it is, for the lights: rg how far along the wall (seen from outside, to the right) and up its middle is (m), ba whether it has one; all weighted */
   get panes(): Texture { return this.target.textures[1] }
-  readonly stats = { state: 'loading', looks: 0, waiting: 0, made: 0, redone: 0, planMs: 0, lookMs: 0 }
+  readonly stats = { state: 'loading', looks: 0, waiting: 0, fresh: 0, soft: 0, made: 0, redone: 0, planMs: 0, lookMs: 0 }
   /** view-space normals of the frame (set every frame) */
   normals: Texture | null = null
   on = false
@@ -98,6 +98,8 @@ export class GlassMarksPass extends Pass {
   private era = 0
   private planning = false
   private looking = 0
+  private lookingNew = 0
+  private readonly keptFine = new Map<string, number>() // how fine the tiles were for each saved look
   private known = new WeakMap<Object3D, { origin: Vector3 | null; at: Vector3; r: number; fine: number }>()
   private netTurn: Promise<unknown> = Promise.resolve()
   private squares = new Map<number, (o: Squared) => void>()
@@ -293,7 +295,7 @@ export class GlassMarksPass extends Pass {
         P.set(out[i], out[i + 1], out[i + 2])
         const c: [number, number, number] = [Math.floor(P.dot(r) / CW), Math.floor(P.dot(u) / CH), Math.floor(P.dot(f) / CD)], key = [k, ...c].join()
         let w = want.get(key)
-        if (w == null) want.set(key, w = { key, k, c, n: 0, miss: 0, first: now, score: 0 })
+        if (w == null) want.set(key, w = { news: true, key, k, c, n: 0, miss: 0, first: now, score: 0 })
         w.n++
         // does the look it has show this very wall?
         const l = this.looks.get(key)
@@ -306,27 +308,33 @@ export class GlassMarksPass extends Pass {
         }
       }
       const tiles = this.tiles(), busy = runtime.tilesBusy(), keep = new Map<string, number>(), queue: Want[] = []
-      let soft = 0
+      let soft = 0, fresh = 0
       for (const w of want.values()) {
         const l = this.looks.get(w.key)
         if (l != null) { l.seen = now; l.n = w.n }
         // (one still being worked out is not wanted again: every wall was looked at twice)
         if (w.n < 2 || (l != null && l.geo == null)) continue
-        const [fine, blurry] = this.detail(tiles, w), news = l?.geo == null, part = w.miss / w.n
+        const [fine, blurry] = this.detail(tiles, w), saved = l == null ? this.keptFine.get(w.key) : undefined, news = l?.geo == null && saved == null, part = w.miss / w.n
+        w.news = news
+        // an export already has this wall, though its place here went to another: only a clearly finer look is worth it
+        if (saved != null && fine <= saved * 1.25) continue
         // what a fresh look can't see (something stands in front of the wall) stays unseen: only more than that counts
         if (l?.geo != null && l.blind < 0) l.blind = part
         const lost = l?.geo != null && w.miss > 2 && part > l.blind + .15 && now - l.checked > 1500
-        const finer = l?.geo != null && fine > l.tris * 1.25 && now - l.checked > 1000
+        const finer = saved != null || (l?.geo != null && fine > l.tris * 1.25 && now - l.checked > 1000)
         if (!news && !lost && !finer) continue
         w.first = this.since.get(w.key) ?? now; keep.set(w.key, w.first)
         // tiles here are still on their way: wait for them (but not for ever)
         if (blurry && busy && now - w.first < 45000) { if (news) soft++; continue }
-        w.score = news ? w.n * 4 : lost ? w.miss * 3 : .5 * w.n * Math.min(2, fine / Math.max(1e-6, l!.tris) - 1)
+        w.score = news ? w.n * 4 : lost ? w.miss * 3 : .5 * w.n * Math.min(2, fine / Math.max(1e-6, l?.tris ?? saved!) - 1)
+        if (news) fresh++
         queue.push(w)
       }
       this.since = keep
       this.queue = queue.sort((a, b) => b.score - a.score)
       this.stats.waiting = queue.length + soft
+      this.stats.fresh = fresh
+      this.stats.soft = soft
       this.stats.planMs = now - t0
       this.plans++
     }).catch((e: unknown) => { console.warn('glass model: plan failed', e) }).finally(() => { this.planning = false })
@@ -382,7 +390,7 @@ export class GlassMarksPass extends Pass {
       let slot = this.free.pop()
       if (slot == null) { // full: the wall longest out of view goes, else the smallest one in view
         const old = [...this.looks.values()].filter(x => x.geo != null).reduce((a, b) => (now - a.seen > 1500 || now - b.seen > 1500 ? a.seen < b.seen : a.n < b.n) ? a : b)
-        if (now - old.seen < 1500 && old.n >= q.n) return
+        if (this.kept == null && now - old.seen < 1500 && old.n >= q.n) return // (an export has them all saved)
         this.looks.delete(old.key); slot = old.slot
       }
       const { f, r, u } = this.axes(q.k)
@@ -391,6 +399,7 @@ export class GlassMarksPass extends Pass {
     } else this.stats.redone++
     l.checked = now
     this.stats.waiting = Math.max(0, this.stats.waiting - 1)
+    if (q.news) { this.stats.fresh = Math.max(0, this.stats.fresh - 1); this.lookingNew++ }
     const look = l, era = this.era, [fine] = this.detail(this.tiles(), q)
     const bench = this.benches.find(b => !b.used)!, bytes = bench.bytes
     bench.used = true
@@ -404,14 +413,14 @@ export class GlassMarksPass extends Pass {
         this.put(look.slot, o)
         if (look.geo == null) look.born = performance.now()
         look.geo = o.geo
-        this.kept?.set(look.key, { key: look.key, at: look.at, f: look.f, ...o })
+        if (this.kept != null) { this.kept.set(look.key, { key: look.key, at: look.at, f: look.f, ...o }); this.keptFine.set(look.key, fine) }
         look.tris = fine
         look.blind = -1
         this.stats.made++
         this.stats.lookMs = performance.now() - now
       })
       .catch((e: unknown) => { console.warn('glass model: a look failed', e) })
-      .finally(() => { if (look.geo == null && this.looks.get(look.key) === look) { this.looks.delete(look.key); this.free.push(look.slot) } bench.used = false; this.looking-- })
+      .finally(() => { if (look.geo == null && this.looks.get(look.key) === look) { this.looks.delete(look.key); this.free.push(look.slot) } bench.used = false; this.looking--; if (q.news) this.lookingNew-- })
   }
 
   /** draws only the map tiles, from straight in front of the wall */
@@ -446,23 +455,31 @@ export class GlassMarksPass extends Pass {
   record(): void {
     this.playing = false
     this.kept = new Map()
+    this.keptFine.clear()
     this.mirrorsKept = []
     if (this.origin != null && this.origin.distanceTo(new Vector3().setFromMatrixPosition(this.cam.matrixWorld)) > 2000) { this.origin = null; return }
     const cut = (t: DataArrayTexture, n: number, slot: number): Uint8Array => (t.image.data as Uint8Array).slice(slot * n, (slot + 1) * n)
-    for (const l of this.looks.values()) if (l.geo != null) this.kept.set(l.key, { key: l.key, at: l.at, f: l.f, glass: cut(this.atlas, NW * NH, l.slot), geo: l.geo, panes: cut(this.panesOf, QW * QH * 2, l.slot) })
+    for (const l of this.looks.values()) if (l.geo != null) { this.keptFine.set(l.key, l.tris); this.kept.set(l.key, { key: l.key, at: l.at, f: l.f, glass: cut(this.atlas, NW * NH, l.slot), geo: l.geo, panes: cut(this.panesOf, QW * QH * 2, l.slot) }) }
   }
 
-  /** draw frames until every wall in this view has its look (or `ms` have gone by), then keep what the panes mirror */
-  async keep(step: () => void, ms: number, stop: () => void): Promise<void> {
+  /**
+   * draw frames until every wall new in this view has its look (or `ms` have gone by), then keep what the panes mirror.
+   * A look found in any frame counts for the whole shot, so walls whose tiles are still on their way, and second looks,
+   * are only waited for when `all` is set (the first and last frame), and nothing is waited for that makes no headway.
+   */
+  async keep(step: () => void, ms: number, stop: () => void, all = true): Promise<void> {
     if (this.kept == null) return
     const t0 = performance.now()
-    let from = -1
+    let from = -1, least = Infinity, at = t0
     while (this.ready && performance.now() - t0 < ms) {
       stop()
       step()
       await new Promise(r => setTimeout(r, 12))
       if (from < 0) from = this.plans
-      if (this.plans >= from + 2 && this.stats.waiting === 0 && this.looking === 0 && this.mirrored.stats.waiting === 0) break
+      if (this.plans < from + 2) continue
+      const s = this.stats, open = (all ? s.waiting + this.looking : s.fresh + this.lookingNew) + this.mirrored.stats.waiting
+      if (open === 0) break
+      if (open < least) { least = open; at = performance.now() } else if (!all && performance.now() - at > 1000) break
     }
     this.mirrorsKept.push(this.mirrorReady ? await this.panorama() : null)
   }

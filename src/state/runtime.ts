@@ -11,7 +11,7 @@ import type { ParamValues } from '../lib/timeline'
 export interface GlassRecord {
   on: boolean
   record: () => void
-  keep: (step: () => void, ms: number, stop: () => void) => Promise<void>
+  keep: (step: () => void, ms: number, stop: () => void, all?: boolean) => Promise<void>
   play: (frame: number, gl: WebGLRenderer) => Promise<void>
   recorded: () => {
     looks: { at: Vector3; f: Vector3; glass: Uint8Array; geo: Uint8Array; panes: Uint8Array }[]

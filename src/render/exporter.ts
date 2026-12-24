@@ -759,7 +759,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
       glass?.record()
       for (let f = 0; glass != null && f < total; f++) {
         runtime.exportTime = opts.start + f / fps
-        await glass.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') })
+        await glass.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') }, f === 0 || f === total - 1)
         onProgress({ frame: 0, total, stage: 'Finding windows', eta: 0, line: `Finding windows · frame ${f + 1} / ${total}` })
       }
       await glass?.play(0, gl)
@@ -1151,7 +1151,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       }
       unplaceable = groundStatus.unplaced ?? 0
       // the windows in this view, and what they mirror
-      await glass?.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') })
+      await glass?.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') }, f === 0 || f === total - 1)
       if (f === 0) enterShot(t, fps, () => step(1000 / fps))
       for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
       runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
