@@ -143,7 +143,7 @@ The model was made from the City of Melbourne 3D Textured Mesh 2018 (City of Mel
 
 ## Cameras and lenses
 
-Cameras and lenses are modelled on real ones. Sizes, stops and focal lengths are published figures. Where the app says so, colour was measured by comparing a camera's raw file with the picture it saved itself, using public-domain samples from [raw.pixls.us](https://raw.pixls.us). Some lens distortion comes from [Lensfun](https://lensfun.github.io/) ([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)). Everything else, such as flare and bokeh character, is an estimate.
+Cameras and lenses are modelled on real ones. Sizes, stops and focal lengths are published figures. Where the app says so, colour was measured by comparing a camera's raw file with the picture it saved itself, using public-domain samples from [raw.pixls.us](https://raw.pixls.us). The ARRI colour was measured the same way from the [reference picture](https://www.arri.com/samplefootage) ARRI publishes for look creation; none of ARRI's files are included. The RED colour is an estimate. Some lens distortion and colour fringing comes from [Lensfun](https://lensfun.github.io/) ([CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)). Everything else, such as flare and bokeh character, is an estimate.
 
 Product names are trademarks of their owners and only say what is simulated. DCLScape is not affiliated with or endorsed by any camera or lens maker, and contains none of their files.
 

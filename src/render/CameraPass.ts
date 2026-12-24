@@ -204,7 +204,7 @@ vec3 falseColour(float stops) {
 float lumA(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 // --- a real camera's own colour (src/lib/looks.ts) ---
 float lookKnot(int i) { return look[3 + i / 4][i - (i / 4) * 4]; }
-float lookStop(int i) { return i == 0 ? -9.0 : i == 1 ? -7.0 : i == 11 ? 4.5 : float(i) - 7.5; }
+float lookStop(int i) { return i == 0 ? -9.0 : i == 1 ? -7.0 : i == 11 ? look[0].w : float(i) - 7.5; }
 float lookSlope(int i) {
   if (i == 0) return (lookKnot(1) - lookKnot(0)) / (lookStop(1) - lookStop(0));
   if (i == 11) return (lookKnot(11) - lookKnot(10)) / (lookStop(11) - lookStop(10));
@@ -212,7 +212,7 @@ float lookSlope(int i) {
   return ((lookKnot(i) - lookKnot(i - 1)) / a * b + (lookKnot(i + 1) - lookKnot(i)) / b * a) / (a + b);
 }
 float lookCurve(float v) {
-  float x = clamp(log2(max(v, 1e-6) / 0.18), -9.0, 4.5);
+  float x = clamp(log2(max(v, 1e-6) / 0.18), -9.0, look[0].w);
   int i = x < -7.0 ? 0 : x >= 2.5 ? 10 : min(9, int(floor(x + 5.5)) + 2);
   if (x >= -7.0 && x < -5.5) i = 1;
   float h = lookStop(i + 1) - lookStop(i), t = (x - lookStop(i)) / h;

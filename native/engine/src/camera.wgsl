@@ -173,7 +173,7 @@ fn lookKnot(i: i32) -> f32 { return cu.look[3 + i / 4][i % 4]; }
 fn lookStop(i: i32) -> f32 {
   if (i == 0) { return -9.0; }
   if (i == 1) { return -7.0; }
-  if (i == 11) { return 4.5; }
+  if (i == 11) { return cu.look[0].w; }
   return f32(i) - 7.5;
 }
 fn lookSlope(i: i32) -> f32 {
@@ -184,7 +184,7 @@ fn lookSlope(i: i32) -> f32 {
   return ((lookKnot(i) - lookKnot(i - 1)) / a * b + (lookKnot(i + 1) - lookKnot(i)) / b * a) / (a + b);
 }
 fn lookCurve(v: f32) -> f32 {
-  let x = clamp(log2(max(v, 1e-6) / 0.18), -9.0, 4.5);
+  let x = clamp(log2(max(v, 1e-6) / 0.18), -9.0, cu.look[0].w);
   var i = min(9, i32(floor(x + 5.5)) + 2);
   if (x < -5.5) { i = 1; }
   if (x < -7.0) { i = 0; }

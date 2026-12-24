@@ -47,7 +47,7 @@ The one shared to-do list for every agent on this repo. Read it before you start
 ## Features to finish
 
 - [ ] Trailer clips (tools/capture/record.mjs, tools/capture/trailer): six recorded at 4K. Not recorded: Outline this building (needs one building lookup on Overpass, blocked in tools/capture: ask the user).
-- [ ] Real cameras and lenses (built 2026-12-23, src/lib/bodies.ts, lenses.ts, looks.ts, src/ui/gear): names in plain text, no logos. Colour is measured for DJI, Sony FX and Canon R5 only (F:/dclscape-cam holds the samples); GoPro borrows the Osmo Action's, RED and ARRI have none (AgX) and need free sample footage. The Mavic 3 colour is weak on dark backlit scenes. Lens character is estimated. Waiting for the user's verdict.
+- [ ] Real cameras and lenses (src/lib/bodies.ts, lenses.ts, looks.ts, src/ui/gear): names in plain text, no logos. Colour measured for DJI, Sony FX, Canon EOS R and both ARRIs (samples in F:/dclscape-cam); GoPro is part measured; RED and the Inspire 3 are estimates, no usable samples found (RED's clips are licensed for internal testing only). Mavic 3 colour is weak on dark backlit scenes. Lens flare, bokeh and sharpness are estimates. Waiting for the user's verdict.
 - [ ] Trains: metro and light rail stay one schedule per line (running through merges needs a headway check); European tagging (S-Bahn/RER) not checked. Crossover tracks as links were tried and dropped 2026-12-23: +1 link in three areas; most of the track ends seen in the middle of the map go underground.
 - [ ] Free-flowing roads (motorways) still use the simple conveyor; cars never turn at junctions.
 - [ ] Without any street map (offline, or an area never loaded) rivers and harbours past the detected blue water draw as plain dark ground.
