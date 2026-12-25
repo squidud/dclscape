@@ -1,18 +1,19 @@
-- Real cameras and lenses: ten cameras (DJI Mavic 3 Pro, Inspire 3 and Mini 2, GoPro HERO11, DJI Osmo Action, Sony FX3, Canon R5, RED Komodo, ARRI Alexa 35 and Mini LF) and more than 30 lenses, with drawn 3D models. Open them with Camera Library in the Camera tab and the library in the Lens tab. Much of the colour is measured from real photos; RED's and parts of GoPro's are estimates. Older projects keep the camera they had until you pick a new one.
-- Building glass: a small model finds the windows on buildings and gives them reflections of the real city and sky around the camera, in the editor and in renders. It runs on your own graphics card and sends nothing anywhere. Simulation > Building Glass has the controls, and a switch to turn it off.
-- Night lights now sit in the real windows. They stay put as the camera moves, distant buildings no longer look far more lit than close ones, and antennas and spires stay dark. On walls where no windows can be made out they are drawn instead.
-- Exports ask where to save first and write the video as they go. If a render is cancelled or crashes, you keep a playable video of the frames finished so far, named .partial.
-- Curve handles: shape each keyframe's easing by dragging, in the curves, the flight map and the altitude profile.
-- New loading animations and a start-up screen. The first start after this update takes longer (about 20 seconds on our test PC) and the animation can stutter, while the graphics card gets ready. After that it starts in a few seconds.
-- Fast mode hides cars and trains, so it plays more smoothly. Renders still have them.
-- Bounce light: light thrown back up by the ground and buildings fills shaded walls, which used to be far too blue. This changes older projects a little; Simulation > Bounce light at 0 brings the old look back.
-- A notice when a place has no 3D buildings on the map, such as Dubai.
-- Fixed: shadows moved when the camera turned.
-- Fixed: stills from the native engine could miss vehicles.
-- Fixed: lower floors could stay dark at night when traffic was off.
-- Fixed: motion blur was slightly wrong in fast pans in browser renders.
-- Fixed: clouds now sit above the local ground instead of sea level.
-- Fixed: a hard colour line across near towers at dusk, black dots in the night sky, glowing squares around vehicles, and bridge lamps lighting the water below.
-- Fixed: rain, snow and waves now match between the native engine and the browser renderer.
-
-Installing: macOS, open the universal DMG (Apple Silicon and Intel; ad-hoc signed, so right-click > Open on first launch). Windows, run the setup .exe (installs per user). Installed copies from 0.5.2 on update themselves.
+- Find places by photo: the Locations tab searches and browses places with pictures, shows sights nearby, keeps your saved views, and comes with 83 hand-picked places. Photos and descriptions come from Wikipedia and Wikimedia Commons.
+- Faster native renders: in our tests a 4K night shot of Chicago took about a third less time per frame, and its first frame, with the map download, less than half as long.
+- Headlights, tail lights and brake lights of cars and trains now light the road and track, in the preview and in renders.
+- Cars turn at junctions and wait at stop lines.
+- MP4s have a Video quality choice. The new default, High, makes smaller files (28% smaller on a night clip in our test). Best is the old setting.
+- Smoother lens flares: ghosts, starbursts and streaks sit exactly where the light is.
+- Long renders: when Google's map session ends after about 4 hours, the render gets a new one and carries on. A render that crashes picks up at its last finished frame.
+- If part of the map still can't be read after three downloads, the render now stops with an error instead of leaving a hole in the picture.
+- The first start after an update is shorter, and switching between Fast and Final no longer makes you wait.
+- One undo takes back a whole drag in the curves.
+- Fixed on Macs: exports were lit from the wrong side and lost most window lights at night.
+- Fixed on Macs: MP4s looked washed out, with grey blacks.
+- Fixed on Macs: an export started with the window hidden had no lit windows or window reflections.
+- Fixed: car and truck shadows turned into large dark squares when the sun was low.
+- Fixed: two renders at the same time could lose their buildings.
+- Fixed: MOV files carried the wrong colour label (sRGB instead of Rec.709).
+- Fixed: the app could freeze while working out traffic.
+- Fixed: cars changed colour from street to street, and in night timelapses they mirrored the daytime sky.
+- Fixed: closing the window now waits for the auto-save.
