@@ -400,7 +400,7 @@ fn geodetic_up(c: DVec3) -> DVec3 {
 }
 
 /// unit normal to two snorm16 (octahedral)
-fn oct_snorm16(n: DVec3) -> [i16; 2] {
+pub fn oct_snorm16(n: DVec3) -> [i16; 2] {
     let n = if n.length_squared() > 0.0 { n } else { DVec3::Z };
     let s = n.x.abs() + n.y.abs() + n.z.abs();
     let (mut x, mut y) = (n.x / s, n.y / s);

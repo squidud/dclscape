@@ -41,8 +41,9 @@ pub(crate) fn encode(frames_dir: &std::path::Path, pattern: &str, start: u32, fp
         cmd.args(["-profile:v", "3", "-pix_fmt", "yuv422p10le"]);
     }
     if rec709 {
-        // PNG is RGB: convert with the Rec.709 matrix and say so in the file
-        cmd.args(["-vf", "scale=out_color_matrix=bt709:out_range=tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]);
+        // PNG is RGB: convert with the Rec.709 matrix and say so in the file. The frames have to carry the
+        // tags too (setparams): a recent FFmpeg writes theirs, not the options' (macOS canvas PNGs say sRGB)
+        cmd.args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]);
     } else {
         cmd.args(["-vf", "scale=out_color_matrix=bt709:out_range=tv", "-colorspace", "bt709"]);
     }
@@ -75,14 +76,17 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             for f in 0..4u32 {
                 let st = Command::new(locate_tool("ffmpeg").unwrap())
-                    .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red@0.5:s=64x36,format=rgba", "-frames:v", "1"])
+                    .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red@0.5:s=64x36,format=rgba,setparams=color_primaries=bt709:color_trc=iec61966-2-1", "-frames:v", "1"])
                     .arg(dir.join(format!("{name}.{f:05}.png")))
                     .status().unwrap();
                 assert!(st.success());
             }
             let out = base.join(format!("{name}.mov"));
             encode(&dir, &format!("{name}.%05d.png"), 0, 24.0, &out, alpha, true).unwrap();
-            assert!(out.metadata().unwrap().len() > 0);
+            // tagged Rec.709 (1, 1, 1 in the colr atom), though the PNGs say sRGB (transfer 13), as macOS canvas ones do
+            let mov = fs::read(&out).unwrap();
+            let at = mov.windows(8).position(|b| b == b"colrnclc").expect("no colour tags") + 8;
+            assert_eq!(mov[at..at + 6], [0, 1, 0, 1, 0, 1]);
             assert!(!dir.exists());
         }
         let _ = fs::remove_dir_all(&base);

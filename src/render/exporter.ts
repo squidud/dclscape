@@ -95,16 +95,41 @@ function workerSleep(ms: number): Promise<void> {
 }
 const sleep = (ms: number): Promise<void> => workerSleep(ms)
 
+/**
+ * The page's own setTimeout, run from that worker until the returned function is called. three.js waits for every
+ * picture it reads back with one, so with the window hidden the window model was too slow: an export started that way
+ * had no windows at all, one hidden later took 8.3 s a frame to prepare instead of 2.4 (macOS, HD, 2026-12-25).
+ */
+const steadyLive = new Set<number>()
+let steadySeq = 0
+function steadyTimers(): () => void {
+  const set = window.setTimeout
+  if (steadySeq === 0) {
+    // stays: a timer from an export may be cleared after it. Its ids are below 0, never one of the page's own
+    const clear = window.clearTimeout
+    window.clearTimeout = ((id?: number) => { if (typeof id === 'number' && id < 0) steadyLive.delete(id); else clear.call(window, id) }) as typeof window.clearTimeout
+  }
+  window.setTimeout = ((f: TimerHandler, ms = 0, ...args: unknown[]) => {
+    if (typeof f !== 'function') return set.call(window, f, ms)
+    const id = --steadySeq
+    steadyLive.add(id)
+    void workerSleep(ms).then(() => { if (steadyLive.delete(id)) f(...args) })
+    return id
+  }) as typeof window.setTimeout
+  return () => { window.setTimeout = set }
+}
+
 /** Stands in for the animation-frame source of the tile renderer's queues (its "XR session" hook). */
 function messageFrames(): { requestAnimationFrame: (cb: () => void) => number; cancelAnimationFrame: (id: number) => void; close: () => void } {
   const ch = new MessageChannel()
   const cbs = new Map<number, () => void>()
   let n = 0
   ch.port1.onmessage = (e: MessageEvent<number>) => { const cb = cbs.get(e.data); if (cb != null) { cbs.delete(e.data); cb() } }
+  const restoreTimers = steadyTimers()
   return {
     requestAnimationFrame: cb => { const id = ++n; cbs.set(id, cb); ch.port2.postMessage(id); return id },
     cancelAnimationFrame: id => { cbs.delete(id) },
-    close: () => { ch.port1.close(); ch.port2.close() },
+    close: () => { restoreTimers(); ch.port1.close(); ch.port2.close() },
   }
 }
 
@@ -119,6 +144,16 @@ export const VIDEO_QUALITY: Record<VideoQuality, { label: string; qp: number; mb
 function mp4Quality(q: VideoQuality, w: number, h: number, fps: number): Quality {
   const { qp, mbps } = VIDEO_QUALITY[q]
   return new Quality({ quantizer: qp, bitrate: Math.round(mbps * 1e6 * Math.pow(w * h / (3840 * 2160), 0.9) * Math.pow(fps / 24, 0.6)) })
+}
+
+/**
+ * macOS describes the encoded video as its canvas (sRGB, full range), but the encoder writes limited-range Rec.709: black
+ * is 16, white 235. Left like that in the file, players show black as dark grey. Log video keeps its curve untagged, as in a MOV.
+ */
+function fixColours(meta: EncodedVideoChunkMetadata | undefined, log: boolean): void {
+  const d = meta?.decoderConfig
+  if (d?.colorSpace?.fullRange !== true) return
+  d.colorSpace = { primaries: log ? null : 'bt709', transfer: log ? null : 'bt709', matrix: 'bt709', fullRange: false }
 }
 
 export async function canEncodeH264(w: number, h: number): Promise<boolean> {
@@ -213,7 +248,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
     // asked before the render, and written while it runs
     const dest = await chooseFile(`${name}${opts.format === 'mp4-log' ? `_${fmt.id}` : ''}.mp4`, FILE_KINDS.mp4, opts.directory)
     const out = openMp4(dest, fps)
-    const source = new CanvasSource(canvas, { codec: 'avc', quality: mp4Quality(opts.videoQuality ?? 'high', w, h, fps), keyFrameInterval: 1, onEncodedPacket: out.packet })
+    const source = new CanvasSource(canvas, { codec: 'avc', quality: mp4Quality(opts.videoQuality ?? 'high', w, h, fps), keyFrameInterval: 1, onEncodedPacket: (p, meta) => { fixColours(meta, opts.format === 'mp4-log'); out.packet(p, meta) } })
     out.output.addVideoTrack(source, { frameRate: fps, maximumPacketCount: Math.max(1, Math.round((opts.end - opts.start) * fps)) + 2 })
     let written = 0
     await out.start()

@@ -443,6 +443,10 @@ pub struct Gpu {
     origin: DVec3,
 }
 
+/// a tile vertex as decode.rs packs it: position, normal (two snorm16), uv. The shader unpacks the normal itself:
+/// as Snorm16x2 it came with its halves swapped on Metal (naga 25), so every surface faced the wrong way
+const TILE_ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Float32x2];
+
 const SHADER: &str = r#"
 struct Cam { vp: mat4x4<f32>, light: vec4<f32> }
 @group(0) @binding(0) var<uniform> cam: Cam;
@@ -459,11 +463,11 @@ fn oct_decode(e: vec2<f32>) -> vec3<f32> {
   }
   return normalize(v);
 }
-@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec2<f32>, @location(2) uv: vec2<f32>) -> VO {
+@vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: u32, @location(2) uv: vec2<f32>) -> VO {
   var o: VO;
   o.pos = cam.vp * vec4<f32>(p + pc.offset, 1.0);
   o.uv = uv;
-  o.n = oct_decode(n);
+  o.n = oct_decode(unpack2x16snorm(n));
   o.id = pc.id;
   return o;
 }
@@ -622,7 +626,7 @@ impl Gpu {
                 module: &module,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout { array_stride: VERTEX_SIZE as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x2, 2 => Float32x2] }],
+                buffers: &[wgpu::VertexBufferLayout { array_stride: VERTEX_SIZE as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &TILE_ATTRS }],
             },
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             depth_stencil: Some(depth_state.clone()),
@@ -2035,6 +2039,68 @@ mod shader_tests {
             }
             g.wait();
             println!("round {round}: {:.0} ms for 2048 tiles, {} MB", t.elapsed().as_secs_f64() * 1e3, g.gpu_bytes >> 20);
+        }
+    }
+
+    /// A tile's normals come out of the vertex shader as they went into the vertex. (Needs a graphics card, so only by
+    /// hand: cargo test --release tile_normals -- --ignored --nocapture)
+    #[test]
+    #[ignore]
+    fn tile_normals() {
+        use wgpu::util::DeviceExt;
+        let g = super::Gpu::new(640, 360, 1 << 30).unwrap();
+        let d = &g.device;
+        let want: Vec<glam::DVec3> = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [0.8, -0.2, 0.5], [-0.3, 0.6, -0.7]]
+            .into_iter().map(|n| glam::DVec3::from_array(n).normalize()).collect();
+        // one point per normal, each on its own pixel of an 8 x 1 picture
+        let mut v: Vec<u8> = Vec::new();
+        for (i, n) in want.iter().enumerate() {
+            v.extend_from_slice(bytemuck::cast_slice(&[(i as f32 + 0.5) / 4.0 - 1.0, 0.0, 0.5]));
+            v.extend_from_slice(bytemuck::cast_slice(&crate::decode::oct_snorm16(*n)));
+            v.extend_from_slice(bytemuck::cast_slice(&[0f32, 0.0]));
+        }
+        let vb = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &v, usage: wgpu::BufferUsages::VERTEX });
+        let mut cam = [0f32; 20];
+        for i in 0..4 { cam[i * 5] = 1.0; }
+        g.queue.write_buffer(&g.cam_buf, 0, bytemuck::cast_slice(&cam));
+        let src = format!("{}\n@fragment fn told(i: VO) -> @location(0) vec4<f32> {{ return vec4<f32>(i.n, 1.0); }}", super::SHADER);
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let cam_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None }] });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&cam_layout], push_constant_ranges: &[wgpu::PushConstantRange { stages: wgpu::ShaderStages::VERTEX, range: 0..16 }] });
+        let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None, layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout { array_stride: super::VERTEX_SIZE as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &super::TILE_ATTRS }] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::PointList, ..Default::default() },
+            depth_stencil: None, multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("told"), compilation_options: Default::default(), targets: &[Some(wgpu::TextureFormat::Rgba32Float.into())] }),
+            multiview: None, cache: None,
+        });
+        let pic = d.create_texture(&wgpu::TextureDescriptor {
+            label: None, size: wgpu::Extent3d { width: 8, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC, view_formats: &[],
+        });
+        let back = d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 256, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let mut e = d.create_command_encoder(&Default::default());
+        {
+            let view = pic.create_view(&Default::default());
+            let mut p = e.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })], ..Default::default() });
+            p.set_pipeline(&pipe);
+            p.set_bind_group(0, &g.cam_bind, &[]);
+            p.set_push_constants(wgpu::ShaderStages::VERTEX, 0, &[0u8; 16]);
+            p.set_vertex_buffer(0, vb.slice(..));
+            p.draw(0..8, 0..1);
+        }
+        e.copy_texture_to_buffer(pic.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &back, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: None } }, pic.size());
+        g.queue.submit([e.finish()]);
+        back.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        let _ = d.poll(wgpu::PollType::Wait);
+        let got: Vec<[f32; 4]> = bytemuck::cast_slice(&back.slice(..128).get_mapped_range()).to_vec();
+        for (w, g) in want.iter().zip(&got) { println!("{:.3?} -> {:.3?}", w.to_array(), &g[..3]); }
+        for (w, g) in want.iter().zip(&got) {
+            assert!(g[3] == 1.0 && w.as_vec3().distance(glam::Vec3::new(g[0], g[1], g[2])) < 1e-3, "{w:?} came out as {g:?}");
         }
     }
 
