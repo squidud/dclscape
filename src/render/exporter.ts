@@ -151,6 +151,8 @@ function mp4Quality(q: VideoQuality, w: number, h: number, fps: number): Quality
  * is 16, white 235. Left like that in the file, players show black as dark grey. Log video keeps its curve untagged, as in a MOV.
  */
 function fixColours(meta: EncodedVideoChunkMetadata | undefined, log: boolean): void {
+  // Windows (Chromium) really writes full range, and says so in the video itself: its label is right as it is
+  if (!/Macintosh/.test(navigator.userAgent) || /Chrome\//.test(navigator.userAgent)) return
   const d = meta?.decoderConfig
   if (d?.colorSpace?.fullRange !== true) return
   d.colorSpace = { primaries: log ? null : 'bt709', transfer: log ? null : 'bt709', matrix: 'bt709', fullRange: false }

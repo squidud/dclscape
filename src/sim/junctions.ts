@@ -159,10 +159,12 @@ export interface Junctions {
   order: Road[]
   /** the density the lane simulations were made for */
   key: string
-  /** cars before this time were dropped (very long timelapses) */
+  /** cars before this time were dropped (long timelapses) */
   dropped: number
   /** when old cars are next cleared away */
   tidy: number
+  /** how far the lanes are worked out */
+  to: number
 }
 
 
@@ -331,7 +333,7 @@ export function junctionsOf(net: Network, seed: number): Junctions {
       lanes.set(lane, ctl)
     }
   }
-  const out: Junctions = { list, lanes, order, key: '', dropped: -Infinity, tidy: -Infinity }
+  const out: Junctions = { list, lanes, order, key: '', dropped: -Infinity, tidy: -Infinity, to: -Infinity }
   const ways: Way[] = []
   for (const { legs } of raw) for (const a of legs) for (const b of legs) if (a.r !== b.r) findWays(out, net, a, b, ways)
   rankLanes(out, ways)
@@ -643,22 +645,34 @@ const WARMUP = 900
 
 /** a car's turn is settled at most this long before it starts to slow down for it (s) */
 const AHEAD = 16
+/** a render only goes forward: cars gone for this long are dropped (s) */
+const KEEP = 300
+/** the preview can go back: past this many cars (about 0.6 kB each) it drops the older half */
+const MAX_CARS = 1e6
+/** a jump ahead by more than this is worked out over several frames in the preview (s) */
+const JUMP = 300
 
 type Flow = (c: LaneControl) => { v: number; pres: number }
 
 /** Every lane's cars up to time t, at once. `flow` gives a lane's speed and presence threshold for this `key` (the density). */
 export function beginFrame(J: Junctions, key: string, t: number, flow: Flow): void {
-  if (J.key !== key || t - 20 <= J.dropped) for (let at = restart(J, key, t, flow); at < t + AHEAD; at += 30) advance(J, Math.min(at, t + AHEAD))
-  advance(J, t + AHEAD)
+  for (let at = J.key !== key || t - 20 <= J.dropped ? restart(J, key, t, flow) : J.to + 30; at < t + AHEAD; at += 30) advance(J, at, true)
+  advance(J, t + AHEAD, true)
 }
 
 /** All lanes up to a time (all of them before any is drawn: a car is taken off one lane when the other has let it in). */
-function advance(J: Junctions, to: number): void {
+function advance(J: Junctions, to: number, forward = false): void {
+  J.to = Math.max(J.to, to)
   for (const c of J.lanes.values()) ensureLane(c, to)
-  // cars long gone are dropped: those from before the clock's start at once, others only on very long timelapses (going back before them starts all lanes anew)
+  // cars long gone are dropped: those from before the clock's start at once, others in renders and on long timelapses (going back before them starts all lanes anew)
   if (to < J.tidy) return
   J.tidy = to + 20
-  const old = Math.min(3540, to - 120)
+  let old = Math.min(3540, to - 120), n = 0
+  if (forward) old = Math.max(old, to - KEEP)
+  else {
+    for (const c of J.lanes.values()) n += c.sim!.cars.length
+    if (n > MAX_CARS) old = Math.max(old, Math.min(to - 120, (Math.max(3540, J.dropped) + to) / 2))
+  }
   for (const c of J.lanes.values()) {
     for (const x of c.exits) {
       if (x.next > 0) { x.queue.splice(0, x.next); x.next = 0 }
@@ -677,7 +691,7 @@ function advance(J: Junctions, to: number): void {
   }
 }
 
-interface Traffic { shown: Junctions | null; spare: Junctions | null; job: { J: Junctions; at: number } | null }
+interface Traffic { shown: Junctions | null; spare: Junctions | null; job: { J: Junctions; at: number } | null; behind: boolean }
 const traffic = new WeakMap<Network, Traffic>()
 
 /**
@@ -686,7 +700,7 @@ const traffic = new WeakMap<Network, Traffic>()
  */
 export function trafficAt(net: Network, seed: number, key: string, t: number, flow: Flow, budget: number): Junctions | null {
   let T = traffic.get(net)
-  if (T == null) traffic.set(net, T = { shown: null, spare: null, job: null })
+  if (T == null) traffic.set(net, T = { shown: null, spare: null, job: null, behind: false })
   if (budget === Infinity) {
     const J = T.shown ?? T.job?.J ?? T.spare ?? junctionsOf(net, seed)
     if (T.job?.J === J) { T.job = null; J.key = '' }
@@ -705,18 +719,28 @@ export function trafficAt(net: Network, seed: number, key: string, t: number, fl
       T.job.at += 4
       advance(J, Math.min(T.job.at, t + AHEAD))
     }
-    if (T.job.at >= t + AHEAD) { T.spare = T.shown; T.shown = J; T.job = null }
+    if (T.job.at >= t + AHEAD) {
+      // the old one's cars are not needed again
+      if (T.shown != null) { for (const c of T.shown.lanes.values()) if (c.sim != null) c.sim.cars = []; T.shown.key = '' }
+      T.spare = T.shown; T.shown = J; T.job = null
+    }
   }
-  if (T.shown != null) advance(T.shown, t + AHEAD)
+  T.behind = false
+  if (T.shown != null) {
+    // far ahead on a fast timelapse: no cars for a moment rather than a frozen window
+    if (t + AHEAD - T.shown.to > JUMP) for (const end = performance.now() + 4 * budget; t + AHEAD - T.shown.to > 20 && performance.now() < end;) advance(T.shown, T.shown.to + 20)
+    if (t + AHEAD - T.shown.to > JUMP) { T.behind = true; return null }
+    advance(T.shown, t + AHEAD)
+  }
   return T.shown
 }
-/** a new density is still being worked out */
-export const trafficPending = (net: Network): boolean => traffic.get(net)?.job != null
+/** cars are still being worked out: a new density, or a time far ahead */
+export const trafficPending = (net: Network): boolean => { const T = traffic.get(net); return T != null && (T.job != null || T.behind) }
 
 /** Empties all lanes; returns the time their cars start at. */
 function restart(J: Junctions, key: string, t: number, flow: Flow): number {
   J.key = key
-  J.dropped = J.tidy = -Infinity
+  J.dropped = J.tidy = J.to = -Infinity
   let start = Infinity
   for (const c of J.lanes.values()) {
     const { v, pres } = flow(c), len = c.road.len
