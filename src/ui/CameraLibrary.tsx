@@ -48,7 +48,7 @@ export const CameraLibrary: FC = () => {
   ]
   return (
     <div className="modal-bg" onPointerDown={e => { if (e.target === e.currentTarget) setUI({ cameraLibrary: false }) }}>
-      <div className="modal lens-editor">
+      <div className="modal lens-editor" role="dialog" aria-modal="true" aria-label="Camera library">
         <header>
           <h2>Camera Library</h2>
           <div className="spacer" />

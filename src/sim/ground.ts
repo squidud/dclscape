@@ -429,13 +429,14 @@ interface OsmNode { type: 'node'; id: number; lat: number; lon: number; tags?: R
 interface OsmRelation { type: 'relation'; id: number; members?: { type: string; ref: number; role: string; geometry?: ({ lat: number; lon: number } | null)[] }[]; tags?: Record<string, string> }
 export type OsmEl = OsmWay | OsmNode | OsmRelation
 
-// Public Overpass servers, tried in this order (a server that is resting goes last).
-// overpass-api.de bans heavy users outright; the others are community mirrors.
+// Public Overpass servers, tried in this order (a server that is resting goes last): those whose
+// owners allow any project (wiki.openstreetmap.org/wiki/Overpass_API, read 2026-12-25). Not
+// overpass-api.de: that one is for the OpenStreetMap community, not for apps, and bans them.
+// (overpass.kumi.systems is private.coffee's old name.)
 const ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
+  'https://maps.vk.com/osm/tools/overpass/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter', // VK's older address
 ]
 /** per server: don't ask again before this time (ms since epoch). Kept across restarts,
  *  so relaunching the app doesn't hammer a server that just said no. */

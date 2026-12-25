@@ -68,6 +68,8 @@ fn job_child() -> i32 {
         Ok(()) => 0,
         // not 1: worth another try, with a new session (run_child)
         Err(e) if e.is::<engine::MapLost>() => 4,
+        // or with an empty graphics card
+        Err(e) if e.is::<gpu::CardFull>() => 5,
         Err(_) => 1,
     }
 }

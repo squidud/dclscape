@@ -144,7 +144,7 @@ export const LensEditor: FC = () => {
 
   return (
     <div className="modal-bg" onPointerDown={e => { if (e.target === e.currentTarget) setUI({ lensEditor: false }) }}>
-      <div className="modal lens-editor">
+      <div className="modal lens-editor" role="dialog" aria-modal="true" aria-label="Lens editor">
         <header>
           <h2>Lens Library & Editor</h2>
           <div className="spacer" />

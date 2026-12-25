@@ -96,6 +96,13 @@ export function fmtDistance(m: number): string {
   return m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 0 : 1)} km` : `${Math.round(m)} m`
 }
 
+/** A lens distance as small as a close focus or as far as infinity. */
+export function fmtDist(m: number): string {
+  if (!isFinite(m)) return '∞'
+  const imperial = getSettings().units === 'imperial', near = imperial ? m * FT : m
+  return near < 10 ? `${near.toFixed(1)} ${imperial ? 'ft' : 'm'}` : fmtDistance(m)
+}
+
 /** A focus distance: two decimals in km / mi when far, one decimal in m / ft when near. */
 export function fmtFocus(m: number): string {
   if (getSettings().units === 'imperial') {
@@ -103,6 +110,11 @@ export function fmtFocus(m: number): string {
     return ft >= 5280 ? `${(ft / 5280).toFixed(2)} mi` : `${ft.toFixed(ft < 100 ? 1 : 0)} ft`
   }
   return m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${m.toFixed(1)} m`
+}
+
+/** A top speed: "15 m/s" or "34 mph". */
+export function fmtTopSpeed(ms: number): string {
+  return getSettings().units === 'imperial' ? `${Math.round(ms * 2.23694)} mph` : `${ms} m/s`
 }
 
 /** A speed in m/s, shown as "12.0 m/s · 43 km/h" or "39 ft/s · 27 mph". */

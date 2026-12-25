@@ -44,7 +44,7 @@ import type { PlacedLife } from '../sim/traffic'
 import type { Annotation, OutlineLook } from '../render/annotations'
 import { getSettings } from './settings'
 
-export type SourceType = 'google' | 'ion' | 'url' | 'splat'
+export type SourceType = 'google' | 'ion' | 'url'
 export type ExposureMode = 'auto' | 'aperture' | 'shutter' | 'manual'
 export type FocusMode = 'auto' | 'manual' | 'target' | 'infinity'
 export type AimMode = 'free' | 'target'
@@ -58,30 +58,10 @@ export type Overlay = 'none' | 'falsecolor' | 'zebra' | 'peaking'
 export type ViewMode = 'fpv' | 'orbit'
 export interface SearchArea { name: string; lon: number; lat: number; rings: [number, number][][] }
 
-export interface SplatPlacement {
-  url: string
-  captureId?: string
-  opacity?: number
-  registration?: [number, number, number, number]
-  feather?: number
-  colorGain?: [number, number, number]
-  captureMetadata?: { location: string; mediaCount: number; trainer: string; registeredViews?: number; iterations?: number }
-  name: string
-  lon: number
-  lat: number
-  alt: number
-  heading: number
-  scale: number
-  flipY: boolean
-  /** extra rotation about the local east (tilt) and north (roll) axes, degrees */
-  tilt?: number
-  roll?: number
-}
-
 export interface Project {
   name: string
   exportSettings?: Omit<ExportOptions, 'directory' | 'outputName'>
-  source: { type: SourceType; googleKey: string; ionToken: string; ionAsset: string; url: string; splat: SplatPlacement | null; showTilesWithSplat: boolean }
+  source: { type: SourceType; googleKey: string; ionToken: string; ionAsset: string; url: string }
   locationName: string
   subject: { lon: number; lat: number; alt: number }
   bodyId: string
@@ -163,9 +143,13 @@ export const DEFAULT_VALUES: ParamValues = {
   timeOfDay: 16.5, coverage: 0.3, haze: 0.15, fog: 0, rain: 0, snow: 0, snowVis: 1, snowFlakes: 1, snowCover: 0, lightning: 0, wind: 0.3, shake: 1, bounce: 1, cloudSpeed: 1, waveHeight: 1, waveDir: 90, waveSpeed: 1, waterReflect: 1, glassReflect: 1, glassGlint: 1, glassMirror: 1, glassFar: 1, groundSpeed: 1, airSpeed: 1, birds: 0.35, aircraft: 0.5, cars: 0.5, transit: 0.6, freight: 0.5,
 }
 
+/** Projects from before 0.7.10 may show a 3D scan instead of a map; what the file says about the scan stays in it, unused. */
+export const mapSource = (s: Project['source']): Project['source'] =>
+  (s.type as string) !== 'splat' ? s : { ...s, type: s.googleKey === '' && s.ionToken !== '' ? 'ion' : 'google' }
+
 export const defaultProject = (): Project => ({
   name: 'Untitled Shot',
-  source: { type: 'google', googleKey: '', ionToken: '', ionAsset: '2275207', url: '', splat: null, showTilesWithSplat: true },
+  source: { type: 'google', googleKey: '', ionToken: '', ionAsset: '2275207', url: '' },
   locationName: LOCATIONS[0].name,
   subject: { ...LOCATIONS[0].subject },
   bodyId: 'dji-mavic3-pro',
@@ -221,7 +205,7 @@ export const defaultProject = (): Project => ({
 })
 
 export type RightTab = 'camera' | 'lens' | 'motion' | 'environment' | 'output'
-export type LeftTab = 'presets' | 'locations' | 'source' | 'splats'
+export type LeftTab = 'presets' | 'locations' | 'source'
 
 export interface ShotEntry {
   id: string
@@ -234,7 +218,6 @@ export interface Production {
   name: string
   active: string
   shots: ShotEntry[]
-  captures?: SplatPlacement[]
 }
 
 interface UIState {
@@ -268,8 +251,6 @@ interface UIState {
   focusPick: boolean
   /** export dialog opens on the still-image tab */
   exportStill: boolean
-  /** next click in the view places the splat */
-  placeSplat: boolean
   /** next click in the view places a bird flock or aircraft */
   placeLife: null | 'birds' | 'aircraft'
   /** placing moves this existing item instead of adding one */
@@ -343,7 +324,7 @@ export const useStore = create<Store>()(
           time: 0, playing: false, loop: true, selectedKeys: [], selectedParam: null, timelineView: 'dopesheet',
           rightTab: 'camera', leftTab: 'presets', lensEditor: false, cameraLibrary: false, exportOpen: false, helpOpen: false,
           pilot: false, autoKey: false, status: '', tilesPending: 0, tilesPeak: 0, exporting: false,
-          previewMode: 'final', overlay: 'none', previewScale: getSettings().previewScale, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeSplat: false, placeLife: null, placeLifeId: null, lifeFocus: null, showLifeMarkers: true, selectedAnnotation: null, annotationStatus: '',
+          previewMode: 'final', overlay: 'none', previewScale: getSettings().previewScale, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeLife: null, placeLifeId: null, lifeFocus: null, showLifeMarkers: true, selectedAnnotation: null, annotationStatus: '',
         },
         past: [],
         future: [],
@@ -475,8 +456,7 @@ export const useStore = create<Store>()(
         if (p == null) return current
         const project = { ...defaultProject(), ...p, values: { ...DEFAULT_VALUES, ...(p.values ?? {}) } }
         if (p.rigId == null && p.shakeId != null) project.rigId = LEGACY_SHAKE_TO_RIG[p.shakeId] ?? 'gimbal-pro'
-        // object URLs don't survive reloads
-        if (project.source.splat?.url.startsWith('blob:') === true) project.source = { ...project.source, splat: null, type: project.source.type === 'splat' ? 'google' : project.source.type }
+        project.source = mapSource(project.source)
         return {
           ...current, project, production: recovery?.production ?? null, savedSignature: recovery?.savedSignature ?? null, filePath: recovery?.filePath ?? null,
           ui: { ...current.ui, time: Math.min(project.duration, recovery?.playhead ?? 0) },

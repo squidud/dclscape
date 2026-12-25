@@ -6,7 +6,7 @@
 //    file. Save a Copy (Ctrl+Alt+S) writes a copy and stays on the current file.
 //  - Revert reloads the last saved version. Close (Ctrl+W), Open (Ctrl+O),
 //    New (Ctrl+N) and Open Recent ask to save unsaved changes first.
-//  - Package Project writes a .dclpack: the project plus the scans it uses,
+//  - Package Project writes a .dclpack: the project plus the street map it uses,
 //    to move it to another computer. Opening one opens a copy.
 //  - Projects from before 0.6.8 (.dclscape.json) open as before; saving one
 //    asks once where to write it in the .dclscape format (the old file stays).
@@ -109,10 +109,11 @@ export async function confirmDiscard(doing: string): Promise<boolean> {
 function adopt(next: Production, path: string | null, label: string): void {
   openProduction(next, signature(next), path)
   remember(path != null ? { key: next.id, label: next.name, path } : { key: next.id, label: next.name, text: serializeProduction(next) })
-  status(`Opened ${label}`)
+  const scan = next.shots.some(s => (s.project.source as { splat?: unknown }).splat != null)
+  status(`Opened ${label}${scan ? '. Its 3D scan is not shown: DCLScape no longer supports scans' : ''}`)
 }
 
-/** a packaged project (scans included): starts with the archive's magic, whatever its extension */
+/** a packaged project: starts with the archive's magic, whatever its extension */
 const isPackage = (bytes: Uint8Array): boolean => new TextDecoder().decode(bytes.subarray(0, 8)) === 'DCLPACK1'
 
 async function parseFile(bytes: Uint8Array): Promise<Production> {
@@ -152,7 +153,7 @@ export async function saveCopy(): Promise<void> {
   } finally { busy = false }
 }
 
-/** File › Package Project: the project plus the scans it uses, in one .dclpack to move between computers. */
+/** File › Package Project: the project plus the street map it uses, in one .dclpack to move between computers. */
 export async function packageProject(): Promise<void> {
   if (busy || locked() || !isTauri()) return
   busy = true

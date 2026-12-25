@@ -3,6 +3,7 @@
 // computer (recent and saved places).
 import { distanceMeters } from './geo'
 import { LOCATIONS, licenseUrl, type Location, type Photo } from './locations'
+import { readStored, writeStored } from './osmStore'
 
 interface SearchResult {
   display_name: string; lat: string; lon: string
@@ -146,8 +147,15 @@ export function parseCoords(q: string): Place | null {
 /** The real outline of a building or area on OpenStreetMap. */
 export async function footprintOf(osm: string): Promise<[number, number][][] | null> {
   try {
-    const r = await fetch(`https://nominatim.openstreetmap.org/lookup?format=json&polygon_geojson=1&polygon_threshold=0.000005&osm_ids=${osm}`)
-    const j = await r.json() as SearchResult[]
+    // asked for once per place: the answer is kept like every OpenStreetMap answer (lib/osmStore)
+    const name = `foot_${osm}.json`
+    let j = await readStored<SearchResult[]>(name)
+    if (j == null) {
+      const r = await fetch(`https://nominatim.openstreetmap.org/lookup?format=json&polygon_geojson=1&polygon_threshold=0.000005&osm_ids=${osm}`)
+      if (!r.ok) return null
+      j = await r.json() as SearchResult[]
+      await writeStored(name, j)
+    }
     return j[0]?.geojson != null ? footprint(j[0]) : null
   } catch { return null }
 }

@@ -1,7 +1,7 @@
 // Mutable per-frame state shared between the render loop and the HUD.
 // Deliberately outside React/zustand: it changes 60 times a second.
 
-import { Color, type Box3, type Matrix4, type PerspectiveCamera, type Scene, type Vector3, type WebGLRenderer } from 'three'
+import { Color, type Matrix4, type PerspectiveCamera, type Scene, type Vector3, type WebGLRenderer } from 'three'
 import type { TilesRenderer } from '3d-tiles-renderer'
 import type { EffectComposer } from 'postprocessing'
 import type { ExposureResult } from '../lib/exposure'
@@ -89,10 +89,6 @@ export interface Runtime {
   regionExport: boolean
   /** export in pieces: shot time to advance focus by on the next step (Infinity = snap) */
   focusAdaptDt: number
-  /** loaded splat: local bounds (centres) and load state */
-  splat: { box: Box3 | null; count: number; state: 'none' | 'loading' | 'ready' | 'error'; error: string }
-  splatSamples: Vector3[]
-  splatColors: [number, number, number][]
   exportTime: number
   /** an export is waiting for the road heights to settle: the lights' ground map takes new heights at once instead of easing */
   groundSnap: boolean
@@ -149,9 +145,6 @@ export const runtime: Runtime = {
   lensFill: 1,
   regionExport: false,
   focusAdaptDt: 0,
-  splat: { box: null, count: 0, state: 'none', error: '' },
-  splatSamples: [],
-  splatColors: [],
   exportTime: 0,
   groundSnap: false,
   tilesBusy: () => false,

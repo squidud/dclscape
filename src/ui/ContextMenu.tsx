@@ -8,6 +8,7 @@
 import { Check, ChevronRight, type LucideIcon } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FC } from 'react'
 import { createPortal } from 'react-dom'
+import { kbd } from '../lib/keys'
 
 export interface MenuAction {
   label: string
@@ -181,7 +182,7 @@ const MenuPanel: FC<{
                   onClick={() => run(i)}>
                   <span className="ctx-icon">{hasCheck ? (a.checked === true ? <Check size={13} strokeWidth={2.2} /> : null) : Icon != null ? <Icon size={13} strokeWidth={1.8} /> : null}</span>
                   <span className="ctx-label">{a.label}</span>
-                  {a.shortcut != null && <kbd className="ctx-kbd">{a.shortcut}</kbd>}
+                  {a.shortcut != null && <kbd className="ctx-kbd">{kbd(a.shortcut)}</kbd>}
                   {a.submenu != null && <ChevronRight size={12} className="ctx-chev" />}
                 </div>
               )

@@ -86,17 +86,21 @@ const App: FC = () => {
   // global shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (document.querySelector('[aria-modal="true"]') != null) return
+      const modal = document.querySelector('[aria-modal="true"]')
+      // the camera and lens windows change the shot: undo works there, no other shortcut does
+      const gear = modal?.classList.contains('lens-editor') === true
+      if (modal != null && !gear) return
       const st = getState()
       const mod = e.ctrlKey || e.metaKey
       // Ctrl+F: find a place, also from inside another field
-      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); findPlace(); return }
+      if (!gear && mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); findPlace(); return }
       // Undo/redo work everywhere except while typing: a slider or dropdown keeps
       // focus after you use it, and Ctrl+Z there should undo that change.
       const typing = e.target instanceof HTMLElement && (e.target.closest('textarea,[contenteditable]') != null ||
         (e.target instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button', 'color'].includes(e.target.type)))
       if (mod && !typing && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.target as HTMLElement).blur?.(); if (e.shiftKey) st.redo(); else st.undo(); return }
       if (mod && !typing && e.key.toLowerCase() === 'y') { e.preventDefault(); (e.target as HTMLElement).blur?.(); st.redo(); return }
+      if (gear) { if (e.key === 'Escape' && document.querySelector('.ctx-menu') == null) st.setUI({ lensEditor: false, cameraLibrary: false }); return }
       if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]') != null) return
       // Ctrl+A: every keyframe of the shot (dopesheet, curves and flight path share the selection)
       if (mod && e.key.toLowerCase() === 'a') {
@@ -109,7 +113,7 @@ const App: FC = () => {
       }
       if (st.ui.viewMode !== 'orbit' && 'wasdqe123r'.includes(e.key.toLowerCase())) return
       if (e.key.toLowerCase() === 'f' && !mod) { st.setUI({ focusPick: !st.ui.focusPick }); return }
-      if (e.key === 'Escape' && (st.ui.focusPick || st.ui.placeSplat || st.ui.placeLife != null)) { st.setUI({ focusPick: false, placeSplat: false, placeLife: null, placeLifeId: null }); return }
+      if (e.key === 'Escape' && (st.ui.focusPick || st.ui.placeLife != null)) { st.setUI({ focusPick: false, placeLife: null, placeLifeId: null }); return }
       if (e.key === ' ') { e.preventDefault(); st.setUI({ playing: !st.ui.playing }); return }
       if (e.key.toLowerCase() === 'k') { keyCameraPose(); return }
       if (e.key === 'Delete' || e.key === 'Backspace') { if (st.ui.selectedKeys.length > 0) st.removeKeys(st.ui.selectedKeys); return }

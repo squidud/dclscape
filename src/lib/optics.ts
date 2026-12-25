@@ -439,7 +439,3 @@ export function dofLimits(focalMm: number, N: number, focusM: number, sensorWmm:
   const far = s >= H ? Infinity : (s * (H - f)) / (H - s)
   return { near, far, hyper: H }
 }
-export function fmtDist(m: number): string {
-  if (!isFinite(m)) return '∞'
-  return m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 0 : 1)} km` : m >= 10 ? `${m.toFixed(0)} m` : `${m.toFixed(1)} m`
-}

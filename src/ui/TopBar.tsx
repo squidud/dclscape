@@ -15,6 +15,7 @@ import { ContextMenuHost } from './ContextMenu'
 import { ConfirmHost } from './confirm'
 import { applyUiScale, getSettings } from '../state/settings'
 import { useAutosave } from '../state/autosave'
+import { kbd } from '../lib/keys'
 
 /** Unsaved changes? The check writes out the whole project, so it runs a moment after a change, not at every step of a drag. */
 function useDirty(): boolean {
@@ -192,10 +193,10 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
         ))}
       </nav>
       <input className="shot-name" value={name} onChange={e => set(() => ({ name: e.target.value }), false)} />
-      <button className="loc-name" title="Find another place (Ctrl+F)" onClick={findPlace}><MapPin size={13} strokeWidth={1.8} /><span>{location}</span></button>
+      <button className="loc-name" title={kbd('Find another place (Ctrl+F)')} onClick={findPlace}><MapPin size={13} strokeWidth={1.8} /><span>{location}</span></button>
       <div className="spacer" />
       {status !== '' && <span className="status" onClick={() => getState().setUI({ status: '' })}>{status}</span>}
-      <button className="top-tool icon-only" aria-label="Settings" title="Settings (Ctrl+,)" onClick={() => setSettingsOpen(true)}><Settings size={17} /></button>
+      <button className="top-tool icon-only" aria-label="Settings" title={kbd('Settings (Ctrl+,)')} onClick={() => setSettingsOpen(true)}><Settings size={17} /></button>
       <button className="top-tool icon-only" aria-label="Workspace walkthrough" title="Workspace walkthrough" onClick={onTour}><CircleHelp size={17} /></button>
       <button onClick={() => getState().setUI({ exportOpen: true, exportStill: true, playing: false })} title="Render the frame at the playhead to an image">Still</button>
       <button className="primary" onClick={() => getState().setUI({ exportOpen: true, exportStill: false })}>Export</button>

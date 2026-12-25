@@ -9,17 +9,13 @@ import {
   UpdateOnChangePlugin,
 } from '3d-tiles-renderer/plugins'
 import { TilesPlugin, TilesRenderer } from '3d-tiles-renderer/r3f'
-import { SparkRenderer, SplatMesh, dyno } from '@sparkjsdev/spark'
-import { useEffect, useMemo, useRef, useState, type FC } from 'react'
+import { useEffect, useMemo, useState, type FC } from 'react'
 import { BufferGeometry, Matrix4, Mesh, Vector3, type Object3D, type PerspectiveCamera } from 'three'
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js'
 import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js'
 
-import { getState, useStore } from '../state/store'
+import { useStore } from '../state/store'
 import { runtime } from '../state/runtime'
-import { geoToECEF } from '../lib/geo'
-import { scanRotation } from '../lib/scanRegistration'
-import { alignScanWithMap } from './scanFit'
 import { TileMemoryPlugin } from './tileMemory'
 
 export const LIGHTING_MASK_LAYER = 10
@@ -210,9 +206,8 @@ const Tiles: FC = () => {
   const memoryArgs = useMemo(() => [{ renderer: gl }], [gl])
   const googleArgs = useMemo(() => [{ apiToken: source.googleKey, autoRefreshToken: true }], [source.googleKey])
   const ionArgs = useMemo(() => [{ apiToken: source.ionToken, assetId: source.ionAsset, autoRefreshToken: true }], [source.ionToken, source.ionAsset])
-  const type = source.type !== 'splat' ? source.type : source.googleKey !== '' ? 'google' : source.ionToken !== '' ? 'ion' : null
+  const type = source.type
   const key = `${type}:${source.googleKey}:${source.ionToken}:${source.ionAsset}:${source.url}`
-  if (type == null) return null
   if (type === 'google' && source.googleKey === '') return null
   if (type === 'ion' && source.ionToken === '') return null
   if (type === 'url' && source.url === '') return null
@@ -235,136 +230,4 @@ const Tiles: FC = () => {
   )
 }
 
-// Gaussian splat scene placed at a geographic location in the ECEF world.
-const Splat: FC = () => {
-  const splat = useStore(s => s.project.source.splat)
-  const gl = useThree(s => s.gl)
-  const scene = useThree(s => s.scene)
-  const spark = useMemo(() => new SparkRenderer({ renderer: gl }), [gl])
-
-  useEffect(() => {
-    scene.add(spark)
-    return () => { scene.remove(spark) }
-  }, [scene, spark])
-
-  const captureId = splat?.captureId
-  const url = splat?.url
-  const [mesh, setMesh] = useState<SplatMesh | null>(null)
-  const attempted = useRef<string | undefined>(undefined)
-  const blend = useMemo(() => {
-    const extent = dyno.dynoVec3(new Vector3(1, 1, 1))
-    const center = dyno.dynoVec3(new Vector3())
-    const gains = dyno.dynoVec3(new Vector3(1, 1, 1))
-    const feather = dyno.dynoFloat()
-    const types = { gsplat: dyno.Gsplat } as const
-    const modifier = dyno.dynoBlock(types, types, ({ gsplat }) => new dyno.Dyno({
-      inTypes: { gsplat: dyno.Gsplat, extent: 'vec3', center: 'vec3', gains: 'vec3', feather: 'float' },
-      outTypes: types,
-      inputs: { gsplat, extent, center, gains, feather },
-      statements: ({ inputs: i, outputs: o }) => [
-        `${o.gsplat} = ${i.gsplat};`,
-        `${o.gsplat}.rgba.rgb *= ${i.gains};`,
-        `vec3 margin = 1.0 - abs((${o.gsplat}.center - ${i.center}) / ${i.extent});`,
-        `float edge = min(min(margin.x, margin.y), margin.z);`,
-        `if (${i.feather} > 0.0) ${o.gsplat}.rgba.a *= smoothstep(0.0, ${i.feather}, edge);`,
-      ],
-    }).outputs)
-    return { extent, center, gains, feather, modifier }
-  }, [])
-
-  useFrame(() => {
-    if (captureId == null || attempted.current === captureId || runtime.frameCounter % 90 !== 0 || runtime.exportMode ||
-        runtime.tiles == null || runtime.tilesBusy() || runtime.splat.state !== 'ready' || splat?.registration != null) return
-    attempted.current = captureId
-    alignScanWithMap(true)
-  })
-
-  useEffect(() => {
-    if (!url && !captureId) return
-    let active = true
-    let m: SplatMesh | null = null
-    runtime.splat = { box: null, count: 0, state: 'loading', error: '' }
-    runtime.splatSamples = []
-    getState().setUI({ status: 'Loading splat…' })
-    const load = async (): Promise<void> => {
-      if (captureId) {
-        const { invoke } = await import('@tauri-apps/api/core')
-        const bytes = await invoke<ArrayBuffer>('read_capture', { id: captureId })
-        if (!active) return
-        m = new SplatMesh({ fileBytes: new Uint8Array(bytes), fileName: 'scene.ply' })
-      } else m = new SplatMesh({ url })
-      setMesh(m)
-      const sm = await m.initialized
-      if (!active) return
-      const box = sm.getBoundingBox(true)
-      const data = sm.packedSplats
-      if (data != null) {
-        const points: Vector3[] = []
-        const colors: [number, number, number][] = []
-        const count = Math.min(400, data.numSplats)
-        for (let i = 0; i < count; i++) {
-          const sample = data.getSplat(Math.floor(i * data.numSplats / count))
-          if (sample.opacity > 0.35 && box.containsPoint(sample.center)) {
-            points.push(sample.center.clone())
-            colors.push([sample.color.r, sample.color.g, sample.color.b])
-          }
-        }
-        runtime.splatSamples = points
-        runtime.splatColors = colors
-      }
-      runtime.splat = { box, count: sm.packedSplats?.numSplats ?? 0, state: 'ready', error: '' }
-      getState().setUI({ status: `Splat loaded · ${(runtime.splat.count / 1e6).toFixed(2)} M splats` })
-    }
-    void load().catch((e: unknown) => {
-      if (!active) return
-      runtime.splat = { box: null, count: 0, state: 'error', error: String((e as Error)?.message ?? e) }
-      getState().setUI({ status: `Splat failed to load: ${runtime.splat.error}` })
-    })
-    return () => { active = false; runtime.splatSamples = []; runtime.splatColors = []; m?.dispose(); setMesh(null) }
-  }, [url, captureId])
-
-  useEffect(() => {
-    if (mesh == null || splat == null) return
-    mesh.layers.enable(LIGHTING_MASK_LAYER)
-    const pos = geoToECEF(splat.lon, splat.lat, splat.alt)
-    // Splat local frame: Y up (or flipped, common for COLMAP output), -Z north
-    mesh.position.copy(pos)
-    mesh.quaternion.copy(scanRotation(splat, pos))
-    mesh.scale.setScalar(splat.scale)
-    mesh.opacity = splat.opacity ?? 1
-    mesh.updateMatrixWorld(true)
-    scene.add(mesh)
-    return () => {
-      scene.remove(mesh)
-    }
-  }, [mesh, splat, scene])
-
-  useEffect(() => {
-    if (mesh == null || splat == null) return
-    let active = true
-    void mesh.initialized.then(valid => {
-      if (!active) return
-      const box = valid.getBoundingBox(true)
-      box.getSize(blend.extent.value).multiplyScalar(0.5).max(new Vector3(0.001, 0.001, 0.001))
-      box.getCenter(blend.center.value)
-      blend.feather.value = splat.feather ?? 0
-      blend.gains.value.fromArray(splat.colorGain ?? [1, 1, 1])
-      mesh.objectModifier = blend.modifier
-      mesh.updateGenerator()
-    }).catch(() => {})
-    return () => { active = false }
-  }, [mesh, splat?.feather, splat?.colorGain, blend])
-  return null
-}
-
-export const World: FC = () => {
-  const type = useStore(s => s.project.source.type)
-  const showTiles = useStore(s => s.project.source.showTilesWithSplat)
-  const hasSplat = useStore(s => s.project.source.splat != null)
-  return (
-    <>
-      {(type !== 'splat' || showTiles) && <Tiles />}
-      {hasSplat && <Splat />}
-    </>
-  )
-}
+export const World: FC = () => <Tiles />

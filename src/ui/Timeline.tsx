@@ -3,7 +3,7 @@
 // selected (click / shift / marquee), dragged in time (and value in curve
 // view), retimed, deleted, and their interpolation changed.
 
-import { ChevronDown, ChevronLeft, ChevronRight, Circle, Diamond, Pause, Play, Repeat, SkipBack, SkipForward, StepBack, StepForward, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Circle, Diamond, Maximize2, Minus, Pause, Play, Plus, Repeat, SkipBack, SkipForward, StepBack, StepForward, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FC } from 'react'
 
 import { beginGesture, getState, useStore } from '../state/store'
@@ -13,6 +13,7 @@ import { runtime } from '../state/runtime'
 import { FlightPath } from './FlightPath'
 import { useLive, useUi } from './live'
 import { copyKeys, keyMenu, laneMenu, pasteKeys, trackMenu } from './menus'
+import { kbd } from '../lib/keys'
 
 const NO_KEYS: Keyframe[] = []
 const LABEL_W = 170
@@ -35,8 +36,15 @@ function useWidth(ref: React.RefObject<HTMLElement | null>): number {
   return w
 }
 
-/** a mark at the playhead */
-const Head: FC<{ className: string; x: (t: number) => number }> = ({ className, x }) => <i className={className} style={{ left: x(useStore(s => s.ui.time)) }} />
+/** a mark at the playhead; none while the zoomed view is somewhere else */
+const Head: FC<{ className: string; x: (t: number) => number; width: number; from?: number }> = ({ className, x, width, from = 0 }) => {
+  const at = x(useStore(s => s.ui.time))
+  return at < -0.5 || at > width + 0.5 ? null : <i className={className} style={{ left: from + at }} />
+}
+
+/** the distance between two labels of the time bar: the smallest of these that leaves room for the text */
+const STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600]
+const rulerStep = (span: number, width: number): number => STEPS.find(s => s / span * width >= 46) ?? 7200
 
 const Clock: FC<{ fps: number; duration: number }> = ({ fps, duration }) => <span className="tc">{formatTimecode(useStore(s => s.ui.time), fps)} / {formatTimecode(duration, fps)}</span>
 
@@ -46,10 +54,10 @@ const KeyCamera: FC = () => {
   return <button className={`keycam${onCamKey ? ' update' : ''}${off ? ' pending' : ''}`} onClick={keyCameraPose} title={onCamKey ? 'Overwrite the camera key at the playhead with the current view (K)' : 'Key camera pose at playhead (K)'}><Diamond size={11} fill="currentColor" /><span>{onCamKey ? 'Update' : 'Key'}<span className="lbl-long">{onCamKey ? ' Key' : ' Camera'}</span></span>{off && <i className="pending-dot" aria-label="view differs from key" />}</button>
 }
 
-const Ruler: FC<{ width: number; duration: number; x: (t: number) => number; onScrub: (t: number, free: boolean) => void }> = ({ width, duration, x, onScrub }) => {
-  const step = duration > 60 ? 10 : duration > 20 ? 5 : duration > 8 ? 1 : 0.5
+const Ruler: FC<{ width: number; duration: number; end: number; view: { a: number; span: number }; x: (t: number) => number; tFromX: (px: number) => number; onScrub: (t: number, free: boolean) => void }> = ({ width, duration, end, view, x, tFromX, onScrub }) => {
+  const step = rulerStep(view.span, width)
   const ticks: number[] = []
-  for (let t = 0; t <= duration + 1e-6; t += step) ticks.push(t)
+  for (let i = Math.ceil(view.a / step - 1e-6); i * step <= view.a + view.span + 1e-6; i++) ticks.push(i * step)
   const scrub = (e: React.PointerEvent): void => {
     if (e.button !== 0) return
     e.currentTarget.setPointerCapture(e.pointerId)
@@ -57,13 +65,15 @@ const Ruler: FC<{ width: number; duration: number; x: (t: number) => number; onS
   }
   const drag = (e: React.PointerEvent): void => {
     const rect = e.currentTarget.getBoundingClientRect()
-    onScrub(Math.max(0, Math.min(duration, (e.clientX - rect.left) / rect.width * duration)), e.shiftKey)
+    onScrub(Math.max(0, Math.min(duration, tFromX((e.clientX - rect.left) / rect.width * width))), e.shiftKey)
   }
   return (
     <div className="ruler" style={{ width }} onPointerDown={scrub}
       onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) drag(e) }}>
       {ticks.map(t => <span key={t} style={{ left: x(t) }}>{t.toFixed(step < 1 ? 1 : 0)}s</span>)}
-      <Head className="ruler-head" x={x} />
+      {view.span < end && !(view.a === 0 && view.span === duration) && <em style={{ left: view.a / end * width, width: Math.max(8, view.span / end * width) }} />}
+      {x(duration) < width - 0.5 && <u style={{ left: Math.max(0, x(duration)) }} />}
+      <Head className="ruler-head" x={x} width={width} />
     </div>
   )
 }
@@ -95,7 +105,7 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
       d += `${i === 0 ? 'M' : 'L'}${i},${y(v).toFixed(1)}`
     }
     return d
-  }, [keys, width, lo, hi]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [keys, width, lo, hi, x(0), x(1)]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [box, setBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
 
@@ -210,11 +220,75 @@ export const Timeline: FC = () => {
   const ui = useUi()
   const setUI = useStore(s => s.setUI)
   const areaRef = useRef<HTMLDivElement>(null)
-  const width = Math.max(200, useWidth(areaRef) - LABEL_W - 16)
-  const x = (t: number): number => (t / duration) * width
-  const tFromX = (px: number): number => (px / width) * duration
+  const width = Math.max(200, useWidth(areaRef) - LABEL_W - 40)
+  // the part of the shot the time bar, the dopesheet and the curves show, all three the same; null = the whole shot
+  const [zoomed, setZoomed] = useState<{ a: number; span: number } | null>(null)
+  // keys left past the end of a shot that was made shorter can be zoomed out to
+  const end = Object.values(tracks).reduce((m, ks) => Math.max(m, ks[ks.length - 1]?.t ?? 0), duration)
+  const span = Math.min(end, zoomed?.span ?? duration)
+  const view = { a: Math.max(0, Math.min(end - span, zoomed?.a ?? 0)), span }
+  const x = (t: number): number => ((t - view.a) / view.span) * width
+  const tFromX = (px: number): number => view.a + (px / width) * view.span
+  /** seconds in so many pixels */
+  const dtOf = (px: number): number => (px / width) * view.span
+  const show = (a: number, span: number): void => {
+    const s = Math.max(Math.min(duration, 12 / fps), Math.min(end, span)), at = Math.max(0, Math.min(end - s, a))
+    setZoomed(Math.abs(s - duration) < duration * 0.001 && at < duration * 0.001 ? null : { a: at, span: s })
+  }
+  /** f > 1: closer. The moment at `px` stays where it is. */
+  const zoomBy = (f: number, px: number): void => {
+    const s = Math.max(Math.min(duration, 12 / fps), Math.min(end, view.span / f))
+    show(tFromX(px) - (px / width) * s, s)
+  }
+  /** the buttons zoom around the playhead when it is in view */
+  const zoomStep = (f: number): void => { const h = x(getState().ui.time); zoomBy(f, h >= 0 && h <= width ? h : width / 2) }
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
+
+  const live = useRef({ view, end, zoomBy, show, dtOf, path: false })
+  live.current = { view, end, zoomBy, show, dtOf, path: ui.timelineView === 'path' }
+
+  // Ctrl+wheel (a pinch on a touchpad is one too) zooms, Shift+wheel and sideways scrolling move along; over the time
+  // bar the plain wheel zooms as well: there is nothing to scroll there
+  useEffect(() => {
+    const el = areaRef.current
+    if (el == null) return
+    const wheel = (e: WheelEvent): void => {
+      const t = e.target as Element, bar = t.closest('.tl-body') != null
+      if (!bar && (live.current.path || t.closest('.tracks') == null)) return
+      const { view, end, zoomBy, show, dtOf } = live.current
+      const unit = e.deltaMode === 1 ? 33 : 1
+      const side = e.deltaX !== 0 && Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0
+      if (e.ctrlKey || e.metaKey || (bar && side === 0)) {
+        e.preventDefault()
+        const left = el.querySelector('.ruler')!.getBoundingClientRect().left
+        zoomBy(Math.exp(-e.deltaY * unit * 0.0018), Math.max(0, e.clientX - left))
+      } else if (side !== 0) {
+        e.preventDefault()
+        if (view.span < end) show(view.a + dtOf(side * unit), view.span)
+      }
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, [])
+
+  // zoomed in, the view goes along when the playhead leaves it (playing, stepping, jumping to a key)
+  useEffect(() => useStore.subscribe((s, was) => {
+    const t = s.ui.time, { view, end, show } = live.current
+    if (t === was.ui.time || view.span >= end || (t >= view.a - 1e-6 && t <= view.a + view.span + 1e-6)) return
+    show(s.ui.playing ? t - view.span * 0.05 : t - view.span / 2, view.span)
+  }), [])
+
+  /** middle button: drag the view along */
+  const pan = (e: React.PointerEvent): void => {
+    if (e.button !== 1 || view.span >= end) return
+    e.preventDefault()
+    const sx = e.clientX, a = view.a, s = view.span, per = s / width
+    const move = (ev: PointerEvent): void => show(a - (ev.clientX - sx) * per, s)
+    const up = (): void => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
 
   const animated = PARAMS.filter(p => (tracks[p.id]?.length ?? 0) > 0)
   const groups = [...new Set(animated.map(p => p.group))]
@@ -239,7 +313,7 @@ export const Timeline: FC = () => {
   const scrub = (t: number, free: boolean): void => {
     let time = t
     if (!free) {
-      const snap = (6 / Math.max(1, width)) * duration
+      const snap = dtOf(6)
       let closest = snap
       time = Math.min(duration, Math.round(t * fps) / fps)
       for (const list of Object.values(tracks)) for (const k of list) {
@@ -281,7 +355,7 @@ export const Timeline: FC = () => {
     const hi = times.length ? Math.max(0, duration - Math.max(...times)) : 0
     let applied = 0
     const move = (ev: PointerEvent): void => {
-      const dt = Math.max(lo, Math.min(hi, Math.round(tFromX(ev.clientX - sx) * fps) / fps))
+      const dt = Math.max(lo, Math.min(hi, Math.round(dtOf(ev.clientX - sx) * fps) / fps))
       if (dt !== applied) {
         getState().moveKeys(getState().ui.selectedKeys, dt - applied)
         applied = dt
@@ -357,7 +431,7 @@ export const Timeline: FC = () => {
   const curveParam = ui.selectedParam != null && tracks[ui.selectedParam] != null ? ui.selectedParam : animated[0]?.id
 
   return (
-    <div className="timeline" ref={areaRef}>
+    <div className="timeline" ref={areaRef} onPointerDown={e => { if (ui.timelineView !== 'path') pan(e) }}>
       <div className="transport">
         <button onClick={() => setUI({ time: 0 })} title="Start (Home)" aria-label="Start"><SkipBack size={14} /></button>
         <button onClick={() => setUI({ time: Math.max(0, getState().ui.time - 1 / fps), playing: false })} title="Prev frame (,)" aria-label="Previous frame"><StepBack size={14} /></button>
@@ -393,8 +467,12 @@ export const Timeline: FC = () => {
         )}
       </div>
       <div className="tl-body">
-        <div className="tl-head" style={{ width: LABEL_W }} />
-        <Ruler width={width} duration={duration} x={x} onScrub={scrub} />
+        <div className="tl-head" style={{ width: LABEL_W }}>
+          <button onClick={() => zoomStep(1 / 1.5)} disabled={view.span >= end} title={kbd('Zoom out (Ctrl+wheel)')} aria-label="Zoom the timeline out"><Minus size={11} /></button>
+          <button onClick={() => zoomStep(1.5)} title={kbd('Zoom in (Ctrl+wheel). Shift+wheel or middle-drag moves along.')} aria-label="Zoom the timeline in"><Plus size={11} /></button>
+          <button onClick={() => setZoomed(null)} disabled={zoomed == null} title="Show the whole shot" aria-label="Show the whole shot"><Maximize2 size={10} /></button>
+        </div>
+        <Ruler width={width} duration={duration} end={end} view={view} x={x} tFromX={tFromX} onScrub={scrub} />
       </div>
       {ui.timelineView === 'dopesheet' ? (
         <div className="tracks" ref={tracksRef} onPointerDown={startMarquee}>
@@ -444,8 +522,9 @@ export const Timeline: FC = () => {
             </div>
             )
           })}
+          {x(duration) < width - 0.5 && <u title="After the end of the shot" style={{ left: LABEL_W + Math.max(0, x(duration)), width: width - Math.max(0, x(duration)) }} />}
           {marquee != null && <div className="marquee" style={{ left: Math.min(marquee.x0, marquee.x1), top: Math.min(marquee.y0, marquee.y1), width: Math.abs(marquee.x1 - marquee.x0), height: Math.abs(marquee.y1 - marquee.y0) }} />}
-          <Head className="playhead" x={t => LABEL_W + x(t)} />
+          <Head className="playhead" x={x} width={width} from={LABEL_W} />
         </div>
       ) : ui.timelineView === 'path' ? <FlightPath /> : (
         <div className="tracks curves-wrap">
@@ -458,7 +537,7 @@ export const Timeline: FC = () => {
           </div>
           <div className="curve-area">
             {curveParam != null ? <CurveView param={curveParam} width={width} height={150} x={x} tFromX={tFromX} /> : <div className="empty">Nothing animated yet.</div>}
-            <Head className="playhead" x={x} />
+            <Head className="playhead" x={x} width={width} />
           </div>
         </div>
       )}

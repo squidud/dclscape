@@ -5,6 +5,7 @@ import { useState, type FC } from 'react'
 import { addShot, currentProduction, deleteShot, moveShot, selectShot } from '../state/production'
 import { getState, useStore } from '../state/store'
 import { RenderQueue } from './RenderQueue'
+import { kbd } from '../lib/keys'
 
 interface Props {
   onClose: () => void
@@ -32,13 +33,13 @@ export const ProjectsDialog: FC<Props> = ({ onClose, onNew, onOpen, onSave, onSa
         <header><h2>Project & Shots</h2><div className="spacer" /><button disabled={queueRunning} onClick={onClose}>Close</button></header>
         <div className="export-body">
           <div className="btn-row">
-            <button disabled={locked} onClick={onNew} title="Ctrl+N">New project</button>
-            <button disabled={locked} onClick={onOpen} title="Ctrl+O">Open…</button>
-            <button disabled={locked} onClick={onSave} title="Ctrl+S">Save</button>
-            <button disabled={locked} onClick={onSaveAs} title="Ctrl+Shift+S">Save As…</button>
+            <button disabled={locked} onClick={onNew} title={kbd('Ctrl+N')}>New project</button>
+            <button disabled={locked} onClick={onOpen} title={kbd('Ctrl+O')}>Open…</button>
+            <button disabled={locked} onClick={onSave} title={kbd('Ctrl+S')}>Save</button>
+            <button disabled={locked} onClick={onSaveAs} title={kbd('Ctrl+Shift+S')}>Save As…</button>
             <button disabled={locked || onPortable == null} onClick={onPortable}>Package Project…</button>
           </div>
-          <p className="muted project-file">{filePath != null ? <>Saved to <code>{filePath}</code> · Ctrl+S saves over it</> : 'Not saved to a file yet · Ctrl+S asks where to save it'}</p>
+          <p className="muted project-file">{filePath != null ? <>Saved to <code>{filePath}</code> · {kbd('Ctrl+S')} saves over it</> : kbd('Not saved to a file yet · Ctrl+S asks where to save it')}</p>
           <label className="project-name">Project name
             <input value={production.name} disabled={locked} onChange={e => useStore.setState({ production: { ...currentProduction(), name: e.target.value } })} />
           </label>

@@ -8,7 +8,7 @@
 // tracks, exactly as the camera does.
 
 import { openLink } from '../lib/native'
-import { fmtDistance, fmtHeight, fmtSpeed } from '../state/settings'
+import { fmtDistance, fmtHeight, fmtSpeed, useSettings } from '../state/settings'
 import { Clock, Crosshair, Diamond, ListChecks, LocateFixed, Maximize, Minus, Mountain, Plus, Spline, Trash2 } from 'lucide-react'
 import { openContextMenu } from './ContextMenu'
 import { useEffect, useId, useMemo, useRef, useState, type FC } from 'react'
@@ -125,6 +125,7 @@ const Num: FC<{ label: string; value: number; digits: number; unit?: string; tit
 }
 
 export const FlightPath: FC = () => {
+  useSettings(s => s.units) // the readouts below follow it
   const project = useStore(s => s.project)
   const time = useStore(s => s.ui.time)
   const selectedKeys = useStore(s => s.ui.selectedKeys)

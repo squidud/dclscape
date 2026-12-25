@@ -221,12 +221,11 @@ input:focus, select:focus { border-color: var(--line-2); box-shadow: 0 0 0 2px r
 .lens-hero:hover { border-color: var(--line-2); }
 .le-3d-tools { background: rgba(0, 0, 0, .7); backdrop-filter: none; border-radius: 4px; }
 .x-btn { display: inline-flex; align-items: center; }
-.tool-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .have { display: inline-flex; align-items: center; gap: 3px; }
 .have.ok svg { color: var(--ok); }
 .have.missing svg { color: var(--danger); }
 .rec-dot { color: var(--tally); }
-.splat-lib button.on, .btnrow button.on, .btn-row button.on { background: var(--bg4); color: var(--text); border-color: var(--line-2); }
+.btnrow button.on, .btn-row button.on { background: var(--bg4); color: var(--text); border-color: var(--line-2); }
 
 /* walkthrough */
 .tour-backdrop {
@@ -347,9 +346,6 @@ input:focus, select:focus { border-color: var(--line-2); box-shadow: 0 0 0 2px r
 @media (prefers-reduced-motion: reduce) {
   .tour-backdrop, .tour, .tour-slide, .tour-schematic > div, .tut-card, .tut-spot, .tut-wait, .update-note { animation-duration: 1ms; animation-iteration-count: 1; }
 }
-
-/* scan tool install progress */
-.tool-install { display: grid; gap: 5px; margin-top: 8px; color: var(--text-2); }
 
 /* context menu (ContextMenu.tsx) */
 .ctx-layer { position: fixed; inset: 0; z-index: 400; pointer-events: none; }

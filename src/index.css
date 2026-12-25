@@ -228,9 +228,18 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .transport .keyval { width: 110px; font-family: var(--mono); }
 .muted { color: var(--muted); }
 .tl-body { display: flex; }
+.tl-head { display: flex; align-items: center; justify-content: flex-end; gap: 2px; padding-right: 8px; border-bottom: 1px solid var(--line); }
+.tl-head button { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 17px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--muted); }
+.tl-head button:hover:not(:disabled) { background: var(--bg3); color: var(--text); }
+.tl-head button:disabled { opacity: .35; }
+/* where in the shot the zoomed view is */
+.ruler em { position: absolute; bottom: 0; height: 2px; border-radius: 1px; background: var(--muted); opacity: .7; pointer-events: none; }
+/* after the end of the shot */
+.ruler u, .tracks > u { position: absolute; top: 0; bottom: 0; pointer-events: none; background: repeating-linear-gradient(135deg, rgba(255,255,255,.05) 0 2px, transparent 2px 7px); border-left: 1px solid var(--line-2); }
+.ruler u { right: 0; }
 .ruler { position: relative; height: 22px; border-bottom: 1px solid var(--line); cursor: ew-resize; margin-left: 0; }
 .ruler span { position: absolute; top: 4px; font-family: var(--mono); font-size: 9.5px; color: var(--muted); transform: translateX(2px); border-left: 1px solid rgba(255,255,255,.14); padding-left: 4px; height: 17px; }
-.tracks { flex: 1; overflow-y: auto; position: relative; min-height: 0; }
+.tracks { flex: 1; overflow: hidden auto; position: relative; min-height: 0; }
 .tracks .empty { color: var(--muted); padding: 22px; text-align: center; }
 .tracks .row { display: flex; gap: 0; height: 22px; border-bottom: 1px solid rgba(255,255,255,.035); }
 .tracks .row.selrow { background: color-mix(in srgb, var(--accent) 4%, transparent); }
@@ -245,6 +254,9 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .swatch { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .lane, .ruler, .tl-head, .curve-list { flex-shrink: 0; }
 .lane { position: relative; height: 100%; }
+/* zoomed in, keys and labels end at the edges of the time bar (a key on the edge keeps its half) */
+.lane { clip-path: inset(0 -9px); }
+.ruler { clip-path: inset(0 -24px -1px -6px); }
 .lane .seg { position: absolute; top: 10px; height: 2px; opacity: .3; border-radius: 1px; }
 .lane .seg.hold { opacity: .12; }
 .lane .key { position: absolute; top: 5px; width: 11px; height: 11px; transform: translateX(-50%) rotate(45deg); background: #22252c; border: 2px solid; cursor: grab; border-radius: 2px; }
@@ -372,11 +384,6 @@ body.export-live-on .viewport-frame canvas { position: fixed !important; left: v
 .transport .keycam.update { color: var(--key); border-color: color-mix(in srgb, var(--key) 45%, transparent); }
 .transport .keycam.pending { background: color-mix(in srgb, var(--key) 18%, transparent); animation: keypulse 1.2s ease-in-out infinite; }
 @keyframes keypulse { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--key) 25%, transparent); } }
-.splat-lib { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
-.splat-lib button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 9px; text-align: left; }
-.splat-lib button b { font-size: 11px; font-weight: 600; }
-.splat-lib button span { font-size: 10px; color: var(--muted); font-family: var(--mono); }
-.splat-lib button.on { border-color: color-mix(in srgb, var(--accent) 55%, transparent); background: var(--accent-soft); }
 .btnrow button.on { background: var(--accent-soft); color: var(--accent); }
 
 /* ===========================================================================

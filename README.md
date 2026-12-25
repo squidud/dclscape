@@ -48,10 +48,10 @@ Each shot streams many tiles, so keep an eye on your monthly usage under **Usage
 
 | Area | What it's for |
 | --- | --- |
-| Left panel | **Presets** (camera moves), **Locations** (search and browse places), **Splats**, **Source** (map provider and key) |
+| Left panel | **Presets** (camera moves), **Locations** (search and browse places), **Source** (map provider and key) |
 | Viewport | The live camera view. Right-click for quick actions. |
 | Right panel | **Camera**, **Lens** (each with its library), **Flight**, **Simulation** (time, weather, building glass, birds, traffic), **Output** |
-| Timeline | Playhead, keyframes and the flight path |
+| Timeline | Playhead, keyframes and the flight path. Ctrl+wheel zooms, Shift+wheel moves along |
 | Top bar | Project & Shots, the place (click it to go somewhere else), Save, Undo/Redo, Settings, Render still, Export |
 
 Right-click the view to place things, set focus or the subject, key the camera and more.
@@ -139,7 +139,7 @@ You choose the file before the render starts, and the video is written as it goe
 
 ### Projects
 
-**Project & Shots** holds several shots in one project and renders them as a batch. **Save portable project** writes a single `.dclscape` file with any splat scans included, to move a project to another computer.
+**Project & Shots** holds several shots in one project and renders them as a batch. **Package Project** writes a single `.dclpack` file with the street map the shots use, to move a project to another computer.
 
 ## Building from source
 

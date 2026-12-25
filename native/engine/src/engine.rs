@@ -526,6 +526,14 @@ impl std::fmt::Display for MapLost {
 }
 impl std::error::Error for MapLost {}
 
+/// What the map cache may hold for the graphics share (`Gpu::limit`, 80% of the limit less all else) to have its
+/// room; None: it has it. All in bytes.
+fn cache_goal(own: u64, gpu: u64, cached: u64, limit: u64, budget: u64) -> Option<u64> {
+    let want = budget.min(limit / 4);
+    let over = own.saturating_sub(gpu).saturating_sub((limit / 100 * 80).saturating_sub(want));
+    (over > 0).then(|| cached.saturating_sub(over))
+}
+
 /// downloads of one tile that may turn out unreadable before the job gives up
 const DOWNLOADS: u32 = 3;
 
@@ -831,7 +839,7 @@ impl Store {
                     self.loading -= 1;
                     match r {
                         Ready::Json(i, v, u) => {
-                            let _ = self.tree.add_tileset(&v, &u, i);
+                            self.tree.add_tileset(&v, &u, i)?;
                             self.tree.nodes[i as usize].state = State::Ready;
                             self.refused = 0;
                         }
@@ -939,8 +947,18 @@ impl Store {
     fn ease(&mut self) {
         let own = self.guard.last.lock().0;
         let target = self.guard.limit / 100 * 75;
-        let cache = self.cached();
-        let goal = cache.saturating_sub(own.saturating_sub(target));
+        self.trim_cache(self.cached().saturating_sub(own.saturating_sub(target)));
+    }
+
+    /// Graphics memory is RAM too on a Mac: a map cache that has filled up leaves the pictures so little of it
+    /// that a frame is drawn in 100s of pieces (4K night skyline, 24 GB Mac: 169, 2026-12-25). Before a frame the
+    /// cache goes down until a quarter of the limit is free for them (or the whole graphics budget, if less).
+    fn make_room(&mut self, gpu_bytes: u64, budget: u64) {
+        let own = self.guard.last.lock().0;
+        if let Some(goal) = cache_goal(own, gpu_bytes, self.cached(), self.guard.limit, budget) { self.trim_cache(goal); }
+    }
+
+    fn trim_cache(&mut self, goal: u64) {
         self.ram_budget = goal.min(self.ram_budget).max(512 << 20);
         let keep = self.ram_budget;
         self.ram_budget = goal;
@@ -1236,7 +1254,7 @@ fn ensure_part(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u3
             let chains = if mip_skip { st.mips.get(m) } else { tmp.get(m) };
             let refs: Vec<Option<&decode::MipChain>> = match chains { Some(c) => c.iter().map(|x| x.as_ref()).collect(), None => vec![None; levels[m].len()] };
             let d = st.dec[m].0.clone();
-            g.upload(*m, &d, &refs, &levels[m], &mut fills);
+            g.upload(*m, &d, &refs, &levels[m], &mut fills)?;
         }
         g.fill(&mut fills);
         tm.upload += tu.elapsed().as_secs_f64();
@@ -1440,6 +1458,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         }
         let g = gpu.as_mut().unwrap();
         let mut tm = Times::default();
+        if g.unified.is_some() { st.make_room(g.gpu_bytes, g.budget); }
         if g.compact_if_drifted() {
             log(&status, format!("frame {f}: GPU memory had drifted, dropped all tiles to start clean (now {} MB real)", g.vram_mb().0));
         }
@@ -1646,7 +1665,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                                         st.dec_bytes -= d.ram_bytes;
                                         bytes += d.prims.iter().map(|p| (p.vertices.len() + p.indices.len() * 4) as u64).sum::<u64>();
                                         let none = vec![None; d.images.len()];
-                                        g.upload(*t, &d, &none, &vec![u32::MAX; d.images.len()], &mut fills);
+                                        g.upload(*t, &d, &none, &vec![u32::MAX; d.images.len()], &mut fills)?;
                                     }
                                 }
                                 g.fill(&mut fills);
@@ -1929,6 +1948,19 @@ fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame,
 
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
+    #[test]
+    fn a_full_cache_makes_room_for_the_graphics_share() {
+        let gb = |g: f64| (g * (1u64 << 30) as f64) as u64;
+        // the 24 GB Mac: limit 14.4, budget 6. With 4 GB on the card and 11 held in all there is room
+        assert_eq!(super::cache_goal(gb(11.0), gb(4.0), gb(4.0), gb(14.4), gb(6.0)), None);
+        // the cache full and only 0.6 GB left for the pictures: it gives back what a quarter of the limit needs
+        let goal = super::cache_goal(gb(11.9), gb(0.6), gb(7.0), gb(14.4), gb(6.0)).unwrap();
+        assert!((goal as f64 / gb(1.0) as f64 - 3.62).abs() < 0.05, "{}", goal as f64 / gb(1.0) as f64);
+        // a small budget asks for no more than itself; a cache smaller than the gap goes altogether
+        assert_eq!(super::cache_goal(gb(11.0), gb(0.5), gb(7.0), gb(14.4), gb(1.0)), None);
+        assert_eq!(super::cache_goal(gb(14.0), 0, gb(1.0), gb(14.4), gb(6.0)), Some(0));
+    }
+
     #[test]
     fn one_refusal_ends_only_an_old_session() {
         let h = |h: f64| std::time::Duration::from_secs_f64(h * 3600.0);

@@ -1,5 +1,5 @@
 import { runtime } from './runtime'
-import { defaultProject, getState, useStore, type Production, type Project, type ShotEntry } from './store'
+import { defaultProject, getState, mapSource, useStore, type Production, type Project, type ShotEntry } from './store'
 
 const newId = (): string => crypto.randomUUID()
 
@@ -23,18 +23,18 @@ function activate(production: Production, savedSignature = getState().savedSigna
   const shot = production.shots.find(s => s.id === production.active)
   if (shot == null) throw new Error('The selected shot is missing')
   const defaults = defaultProject()
-  const source = { ...defaults.source, ...shot.project.source, googleKey: state.project.source.googleKey, ionToken: state.project.source.ionToken }
+  const source = mapSource({ ...defaults.source, ...shot.project.source, googleKey: state.project.source.googleKey, ionToken: state.project.source.ionToken })
   useStore.setState({
     production, savedSignature, project: { ...defaults, ...shot.project, source, values: { ...defaults.values, ...shot.project.values } },
     past: [], future: [],
-    ui: { ...state.ui, time: Math.min(shot.time, shot.project.duration), playing: false, selectedKeys: [], selectedParam: null, focusPick: false, placeSplat: false, placeLife: null, placeLifeId: null, lifeFocus: null },
+    ui: { ...state.ui, time: Math.min(shot.time, shot.project.duration), playing: false, selectedKeys: [], selectedParam: null, focusPick: false, placeLife: null, placeLifeId: null, lifeFocus: null },
   })
   runtime.forceApply = true
 }
 
 export function newProduction(): void {
-  const current = getState().project
-  const shot = { id: newId(), time: 0, project: { ...defaultProject(), source: { ...current.source, splat: null } } }
+  const { type, googleKey, ionToken, ionAsset, url } = getState().project.source
+  const shot = { id: newId(), time: 0, project: { ...defaultProject(), source: { type, googleKey, ionToken, ionAsset, url } } }
   activate({ id: newId(), name: 'Untitled Project', active: shot.id, shots: [shot] }, null)
   useStore.setState({ filePath: null })
 }
@@ -79,7 +79,6 @@ export function serializeProduction(production: Production): string {
     app: 'DCLScape', version: 2, production: {
       ...production, shots: production.shots.map(shot => {
         const source = { ...shot.project.source, googleKey: '', ionToken: '' }
-        if (source.splat?.url.startsWith('blob:')) source.splat = null
         return { ...shot, project: { ...shot.project, source } }
       }),
     },

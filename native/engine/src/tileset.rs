@@ -230,18 +230,18 @@ impl Tree {
         (off << 16) | (u.len() as u64 & 0xffff)
     }
 
-    fn flush_urls(&mut self) {
+    /// An address that isn't stored is a tile missing from the picture: the render ends instead.
+    fn flush_urls(&mut self) -> anyhow::Result<()> {
         use crate::fsx::FileExt;
         let u = &mut self.urls;
         let mut done = 0;
         while done < u.buf.len() {
-            match u.file.seek_write(&u.buf[done..], u.len + done as u64) {
-                Ok(n) => done += n,
-                Err(e) => { eprintln!("url store write failed: {e}"); break; }
-            }
+            let n = u.file.seek_write(&u.buf[done..], u.len + done as u64).and_then(|n| if n == 0 { Err(std::io::ErrorKind::WriteZero.into()) } else { Ok(n) });
+            done += n.map_err(|e| anyhow::anyhow!("render stopped: the map's list of tiles could not be stored in the temporary folder ({e})"))?;
         }
         u.len += u.buf.len() as u64;
         u.buf.clear();
+        Ok(())
     }
 
     /// a tile's absolute URL ("" if it has none)
@@ -286,7 +286,7 @@ impl Tree {
                 self.nodes[c as usize].next_sibling = id;
             }
         }
-        self.flush_urls();
+        self.flush_urls()?;
         Ok(id)
     }
 
@@ -420,4 +420,24 @@ pub fn frustum_planes(vp: &DMat4) -> [DVec4; 6] {
         if l < 1e-12 { DVec4::new(0.0, 0.0, 0.0, 1.0) } else { p / l }
     };
     [norm(r3 + r0), norm(r3 - r0), norm(r3 + r1), norm(r3 - r1), norm(r2), norm(r3 - r2)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_that_cannot_be_stored_end_the_job() {
+        let mut t = Tree::new().unwrap();
+        let r = t.put_url("https://example.test/a.glb");
+        t.flush_urls().unwrap();
+        assert_eq!(t.urls.len, 26);
+        assert!(t.urls.buf.is_empty() && r != NO_URL);
+        // a disk that takes nothing more (here: a file opened for reading only)
+        t.put_url("https://example.test/b.glb");
+        let own = std::mem::replace(&mut t.urls.file, std::fs::File::open(&t.urls.path).unwrap());
+        let e = t.flush_urls().unwrap_err().to_string();
+        assert!(e.contains("could not be stored"), "{e}");
+        drop(own);
+    }
 }

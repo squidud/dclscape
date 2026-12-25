@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FC, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, X } from 'lucide-react'
+import { kbd } from '../lib/keys'
 
 // The welcome walkthrough: five cards, each with a schematic of the real
 // workspace with the area it talks about lit up, what that area is for, and
@@ -13,9 +14,9 @@ const steps: Step[] = [
     title: 'The workspace',
     lead: 'DCLScape is a virtual drone and camera over photogrammetry of the real world. Everything you do happens in five areas.',
     areas: ['top', 'left', 'view', 'right', 'time'],
-    labels: { top: 'Project · Export', left: 'Presets · Locations · Splats', view: 'Camera view', right: 'Camera · Lens · Flight · Simulation · Output', time: 'Timeline' },
+    labels: { top: 'Project · Export', left: 'Presets · Locations · Source', view: 'Camera view', right: 'Camera · Lens · Flight · Simulation · Output', time: 'Timeline' },
     points: [
-      <><b>Left:</b> places to go, ready-made moves and looks, your own scans.</>,
+      <><b>Left:</b> places to go, ready-made moves and looks, and your map key.</>,
       <><b>Right:</b> the camera body, lens and rig, flight settings, time of day and weather, output size.</>,
       <><b>Bottom:</b> the timeline, where camera keys and the playhead live.</>,
     ],
@@ -113,7 +114,7 @@ export const Onboarding: FC<{ onClose: () => void; onTutorial: () => void }> = (
         <div className="tour-visual" aria-hidden="true">
           <Schematic key={index} areas={step.areas} labels={step.labels} />
           <div className="tour-keys">
-            {step.keys.map(([k, what]) => <div key={k}><kbd>{k}</kbd><span>{what}</span></div>)}
+            {step.keys.map(([k, what]) => <div key={k}><kbd>{kbd(k)}</kbd><span>{what}</span></div>)}
           </div>
         </div>
         <div className="tour-content">
@@ -128,7 +129,7 @@ export const Onboarding: FC<{ onClose: () => void; onTutorial: () => void }> = (
               {steps.map((s, i) => <button key={s.title} aria-label={s.title} aria-current={i === index ? 'step' : undefined} onClick={() => setIndex(i)} />)}
             </div>
             <button disabled={index === 0} onClick={() => setIndex(i => i - 1)} aria-label="Previous step"><ArrowLeft size={17} /></button>
-            {last && <button onClick={onClose}>Explore on my own</button>}
+            {last && <button onClick={onClose}>Just explore</button>}
             <button className="primary" onClick={() => last ? onTutorial() : setIndex(i => i + 1)}>
               {last ? 'Make my first shot' : 'Next'}<ArrowRight size={16} />
             </button>

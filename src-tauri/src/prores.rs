@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use crate::capture::locate_tool;
+use crate::tool_install::locate_tool;
 
 /// Whether FFmpeg is available for MOV export.
 #[tauri::command]

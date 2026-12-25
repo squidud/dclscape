@@ -4,6 +4,7 @@ import { getState } from '../state/store'
 import { runtime } from '../state/runtime'
 import { readPose } from '../lib/geo'
 import { cameraKeyTimes } from './RightPanel'
+import { kbd } from '../lib/keys'
 
 // First-shot tutorial: lights up the real control for each step and waits
 // until the user has done it (watching the project state), then moves on.
@@ -68,7 +69,7 @@ const steps: Step[] = [
   },
   {
     title: 'Render it',
-    body: 'Click Export (Ctrl M). Pick a format and quality in the dialog, choose where to save it, and render. Exports wait for full map detail on every frame.',
+    body: kbd('Click Export (Ctrl M). Pick a format and quality in the dialog, choose where to save it, and render. Exports wait for full map detail on every frame.'),
     target: '.topbar button.primary',
     done: () => getState().ui.exportOpen,
   },

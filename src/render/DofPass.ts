@@ -496,7 +496,7 @@ export class DofPass extends Pass {
   private spriteGeo: InstancedBufferGeometry
   private w = 1
   // 1-px readback of the rendered depth, for focus picking (autofocus and
-  // click-to-focus see birds, aircraft, cars and splats, not just the tiles)
+  // click-to-focus see birds, aircraft and cars, not just the tiles)
   private pickTarget = new WebGLRenderTarget(1, 1, { type: FloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter })
   private pickMat = mat(/* glsl */ `
 uniform sampler2D depthBuffer;

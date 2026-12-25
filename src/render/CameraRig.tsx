@@ -142,7 +142,7 @@ export const CameraRig: FC = () => {
     const blur = (): void => keys.clear()
     const move = (e: MouseEvent): void => { if (document.pointerLockElement === el) addMouse(e.movementX, e.movementY) }
     const click = (e: MouseEvent): void => {
-      if (e.altKey || e.ctrlKey || getState().ui.focusPick || getState().ui.placeSplat || getState().ui.placeLife != null || performance.now() < runtime.ignoreClickUntil) return
+      if (e.altKey || e.ctrlKey || e.metaKey || getState().ui.focusPick || getState().ui.placeLife != null || performance.now() < runtime.ignoreClickUntil) return
       if (getState().ui.viewMode !== 'orbit' && document.pointerLockElement !== el) void el.requestPointerLock?.()
     }
     // mouse wheel while flying: zoom lenses zoom (like a zoom rocker); with a
@@ -153,7 +153,7 @@ export const CameraRig: FC = () => {
       if (st.ui.viewMode === 'orbit') return
       e.preventDefault()
       const lens = getLens(st.project.lensId, st.project.customLenses)
-      if (lens.focalMax > lens.focalMin && !e.ctrlKey) {
+      if (lens.focalMax > lens.focalMin && !e.ctrlKey && !e.metaKey) {
         // geometric steps feel even across the range; trackpads send small deltas
         const notches = Math.max(-4, Math.min(4, -e.deltaY / 100))
         const f = Math.min(lens.focalMax, Math.max(lens.focalMin, (st.project.values.focal ?? lens.focalMin) * Math.pow(1.07, notches)))
@@ -333,7 +333,7 @@ export const CameraRig: FC = () => {
       } else if (runtime.frameCounter % 6 === 0) {
         // the AF point is in frame coordinates: through the lens to the camera's
         const af = viewNdc(...(project.afPoint ?? [0, 0]) as [number, number])
-        // the rendered depth sees birds, aircraft, vehicles and splats too;
+        // the rendered depth sees birds, aircraft and vehicles too;
         // the tile raycast is the fallback before the first frame
         const set = (d: number): void => { runtime.centerDepth = Math.min(1e5, d) }
         const picked = runtime.exportMode ? runtime.pickDistance(af.x, af.y) : null

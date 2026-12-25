@@ -228,7 +228,7 @@ export function startPlacing(kind: LifeKind, id: number | null = null): void {
   lifeDraft.cur = null
   drag = null
   heightOverride = null
-  getState().setUI({ placeLife: kind, placeLifeId: id, focusPick: false, placeSplat: false })
+  getState().setUI({ placeLife: kind, placeLifeId: id, focusPick: false, })
 }
 
 export function cancelPlacing(): void {

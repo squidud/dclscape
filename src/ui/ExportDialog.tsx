@@ -114,10 +114,16 @@ export const ExportDialog: FC = () => {
   }
 
   const running = progress != null
+  useEffect(() => {
+    if (running) return // (a render is stopped with its own button)
+    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape' && document.querySelector('.ctx-menu, .modal.confirm') == null) setUI({ exportOpen: false }) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [running, setUI])
   const isMp4 = format === 'mp4' || format === 'mp4-log'
   return (
     <div className="modal-bg">
-      <div className="modal export">
+      <div className="modal export" role="dialog" aria-modal="true" aria-label="Render and export">
         <header>
           <h2>Render & Export</h2>
           {!running && <Segmented value={still ? 'still' : 'video'} onChange={m => { const s = m === 'still'; setStill(s); setFormat(s ? 'png8' : 'mp4') }} options={[{ value: 'video', label: 'Video / sequence' }, { value: 'still', label: 'Still image' }]} />}

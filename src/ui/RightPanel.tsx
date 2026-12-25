@@ -1,6 +1,6 @@
 import { LiquidDrop } from './Liquid'
 import { Bird, Box, ChevronDown, ChevronRight, Circle, Copy, Eye, EyeOff, Move, Plane, Square, Tag, Trash2 } from 'lucide-react'
-import { fmtFocus, fmtHeight, useSettings } from '../state/settings'
+import { fmtDist, fmtDistance, fmtFocus, fmtHeight, fmtTopSpeed, useSettings } from '../state/settings'
 import { placedLifeMenu, removePlacedLife } from './menus'
 import { useEffect, useState, type FC } from 'react'
 
@@ -15,7 +15,7 @@ import { formatShutter } from '../lib/exposure'
 /** defaults that double-clicking a slider restores */
 const DEF = defaultProject()
 import { geoToECEF, readPose } from '../lib/geo'
-import { dofLimits, fmtDist } from '../lib/optics'
+import { dofLimits } from '../lib/optics'
 import { Vector3 } from 'three'
 import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { CameraThumb, LensThumb } from './LensModel'
@@ -27,6 +27,7 @@ import { groundStatus } from '../render/GroundTraffic'
 import { snowVisibilityM } from '../render/PrecipPass'
 import { captureWireframe, duplicateAnnotation, removeAnnotation, updateAnnotation } from './annotationActions'
 import { LABEL_PRESETS, outlineLook, type Annotation, type AnnotationAnim, type AnnotationStyle, type OutlineLook } from '../render/annotations'
+import { kbd } from '../lib/keys'
 
 export function useRuntime(): typeof runtime {
   const [, force] = useState(0)
@@ -139,7 +140,7 @@ const DofBar: FC = () => {
         <div className="dof-focus" style={{ left: `${x(rt.autoFocus)}%` }} />
         <div className="dof-hyper" style={{ left: `${x(d.hyper)}%` }} />
       </div>
-      <div className="dof-scale"><span>0.3 m</span><span>3 m</span><span>30 m</span><span>300 m</span><span>∞</span></div>
+      <div className="dof-scale">{[0.3, 3, 30, 300, Infinity].map(m => <span key={m}>{fmtDist(m)}</span>)}</div>
       <p className="hint">Sharp from <b>{fmtDist(d.near)}</b> to <b>{fmtDist(d.far)}</b> · hyperfocal {fmtDist(d.hyper)}</p>
     </div>
   )
@@ -193,7 +194,7 @@ const CameraTab: FC = () => {
           { value: 'manual', label: 'MF', title: 'Manual focus distance (keyframeable pulls)' },
           { value: 'infinity', label: '∞' },
         ]} />
-        <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => fmtFocus(v)} hint="Turning the focus ring switches to manual focus. Press F (or the Focus tool) and click the view to focus on a point; Ctrl+click works any time." onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
+        <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => fmtFocus(v)} hint={kbd('Turning the focus ring switches to manual focus. Press F (or the Focus tool) and click the view to focus on a point; Ctrl+click works any time.')} onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
         <div className="btn-row">
           <button className={focusPick ? 'on' : ''} onClick={() => getState().setUI({ focusPick: !focusPick })}>{focusPick ? 'Click the view…' : 'Pick focus (F)'}</button>
           <button onClick={() => focusOnSubject()} title="Pull focus to the target subject">Focus on subject</button>
@@ -255,7 +256,7 @@ const LensTab: FC = () => {
       <Section title="Quick Adjust">
         <ParamRow id="focal" min={lens.focalMin} max={Math.max(lens.focalMax, lens.focalMin + 0.1)} step={0.1} log format={v => `${v.toFixed(1)}mm`} disabled={lens.focalMax <= lens.focalMin} />
         <ParamRow id="tstop" min={lens.tStopMin} max={Math.max(lens.tStopMax, lens.tStopMin + 0.01)} log step={0.1} format={v => `T${v.toFixed(1)}`} disabled={lens.tStopMax <= lens.tStopMin} hint={lens.tStopMax <= lens.tStopMin ? `Fixed-aperture lens (T${lens.tStopMin})` : undefined} onEdit={takeAperture} />
-        <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => fmtFocus(v)} hint="Turning the focus ring switches to manual focus. Ctrl+click the view to focus on a point." onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
+        <ParamRow id="focus" min={lens.minFocus} max={20000} log step={0.01} format={v => fmtFocus(v)} hint={kbd('Turning the focus ring switches to manual focus. Ctrl+click the view to focus on a point.')} onEdit={() => { if (getState().project.focusMode !== 'manual') getState().set(() => ({ focusMode: 'manual' }), false) }} />
       </Section>
       {(lens.tiltMax != null || lens.shiftMax != null) && (
         <Section title="Tilt & Shift">
@@ -290,7 +291,7 @@ const PlatformControls: FC = () => {
       <Section title="Platform & Motion">
         <Row label="Platform" hint="What carries the camera. Sets top speeds, how stable the gimbal is and the character of the shake."><Select value={p.rigId} onChange={rigId => set(() => ({ rigId }))} options={RIGS.map(r => ({ value: r.id, label: r.name }))} /></Row>
         <p className="hint mono">
-          {rig.speeds[1]} m/s normal · {rig.speeds[2]} m/s sport · {rig.stabilisation >= 0.9 ? '3-axis gimbal' : rig.stabilisation > 0.3 ? 'partial stabilisation' : 'hard-mounted camera'}{rig.uptilt > 0 ? ` · ${rig.uptilt}° uptilt` : ''}
+          {fmtTopSpeed(rig.speeds[1])} normal · {fmtTopSpeed(rig.speeds[2])} sport · {rig.stabilisation >= 0.9 ? '3-axis gimbal' : rig.stabilisation > 0.3 ? 'partial stabilisation' : 'hard-mounted camera'}{rig.uptilt > 0 ? ` · ${rig.uptilt}° uptilt` : ''}
         </p>
         <ParamRow id="shake" label="Mount motion" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <details className="advanced-motion"><summary>Fine-tune the shake</summary>
@@ -315,7 +316,7 @@ const MotionTab: FC = () => {
           <button className={ui.viewMode === 'fpv' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'fpv' })}>First person</button>
           <button className={ui.viewMode === 'orbit' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'orbit' })}>Orbit set-up</button>
         </div>
-        <Row label="Fly speed" hint="Navigation multiplier on speed, climb and descent. Mouse wheel (Ctrl+wheel with a zoom lens, where the wheel zooms) or [ ] while flying.">
+        <Row label="Fly speed" hint={kbd('Navigation multiplier on speed, climb and descent. Mouse wheel (Ctrl+wheel with a zoom lens, where the wheel zooms) or [ ] while flying.')}>
           <Slider value={p.flySpeed ?? 1} reset={1} min={0.1} max={20} log step={0.01} format={x => `×${x < 1 ? x.toFixed(2) : x.toFixed(1)}`} onChange={x => set(() => ({ flySpeed: x }), false)} />
         </Row>
         <Row label="Record flight" hint="Plays the timeline and records what you fly as keyframes (R)">
@@ -394,7 +395,7 @@ const EnvironmentTab: FC = () => {
         <ParamRow id="fog" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <ParamRow id="rain" step={0.01} format={v => `${Math.round(v * 100)}%`} />
         <ParamRow id="snow" step={0.01} format={v => `${Math.round(v * 100)}%`} />
-        <ParamRow id="snowVis" log step={0.01} format={v => { const amt = snow ?? p.values.snow ?? 0; if (amt <= 0) return 'No snowfall'; const m = snowVisibilityM(amt, v); return `${m >= 1000 ? `${(m / 1000).toFixed(m < 10000 ? 1 : 0)} km` : `${Math.round(m / 10) * 10} m`}${v <= 1.01 && v >= 0.99 ? ' · natural' : ''}` }} disabled={(p.values.snow ?? 0) <= 0 && !((snow ?? 0) > 0)} hint="How far you can see through the falling snow, at the current snowfall. 1x is how weather reports grade snow (heavy snow: about 400 m). Higher thins the haze the snow puts over the frame; the flakes near the camera stay as they are" />
+        <ParamRow id="snowVis" log step={0.01} format={v => { const amt = snow ?? p.values.snow ?? 0; if (amt <= 0) return 'No snowfall'; const m = snowVisibilityM(amt, v); return `${fmtDistance(m >= 1000 ? m : Math.round(m / 10) * 10)}${v <= 1.01 && v >= 0.99 ? ' · natural' : ''}` }} disabled={(p.values.snow ?? 0) <= 0 && !((snow ?? 0) > 0)} hint="How far you can see through the falling snow, at the current snowfall. 1x is how weather reports grade snow (heavy snow: about 400 m). Higher thins the haze the snow puts over the frame; the flakes near the camera stay as they are" />
         <ParamRow id="snowFlakes" step={0.01} format={v => v < 0.01 ? 'None' : v <= 1.01 && v >= 0.99 ? 'Natural' : `${v.toFixed(2)}×`} disabled={(p.values.snow ?? 0) <= 0 && !((snow ?? 0) > 0)} hint="How many snowflakes are drawn near the camera. 1x is their real number for the snowfall; the haze is set by Snow visibility" />
         <ParamRow id="snowCover" step={0.01} format={v => v === 0 ? 'None' : v < 0.25 ? `Dusting · ${Math.round(v * 100)}%` : v < 0.6 ? `Covered · ${Math.round(v * 100)}%` : `Deep · ${Math.round(v * 100)}%`} />
         <ParamRow id="lightning" step={0.01} format={v => v === 0 ? 'Off' : `${Math.round(v * 100)}% · ~${Math.max(1, Math.round(60 * Math.pow(v, 1.5) * 0.5))}/min`} />
@@ -450,6 +451,7 @@ const OutputTab: FC = () => {
 }
 
 export const RightPanel: FC = () => {
+  useSettings(s => s.units) // the readouts below follow it
   const tab = useStore(s => s.ui.rightTab)
   const setUI = useStore(s => s.setUI)
   const tabs = [['camera', 'Camera'], ['lens', 'Lens'], ['motion', 'Flight'], ['environment', 'Simulation'], ['output', 'Output']] as const

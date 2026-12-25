@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 use tauri::Manager;
-mod capture;
 mod tool_install;
 mod engine;
 mod links;
@@ -326,12 +325,10 @@ pub fn run() {
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_process::init())
-    .manage(capture::CaptureJobs::default())
-    .manage(tool_install::ToolInstall::default())
     .manage(engine::Engine::default())
-    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::install_ffmpeg, tool_install::cancel_tool_install, prores::ffmpeg_available, prores::encode_prores, tool_install::has_homebrew, tool_install::install_homebrew, engine::engine_start, links::open_link])
+    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, tool_install::install_ffmpeg, prores::ffmpeg_available, prores::encode_prores, engine::engine_start, links::open_link])
     .setup(|app| {
-      capture::init_tools_dir(app.handle());
+      tool_install::init_tools_dir(app.handle());
       #[cfg(windows)]
       for w in app.webview_windows().values() {
         reload_on_renderer_crash(w);

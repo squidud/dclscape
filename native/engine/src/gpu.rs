@@ -333,6 +333,14 @@ struct Targets {
     readback: wgpu::Buffer,
 }
 
+/// A tile didn't fit on the graphics card, not even after most others were dropped.
+#[derive(Debug)]
+pub struct CardFull;
+impl std::fmt::Display for CardFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("The graphics card ran out of memory") }
+}
+impl std::error::Error for CardFull {}
+
 pub struct Gpu {
     /// kept for generate_report (wgpu's own resource counts)
     instance: wgpu::Instance,
@@ -847,7 +855,7 @@ impl Gpu {
 
     /// upload a decoded tile; each image from `need[i]` (a level of its full chain) down. The
     /// images' texels are added to `fills`: `fill` them before anything is drawn or dropped.
-    pub fn upload<'a>(&mut self, node: u32, d: &std::sync::Arc<Decoded>, chains: &[Option<&'a MipChain>], need: &[u32], fills: &mut Vec<Fill<'a>>) {
+    pub fn upload<'a>(&mut self, node: u32, d: &std::sync::Arc<Decoded>, chains: &[Option<&'a MipChain>], need: &[u32], fills: &mut Vec<Fill<'a>>) -> anyhow::Result<()> {
         for attempt in 0..4 {
             let (had, mark) = (fills.len(), self.arena.mark());
             self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -855,7 +863,7 @@ impl Gpu {
             self.upload_once(node, d, chains, need, fills);
             let v = pollster::block_on(self.device.pop_error_scope());
             let o = pollster::block_on(self.device.pop_error_scope());
-            let Some(e) = o.or(v) else { return };
+            let Some(e) = o.or(v) else { return Ok(()) };
             // the card is full after all: drop this tile, free the oldest quarter and try again
             // (the others get their texels first: some of them may go)
             fills.truncate(had);
@@ -871,7 +879,8 @@ impl Gpu {
             }
             self.flush();
         }
-        eprintln!("GPU out of memory: tile {node} left out of this frame");
+        // a frame with a hole in the city must not be saved: the job starts again at this frame with an empty card (main.rs)
+        Err(CardFull.into())
     }
 
     /// Copies the contents of many tiles in one go, through one buffer. (A write per buffer, texture
@@ -2034,7 +2043,7 @@ mod shader_tests {
             let t = std::time::Instant::now();
             for k in 0..8u32 {
                 let mut fills = Vec::new();
-                for (i, c) in chains.iter().enumerate() { g.upload(k * 256 + i as u32, &tile, &[Some(c)], &[0], &mut fills); }
+                for (i, c) in chains.iter().enumerate() { g.upload(k * 256 + i as u32, &tile, &[Some(c)], &[0], &mut fills).unwrap(); }
                 g.fill(&mut fills);
             }
             g.wait();

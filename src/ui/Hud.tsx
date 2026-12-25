@@ -1,6 +1,6 @@
 import { ArrivalTitle } from './ArrivalTitle'
 import { LiquidDrop, LiquidFill, useLinger } from './Liquid'
-import { fmtDistance, fmtHeight } from '../state/settings'
+import { fmtDist, fmtDistance, fmtHeight } from '../state/settings'
 import type { FC } from 'react'
 import { Raycaster, Vector2 } from 'three'
 
@@ -8,14 +8,13 @@ import { getState, useStore } from '../state/store'
 import { runtime } from '../state/runtime'
 import { getLens } from '../lib/lenses'
 import { getBody } from '../lib/bodies'
-import { dofLimits, fmtDist } from '../lib/optics'
+import { dofLimits } from '../lib/optics'
 import { formatShutter } from '../lib/exposure'
 import { ecefToGeo } from '../lib/geo'
 import { formatTimecode } from '../lib/timeline'
 import { useRuntime } from './RightPanel'
 import { useUi } from './live'
 import { getRig } from '../sim/rigs'
-import { placeSplatAt } from './LeftPanel'
 import { lifePointerDown } from './lifePlacement'
 import { LifeMarkers } from './LifeMarkers'
 import { groundStatus } from '../render/GroundTraffic'
@@ -31,18 +30,10 @@ const raycaster = new Raycaster()
 export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
   if ((e.target as Element).closest?.('.coverage-note') != null) return // a card over the picture, not the picture
   const st0 = getState()
-  if (st0.ui.placeSplat && e.button === 0 && runtime.tiles != null) {
-    const rect = e.currentTarget.getBoundingClientRect()
-    raycaster.setFromCamera(viewNdc(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1), runtime.camera ?? runtime.rig!)
-    const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]
-    e.stopPropagation(); e.preventDefault()
-    runtime.ignoreClickUntil = performance.now() + 800
-    if (hit != null) placeSplatAt(hit.point)
-    return
-  }
   if (lifePointerDown(e)) return
-  const tool = st0.ui.focusPick && e.button === 0 && !e.altKey && !e.ctrlKey
-  if ((!e.altKey && !e.ctrlKey && !tool) || runtime.rig == null) return
+  const mod = e.ctrlKey || e.metaKey // (on a Mac, Ctrl+click is the right button)
+  const tool = st0.ui.focusPick && e.button === 0 && !e.altKey && !mod
+  if ((!e.altKey && !mod && !tool) || runtime.rig == null) return
   const rect = e.currentTarget.getBoundingClientRect()
   // the AF point is kept in frame coordinates; picks go through the lens
   const fr = new Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1)
@@ -53,9 +44,9 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
     st0.setUI({ status: 'AF point moved — autofocus now tracks that spot' })
     return
   }
-  if ((e.ctrlKey && !e.altKey) || tool) {
-    // focus on whatever is drawn under the cursor (birds, aircraft, cars,
-    // splats as well as the tiles), falling back to a tile raycast
+  if ((mod && !e.altKey) || tool) {
+    // focus on whatever is drawn under the cursor (birds, aircraft and
+    // cars too, not just the tiles), falling back to a tile raycast
     let d = runtime.pickDistance(ndc.x, ndc.y)
     if (d == null && runtime.tiles != null) {
       raycaster.setFromCamera(ndc, runtime.camera ?? runtime.rig)
@@ -127,8 +118,7 @@ export const Hud: FC = () => {
       {p.focusMode === 'auto' && !ui.playing && !ui.exporting && <div className={`af-box${ui.focusPick ? ' live' : ''}`} style={{ left: `${(af[0] * 0.5 + 0.5) * 100}%`, top: `${(0.5 - af[1] * 0.5) * 100}%` }} />}
       {!ui.exporting && <LifeMarkers />}
       {ui.placeLife != null && <div className="focus-tool-hint">{ui.placeLifeId != null ? 'Moving' : 'Placing'} {ui.placeLife === 'birds' ? 'a flock' : 'an aircraft'}{ui.placeLifeId == null ? ' · Shift-click to place more' : ''} · Esc to cancel</div>}
-      {ui.placeSplat && <div className="focus-tool-hint">Click the map to place the splat · Esc to cancel</div>}
-      {ui.focusPick && !ui.placeSplat && <div className="focus-tool-hint">Focus tool · click to {p.focusMode === 'auto' ? 'move the AF point' : 'pull focus to a point'} · F or Esc to exit</div>}
+      {ui.focusPick && <div className="focus-tool-hint">Focus tool · click to {p.focusMode === 'auto' ? 'move the AF point' : 'pull focus to a point'} · F or Esc to exit</div>}
       {p.showGuides === 'thirds' && <div className="guide thirds" />}
       {p.showGuides === 'center' && <div className="guide center" />}
       {p.showGuides === 'safe' && <div className="guide safe"><div /></div>}
@@ -142,7 +132,7 @@ export const Hud: FC = () => {
       {needsKey && (
         <div className="hud-empty">
           <h2>Connect a world source</h2>
-          <p>Paste a Google Maps Platform key (Map Tiles API enabled) in <b>Source</b> on the left to stream photorealistic 3D cities and terrain — or load your own 3D Tiles or Gaussian splat.</p>
+          <p>Paste a Google Maps Platform key (Map Tiles API enabled) in <b>Source</b> on the left to stream photorealistic 3D cities and terrain — or load your own 3D Tiles.</p>
           <button className="primary" onClick={() => getState().setUI({ leftTab: 'source' })}>Open Source panel</button>
         </div>
       )}

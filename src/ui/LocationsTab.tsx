@@ -17,6 +17,7 @@ import { openContextMenu, type MenuEntry } from './ContextMenu'
 import { Toggle } from './controls'
 import { goToLocation, goToPlace } from './goTo'
 import { LiquidDrop } from './Liquid'
+import { kbd } from '../lib/keys'
 
 const THEMES: { id: 'all' | Theme; label: string }[] = [
   { id: 'all', label: 'All' }, { id: 'skyline', label: 'Skylines' }, { id: 'landmark', label: 'Landmarks' },
@@ -293,7 +294,7 @@ export const LocationsTab: FC = () => {
         <input ref={input} aria-label="Search locations" placeholder="Place, address or lat, lon" value={q} onChange={e => { setQ(e.target.value); setHi(0); hide(0) }} onKeyDown={onKey} spellCheck={false} autoFocus />
         {busy ? <LiquidDrop className="search-drop" />
           : q !== '' ? <button type="button" className="search-clear" aria-label="Clear" title="Clear (Esc)" onClick={() => { setQ(''); setHi(0); input.current?.focus() }}><X size={13} /></button>
-          : <kbd className="search-key">Ctrl F</kbd>}
+          : <kbd className="search-key">{kbd('Ctrl F')}</kbd>}
       </form>
 
       {area != null && (

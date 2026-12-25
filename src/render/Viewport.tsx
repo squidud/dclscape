@@ -108,7 +108,7 @@ export const Viewport: FC<{ children?: React.ReactNode }> = ({ children }) => {
   const [box, setBox] = useState({ w: 800, h: 450 })
   const [made, setMade] = useState(false)
   const previewScale = useStore(s => s.ui.previewScale)
-  const picking = useStore(s => s.ui.focusPick || s.ui.placeSplat || s.ui.placeLife != null)
+  const picking = useStore(s => s.ui.focusPick || s.ui.placeLife != null)
   const dpr = Math.min(window.devicePixelRatio, 1.5) * previewScale
 
   useEffect(() => {
