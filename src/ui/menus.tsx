@@ -18,8 +18,7 @@ import type { PlacedLife } from '../sim/traffic'
 import { openContextMenu } from './ContextMenu'
 import { confirmDelete } from './confirm'
 import { cancelPlacing, placeLifeAt, startPlacing, typeLabel } from './lifePlacement'
-import { applyPreset, goToLocation } from './LeftPanel'
-import type { Location } from '../lib/locations'
+import { applyPreset } from './LeftPanel'
 import { keyCameraPose } from './RightPanel'
 import { addLabelAt, outlineBuildingAt } from './annotationActions'
 import { viewNdc } from '../render/AnnotationLayer'
@@ -264,12 +263,3 @@ export function presetMenu(e: Pt, preset: QuickPreset): void {
 }
 
 
-// ---- locations ------------------------------------------------------------------
-
-export function locationMenu(e: Pt, loc: Location): void {
-  const busy = getState().ui.exporting || getState().ui.recording
-  openContextMenu(e, [
-    { label: 'Go here', icon: MapPin, onSelect: () => goToLocation(loc) },
-    { label: 'Go here in a new shot', icon: CopyPlus, disabled: busy, onSelect: () => { addShot(false); goToLocation(loc) } },
-  ], loc.name)
-}

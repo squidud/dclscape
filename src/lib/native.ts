@@ -5,6 +5,13 @@
 
 export const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
+/** Shows a web page in the normal browser (the desktop app only allows the pages its credits point to). */
+export function openLink(url: string): void {
+  url = url.replace(/^http:/, 'https:')
+  if (!isTauri()) { window.open(url, '_blank', 'noreferrer'); return }
+  void import('@tauri-apps/api/core').then(({ invoke }) => invoke('open_link', { url })).catch(e => console.warn('Could not open the page', e))
+}
+
 export async function writeBytes(path: string, data: Blob | Uint8Array): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core')
   const size = data instanceof Blob ? data.size : data.byteLength

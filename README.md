@@ -8,9 +8,10 @@ Fly a virtual drone over photoreal 3D cities and landscapes, and render the shot
 
 - Real places from Google Photorealistic 3D Tiles, Cesium ion or any 3D Tiles URL.
 - Physical sky, sun, clouds, haze, rain, snow and lightning, set to any date and time.
-- Real camera bodies and lenses: exposure, depth of field, motion blur, lens flare, sensor noise.
+- Search any place on Earth, with photos, or pick from hand-picked ones.
+- Cameras and lenses modelled on real ones: exposure, depth of field, motion blur, lens flare, sensor noise.
 - Keyframed camera moves, flight presets, birds, aircraft, road traffic and trains.
-- Night cities: street lights, lit windows found in each building's own photo, reflective glass towers and live water.
+- Night cities: street lights, headlights on the road, lights behind each building's own windows, glass that reflects the city around it, and live water.
 - Labels and building outlines (box or the building's own wireframe) pinned to the place, burned in or as a separate pass, with 2D track data for compositing.
 - Export MP4, PNG or EXR, including camera log formats (S-Log3, LogC3, V-Log, Apple Log, ACEScct) for grading, rendered by a native GPU engine that ships with the app.
 
@@ -47,11 +48,11 @@ Each shot streams many tiles, so keep an eye on your monthly usage under **Usage
 
 | Area | What it's for |
 | --- | --- |
-| Left panel | **Presets** (camera moves), **Locations** (search any place), **Splats**, **Source** (map provider and key) |
+| Left panel | **Presets** (camera moves), **Locations** (search and browse places), **Splats**, **Source** (map provider and key) |
 | Viewport | The live camera view. Right-click for quick actions. |
-| Right panel | **Camera**, **Lens**, **Flight**, **Simulation** (time, weather, birds, traffic), **Output** |
+| Right panel | **Camera**, **Lens** (each with its library), **Flight**, **Simulation** (time, weather, building glass, birds, traffic), **Output** |
 | Timeline | Playhead, keyframes and the flight path |
-| Top bar | Project & Shots, Save, Undo/Redo, Settings, Render still, Export |
+| Top bar | Project & Shots, the place (click it to go somewhere else), Save, Undo/Redo, Settings, Render still, Export |
 
 Right-click the view to place things, set focus or the subject, key the camera and more.
 
@@ -59,11 +60,21 @@ Right-click the view to place things, set focus or the subject, key the camera a
 
 ### Make a shot
 
-1. **Locations:** search for a place and jump there.
+1. **Locations:** press Ctrl+F and search for a place, or click a photo to go there.
 2. **Fly:** click the viewport to take control, then move with the keys below. Press Esc to let go.
-3. **Key it:** move the playhead, frame the shot and press **K**. Repeat. Or pick a move from **Presets**.
+3. **Key it:** move the playhead, frame the shot and press **K**. Repeat. Or pick a move from **Presets**. Drag a key's handles in **Curves** to shape how the camera eases through it.
 4. **Look:** set time of day and weather in **Simulation**, and camera and lens in **Camera** and **Lens**.
 5. **Render:** **Export** for the whole shot, or **Render still** for one frame.
+
+### Finding places
+
+- Type a landmark, a city, a street address or `lat, lon`. Use the arrow keys and Enter, or click.
+- Point at a place to see a larger photo and a short description. From there you can also save it or open it in a new shot.
+- **Save this view** keeps the exact camera position under **Saved**. Recent places and sights near the camera are listed too.
+- **Surprise me** goes to a hand-picked place at random.
+- A notice tells you when a place has no 3D buildings on the map.
+
+What you type is sent to [Photon](https://photon.komoot.io), [Wikipedia](https://www.wikipedia.org) and, for street addresses, [Nominatim](https://nominatim.org). Sights near the camera and photos close to an address also come from Wikipedia, which gets the coordinates. Saved and recent places stay on your computer. Photos are from [Wikimedia Commons](https://commons.wikimedia.org); each one shows its photographer and licence.
 
 ### Flying
 
@@ -95,6 +106,7 @@ Use **Orbit** in the viewport toolbar to look around a subject with the mouse in
 
 | Key | Action |
 | --- | --- |
+| Ctrl+F | Find a place |
 | Space | Play / pause |
 | K | Key the camera at the playhead |
 | F | Focus tool: click to focus |
@@ -120,6 +132,10 @@ Right-click the view: **Add label here** or **Outline this building**. They stay
 ### Rendering
 
 **Export** renders with the **native engine** by default: a separate GPU program that ships with the app, renders the map at full detail at any size and is much faster than the viewport after the first frame. The first frame downloads the map tiles it needs, so it takes longest. **Settings → Native render engine** sets how much memory and GPU memory a render may use. Choose **Browser** as the renderer if the engine has a problem.
+
+You choose the file before the render starts, and the video is written as it goes. If you cancel, or the render crashes, you keep a playable video of the frames finished so far, named `.partial`. **Video quality** sets how much an MP4 is compressed: High files are clearly smaller than Best, with little visible loss.
+
+**Fast** in the viewport toolbar is for smooth playback. It leaves out some effects, and cars and trains; renders always have them.
 
 ### Projects
 

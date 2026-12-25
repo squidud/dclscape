@@ -466,20 +466,25 @@ function logRequest(): void {
   log.push(Date.now())
   try { localStorage.setItem(LOG_KEY, JSON.stringify(log)) } catch { /* storage unavailable */ }
 }
+/** when each server was last asked, since the app started */
+const asked = new Map<string, number>()
 let queue: Promise<unknown> = Promise.resolve()
 const sleep = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
   const t = setTimeout(resolve, ms)
-  signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')) }, { once: true })
+  signal?.addEventListener('abort', () => { clearTimeout(t); reject((signal.reason as Error | undefined) ?? new DOMException('Aborted', 'AbortError')) }, { once: true })
 })
 /** wait for this request's turn under the budget; throws once today's budget is spent */
-async function requestSlot(signal?: AbortSignal): Promise<void> {
+async function requestSlot(url: string, signal?: AbortSignal): Promise<void> {
   const log = requestLog()
   if (log.length >= DAILY_MAX) {
     const wait = log[0] + 86400000 - Date.now()
     throw new BudgetError(`Paused OpenStreetMap downloads: ${log.length} requests in the last 24 hours (the servers ban connections that ask more). Areas already loaded still work.`, 'rate', wait)
   }
-  const last = log[log.length - 1] ?? 0
+  // The gap is between requests to one server. Going on to the next server after one failed used to wait it out
+  // too: with all four down it took half a minute to say so. (Right after a start any of them may have been asked.)
+  const last = asked.get(url) ?? (asked.size > 0 ? 0 : log[log.length - 1] ?? 0)
   if (Date.now() - last < REQUEST_GAP) await sleep(REQUEST_GAP - (Date.now() - last), signal)
+  asked.set(url, Date.now())
   logRequest()
 }
 
@@ -629,16 +634,20 @@ async function overpassNow(q: string, signal?: AbortSignal): Promise<{ elements:
   const now = Date.now()
   const order = [...ENDPOINTS].sort((a, b) => (restUntil.get(a) ?? 0) - (restUntil.get(b) ?? 0))
   let lastErr: OsmError | null = null
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new OsmError('No internet connection', 'offline', 0)
   for (const url of order) {
+    // (out of time: the ones left would not be asked at all)
+    if (signal?.aborted === true && lastErr != null) break
     const rest = restUntil.get(url) ?? 0
     if (rest > now) { lastErr ??= new OsmError('OpenStreetMap servers are overloaded', 'busy', rest - now); continue }
     try {
-      await requestSlot(signal)
+      await requestSlot(url, signal)
       let res: Response
       try {
         res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal })
       } catch (e) {
         if ((e as Error).name === 'AbortError') throw e
+        if ((e as Error).name === 'TimeoutError') throw new OsmError('OpenStreetMap did not answer in time', 'busy', 0)
         throw new OsmError('Could not reach OpenStreetMap (offline?)', 'offline', 0)
       }
       if (res.status === 429) throw new OsmError('OpenStreetMap is rate-limiting this connection', 'rate', retryAfter(res))
@@ -659,7 +668,7 @@ async function overpassNow(q: string, signal?: AbortSignal): Promise<{ elements:
       return { elements: json.elements, text }
     } catch (e) {
       if ((e as Error).name === 'AbortError' || e instanceof BudgetError) throw e
-      const err = e instanceof OsmError ? e : new OsmError((e as Error).message ?? String(e), 'other', 0)
+      const err = e instanceof OsmError ? e : (e as Error).name === 'TimeoutError' ? new OsmError('OpenStreetMap did not answer in time', 'other', 0) : new OsmError((e as Error).message ?? String(e), 'other', 0)
       // a busy or limiting server rests at least 2 minutes (or as long as it asked)
       if (err.kind === 'busy' || err.kind === 'rate') restServer(url, Math.max(120000, err.retryAfterMs))
       // keep the most telling error: rate limit > busy > the rest

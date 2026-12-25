@@ -1,11 +1,11 @@
 import { useFrame, useThree } from '@react-three/fiber'
 import { EffectComposer } from '@react-three/postprocessing'
-import { AerialPerspective, LightingMask } from '@takram/three-atmosphere/r3f'
+import { AerialPerspective, AtmosphereContext, LightingMask } from '@takram/three-atmosphere/r3f'
 import type { CloudsEffect } from '@takram/three-clouds'
 import { Clouds } from '@takram/three-clouds/r3f'
 import { EffectMaterial, EffectPass, NormalPass, type EffectComposer as EffectComposerImpl } from 'postprocessing'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FC, type RefObject } from 'react'
-import { FloatType, HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Uniform, Vector3, Vector4, type PerspectiveCamera, type Texture, type WebGLRenderTarget } from 'three'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FC, type RefObject } from 'react'
+import { FloatType, HalfFloatType, Matrix3, Matrix4, MeshBasicMaterial, MeshNormalMaterial, ShaderMaterial, Uniform, Vector3, Vector4, type Camera, type PerspectiveCamera, type Scene, type Texture, type WebGLRenderer, type WebGLRenderTarget } from 'three'
 
 import { CameraPass } from './CameraPass'
 import { DofPass } from './DofPass'
@@ -71,6 +71,33 @@ const CLOUD_TYPES: Record<string, { altitude: number; height: number; density: n
   cirrus: [{ altitude: 750, height: 650, density: 0.0 }, { altitude: 1000, height: 1200, density: 0.0 }, { altitude: 7000, height: 900, density: 0.006 }],
 }
 
+interface SkyEffect { name: string; overlay: unknown; shadow: unknown; shadowLength: unknown; update(gl: WebGLRenderer, input: unknown, dt?: number): void }
+
+/**
+ * Builds the programs of Fast mode, which has no clouds, for the sky and the water; three keeps them with their
+ * materials, so the switch finds them ready. The driver builds them beside the drawing: nothing waits here.
+ */
+function buildWithoutClouds(composer: EffectComposerImpl, gl: WebGLRenderer, water: WaterEffect): void {
+  interface P { effects?: { name: string }[]; scene: Scene; camera: Camera }
+  const passes = composer.passes as unknown as P[], target = gl.getRenderTarget()
+  const skyPass = passes.find(p => p.effects?.some(e => e.name === 'AerialPerspectiveEffect') === true), waterPass = passes.find(p => p.effects?.includes(water) === true)
+  const sky = skyPass?.effects?.find(e => e.name === 'AerialPerspectiveEffect') as unknown as SkyEffect | undefined
+  if (skyPass == null || sky == null) return
+  const { overlay, shadow, shadowLength } = sky, back = water.withoutClouds()
+  sky.overlay = sky.shadow = sky.shadowLength = null
+  sky.update(gl, null, 0)
+  gl.setRenderTarget(composer.inputBuffer)
+  try {
+    gl.compile(skyPass.scene, skyPass.camera)
+    if (waterPass != null) gl.compile(waterPass.scene, waterPass.camera)
+  } finally {
+    gl.setRenderTarget(target)
+    sky.overlay = overlay; sky.shadow = shadow; sky.shadowLength = shadowLength
+    sky.update(gl, null, 0)
+    back()
+  }
+}
+
 export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection }) => {
   const camera = useThree(s => s.camera) as PerspectiveCamera
   const exporting = useStore(s => s.ui.exporting)
@@ -78,6 +105,12 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const cloudsQuality = exporting ? runtime.exportClouds : 'high'
   const debugView = previewMode === 'unlit' || previewMode === 'normals' || previewMode === 'depth' || previewMode === 'wire'
   const showClouds = previewMode === 'final'
+  // Once there, the clouds stay in the chain in Fast mode, switched off: taking them out built the whole chain and
+  // its programs again at every switch, which took seconds.
+  const [cloudsKept, setCloudsKept] = useState(showClouds)
+  if (showClouds && !cloudsKept) setCloudsKept(true)
+  const cloudsOn = useRef(showClouds)
+  cloudsOn.current = showClouds
   const scene = useThree(s => s.scene)
   const cloudType = useStore(s => s.project.cloudType)
   const [clouds, setClouds] = useState<CloudsEffect | null>(null)
@@ -87,10 +120,19 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   useEffect(() => {
     if (clouds == null) return
     const update = clouds.update.bind(clouds)
-    clouds.update = (...args: Parameters<CloudsEffect['update']>) => { if (!(runtime.exportMode && runtime.exportSettling)) update(...args) }
+    clouds.update = (...args: Parameters<CloudsEffect['update']>) => { if (cloudsOn.current && !(runtime.exportMode && runtime.exportSettling)) update(...args) }
     return () => { clouds.update = update }
   }, [clouds])
+  // switched off, the atmosphere draws without them
+  const layers = useContext(AtmosphereContext).transientStates
+  useLayoutEffect(() => {
+    if (clouds == null || layers == null) return
+    layers.overlay = showClouds ? clouds.atmosphereOverlay : null
+    layers.shadow = showClouds ? clouds.atmosphereShadow : null
+    layers.shadowLength = showClouds ? clouds.atmosphereShadowLength : null
+  }, [clouds, layers, showClouds])
   const composerRef = useRef<EffectComposerImpl>(null)
+  const fastBuilt = useRef<EffectComposerImpl>(null), settled = useRef(0)
 
   const dof = useMemo(() => new DofPass(camera), [camera])
   const camPass = useMemo(() => new CameraPass(), [])
@@ -202,12 +244,16 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     const composer = composerRef.current
     if (composer != null) {
       // the first pictures wait until everything they are made of is there and built
-      cloudsIn.current = !showClouds || clouds != null
+      cloudsIn.current = !cloudsKept || clouds != null
       buildFirst(composer, gl, scene,
         () => cloudsIn.current && glassTried.current && (runtime.glass == null || composer.passes.some(p => p === (runtime.glass as unknown))),
         () => composer.passes.filter(p => p === meter || p === dof || p === (runtime.glass as unknown)),
         c => { const g = runtime.glass as unknown as GlassMarksPass | null; if (g?.sky != null) g.mirror.render(gl, c, g.sky, new Matrix3()) })
       if (boot.state === 'done') pace(composer)
+      // the sky without clouds, built while nobody waits for it, so the first switch to Fast is quick too
+      if (boot.state === 'done' && showClouds && clouds != null && !runtime.exportMode && fastBuilt.current !== composer) {
+        if (++settled.current > 240) { fastBuilt.current = composer; buildWithoutClouds(composer, gl, water) }
+      }
       if (runtime.composer !== composer) {
         runtime.composer = composer
         const np = composer.passes.find(p => p instanceof NormalPass) as (NormalPass & { renderTarget: WebGLRenderTarget }) | undefined
@@ -520,7 +566,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       }
     }
     g.dispersion = 0.015 + lens.chromaticAberration * 0.05
-    g.cloudShadow = clouds?.atmosphereShadow ?? null
+    g.cloudShadow = showClouds ? clouds?.atmosphereShadow ?? null : null
     camera.getWorldPosition(g.cameraPos)
     g.veil = lens.veilingGlare * 0.02 * fl
     g.enabled = !debugView
@@ -677,7 +723,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         <LightingMask selectionLayer={LIGHTING_MASK_LAYER} />
         {!debugView && <primitive object={snowPass} />}
         {!debugView && <primitive object={unlitCopy} />}
-        {showClouds && <Clouds
+        {(cloudsKept && !debugView) && <Clouds
           ref={setClouds}
           qualityPreset={cloudsQuality}
           localWeatherTexture="/assets/clouds/local_weather.png"

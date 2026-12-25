@@ -36,7 +36,7 @@ type Step = {
 const steps: Step[] = [
   {
     title: 'Pick a place',
-    body: 'Search an address or click a landmark in Locations. The camera flies there; give the map a few seconds to sharpen.',
+    body: 'Search for a place or click a photo in Locations. The camera goes there; give the map a few seconds to sharpen.',
     target: '.panel.left',
     prep: () => getState().setUI({ leftTab: 'locations', viewMode: 'orbit' }),
     done: (a, b) => metres(a, b) > 400,
@@ -68,7 +68,7 @@ const steps: Step[] = [
   },
   {
     title: 'Render it',
-    body: 'Click Export (Ctrl M). Pick a format and quality in the dialog and render. Exports wait for full map detail on every frame.',
+    body: 'Click Export (Ctrl M). Pick a format and quality in the dialog, choose where to save it, and render. Exports wait for full map detail on every frame.',
     target: '.topbar button.primary',
     done: () => getState().ui.exportOpen,
   },

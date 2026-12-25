@@ -10,7 +10,7 @@ import { groundAlt } from '../render/terrain'
 import { currentProduction } from '../state/production'
 import { getState, useStore, type SplatPlacement } from '../state/store'
 import { runtime } from '../state/runtime'
-import { goToLocation } from './LeftPanel'
+import { goToLocation } from './goTo'
 import { Section } from './controls'
 
 interface Site { name: string; lon: number; lat: number }
@@ -111,7 +111,7 @@ export const CaptureSection: FC = () => {
     setMatches([])
     const alt = groundAlt(place.lon, place.lat) ?? getState().project.subject.alt
     const camera = offsetGeo(place.lon, place.lat, 0, -250)
-    goToLocation({ id: 'capture', name: place.name, region: '', subject: { ...place, alt },
+    goToLocation({ name: place.name, region: '', subject: { ...place, alt },
       pose: { ...camera, alt: alt + 140, heading: 0, pitch: -29 } })
   }
 

@@ -34,17 +34,19 @@ import { lightVisibilityM } from './PrecipPass'
 import { MAX_LIGHTS, skyTraffic } from './SkyTrafficPass'
 import { addBeam, headlights } from './HeadlightPass'
 import { cityNet, urbanDensity } from './CityLights'
-import { beginFrame, junctionsOf, laneCars, laneSim, type CarMotion } from '../sim/junctions'
+import { laneCars, trafficAt, trafficPending, turnPoint, type CarMotion, type LaneControl, type Turn } from '../sim/junctions'
 import { railPaintKind, roadModel, rollingStockModel, type Model } from './vehicleModels'
 
-const _motion: CarMotion = { s: 0, braking: false, k: 0, te: 0 }
-let _laneS = new Float64Array(512), _laneB = new Uint8Array(512), _laneK = new Int32Array(512), _laneGap = new Float64Array(512)
+const _motion: CarMotion = { s: 0, braking: false, type: 0, col: 0, id: {}, turn: null, sig: 0 }
+let _laneS = new Float64Array(512), _laneB = new Uint8Array(512), _laneT = new Uint8Array(512), _laneC = new Uint8Array(512), _laneSig = new Float64Array(512), _laneGap = new Float64Array(512)
+/** the turn a car is in, if any (then it stands at _laneSig along that) */
+const _laneTurn: (Turn | null)[] = []
 const _order: number[] = []
 function growLaneBuffers(): void {
   const n = _laneS.length * 2
-  const s = new Float64Array(n), b = new Uint8Array(n), k = new Int32Array(n)
-  s.set(_laneS); b.set(_laneB); k.set(_laneK)
-  _laneS = s; _laneB = b; _laneK = k; _laneGap = new Float64Array(n)
+  const s = new Float64Array(n), b = new Uint8Array(n), t = new Uint8Array(n), c = new Uint8Array(n), g = new Float64Array(n)
+  s.set(_laneS); b.set(_laneB); t.set(_laneT); c.set(_laneC); g.set(_laneSig)
+  _laneS = s; _laneB = b; _laneT = t; _laneC = c; _laneSig = g; _laneGap = new Float64Array(n)
 }
 
 const DEG = Math.PI / 180
@@ -1155,14 +1157,21 @@ export const GroundTraffic: FC = () => {
     const LH = CD_TO_UNITS
     if (dCars > 0.001) {
       const dens = Math.pow(dCars, 1.2)
-      const J = junctionsOf(n, seed)
       // junction lanes are simulated per density step (an animated density
       // re-simulates them only when it crosses a step)
       const dq = Math.round(dCars * 40) / 40
       const jamQ = (motor: boolean): number => (motor ? 1 - 0.55 * Math.pow(dq, 2.5) : 1 - 0.3 * Math.pow(dq, 2))
       const densQ = Math.pow(dq, 1.2)
-      beginFrame(J, `${dq}`)
-      for (const road of J.order) {
+      const flow = ({ lane, road, capacity }: LaneControl): { v: number; pres: number } => {
+        const vq = lane.speed * jamQ(road.cls === 'motorway' || road.cls === 'trunk'), presQ = densQ * road.weight
+        // the flow is thinned to what the junctions can serve
+        const lambda = (presQ * lane.off.length * vq) / lane.loop
+        return { v: vq, pres: lambda > 0.7 * capacity ? presQ * (0.7 * capacity) / lambda : presQ }
+      }
+      const J = trafficAt(n, seed, `${dq}`, t, flow, runtime.exportMode ? Infinity : 8)
+      // more cars on the way: look again next frame even if nothing else changes
+      if (trafficPending(n)) placed.current.key = []
+      if (J != null) for (const road of J.order) {
         if (road.maxX < camX - VIEW_ROAD || road.minX > camX + VIEW_ROAD || road.maxY < camY - VIEW_ROAD || road.minY > camY + VIEW_ROAD) continue
         const presence = dens * road.weight
         const motor = road.cls === 'motorway' || road.cls === 'trunk'
@@ -1183,18 +1192,13 @@ export const GroundTraffic: FC = () => {
               if (s < 0) s += lane.loop
               if (s > road.len) continue
               if (nCars >= _laneS.length) growLaneBuffers()
-              _laneS[nCars] = s; _laneB[nCars] = braking ? 1 : 0; _laneK[nCars] = k; nCars++
+              _laneS[nCars] = s; _laneB[nCars] = braking ? 1 : 0; _laneT[nCars] = lane.type[k]; _laneC[nCars] = lane.col[k]; _laneTurn[nCars] = null; nCars++
             }
           } else {
-            // through junctions: cars stop and queue at the stop lines (sim/junctions);
-            // the flow is thinned to what the junctions can serve
-            const vq = lane.speed * jamQ(motor), presQ = densQ * road.weight
-            const lambda = (presQ * lane.off.length * vq) / lane.loop
-            const pres = lambda > 0.7 * ctl.capacity ? presQ * (0.7 * ctl.capacity) / lambda : presQ
-            const sim = laneSim(ctl, vq, pres, road.len, t)
-            laneCars(ctl, sim, t, m => {
+            // through junctions: cars stop and queue at the stop lines, and turn (sim/junctions)
+            laneCars(ctl, t, m => {
               if (nCars >= _laneS.length) growLaneBuffers()
-              _laneS[nCars] = m.s; _laneB[nCars] = m.braking ? 1 : 0; _laneK[nCars] = m.k; nCars++
+              _laneS[nCars] = m.s; _laneB[nCars] = m.braking ? 1 : 0; _laneT[nCars] = m.type; _laneC[nCars] = m.col; _laneTurn[nCars] = m.turn; _laneSig[nCars] = m.sig; nCars++
             }, _motion)
           }
           // the room each car has ahead of it: its beam ends at the next one
@@ -1205,22 +1209,22 @@ export const GroundTraffic: FC = () => {
             order.sort((a, b) => _laneS[a] - _laneS[b])
             for (let q = 0; q < nCars; q++) {
               const a = order[q], b = order[q + 1]
-              _laneGap[a] = b == null ? Infinity : _laneS[b] - _laneS[a] - (VEHICLES[lane.type[_laneK[a]]].len + VEHICLES[lane.type[_laneK[b]]].len) / 2
+              _laneGap[a] = b == null ? Infinity : _laneS[b] - _laneS[a] - (VEHICLES[_laneT[a]].len + VEHICLES[_laneT[b]].len) / 2
             }
           }
           for (let ci = 0; ci < nCars; ci++) {
-            const s = _laneS[ci], braking = _laneB[ci] === 1, k = _laneK[ci]
-            const ty = lane.type[k]
+            const s = _laneS[ci], braking = _laneB[ci] === 1, turn = _laneTurn[ci], sig = _laneSig[ci]
+            const ty = _laneT[ci]
             const vt = VEHICLES[ty]
             const half = vt.len / 2 - (ty === 6 ? 2.2 : 0.9)
             const aF = lane.dir > 0 ? s + half : road.len - s - half
             const aR = lane.dir > 0 ? s - half : road.len - s + half
-            if (aF < 0 || aF > road.len || aR < 0 || aR > road.len) continue
-            const frontSampled = pathPoint(road, aF, lane.dir, lane.offset, pA)
+            if (turn == null && (aF < 0 || aF > road.len || aR < 0 || aR > road.len)) continue
+            const frontSampled = turn != null ? turnPoint(turn, sig + half, pA) : pathPoint(road, aF, lane.dir, lane.offset, pA)
             const dx = pA.x - camX, dy = pA.y - camY
             const d2 = dx * dx + dy * dy
             if (d2 > VIEW_ROAD * VIEW_ROAD) continue
-            const rearSampled = pathPoint(road, aR, lane.dir, lane.offset, pB)
+            const rearSampled = turn != null ? turnPoint(turn, sig - half, pB) : pathPoint(road, aR, lane.dir, lane.offset, pB)
             // no measured road surface here yet: hide the car rather than float it
             // on a guessed height (exports wait for these, see groundStatus.unplaced)
             if (runtime.tiles && !(frontSampled && rearSampled)) { if (inFrame(pA)) unplaced++; continue }
@@ -1228,8 +1232,8 @@ export const GroundTraffic: FC = () => {
             pA.z += lift; pB.z += lift
             placeBetween(pA, pB, curv, _m)
             if (ty === 7) col.setRGB(0.55, 0.56, 0.58)
-            else if (ty === 6) col.setRGB(0.7, 0.7, 0.7).lerp(new Color(...PAINTS[lane.col[k]].c), 0.6)
-            else { const p = PAINTS[lane.col[k]].c; col.setRGB(p[0], p[1], p[2]) }
+            else if (ty === 6) col.setRGB(0.7, 0.7, 0.7).lerp(new Color(...PAINTS[_laneC[ci]].c), 0.6)
+            else { const p = PAINTS[_laneC[ci]].c; col.setRGB(p[0], p[1], p[2]) }
             const dist = Math.sqrt(d2)
             const sunVis = (pA.sun + pB.sun) / 2
             const share = meshShare(dist, NEAR_CAR)
@@ -1241,7 +1245,7 @@ export const GroundTraffic: FC = () => {
             castShadows(_m, fl.length, fl.width, fl.height, sunVis, dist)
             if (lightsOn && dist < 2500 && lightShows(pA, 45, dist)) {
               const k = Math.min(1, (2500 - dist) / 500)
-              addBeam(_m, vt.width / 2 - 0.25, ty >= 5 ? 1.0 : 0.72, vt.len / 2 + 0.08, Math.max(0.5, Math.min(35, _laneGap[ci])), k, (braking ? 66 : 6) * k)
+              addBeam(_m, vt.width / 2 - 0.25, ty >= 5 ? 1.0 : 0.72, vt.len / 2 + 0.08, Math.max(0.5, Math.min(turn != null ? 16 : 35, _laneGap[ci])), k, (braking ? 66 : 6) * k)
             }
             if (dist < 2500) {
               spriteK = 1 - share

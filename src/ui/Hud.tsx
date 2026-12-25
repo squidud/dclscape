@@ -1,3 +1,4 @@
+import { ArrivalTitle } from './ArrivalTitle'
 import { LiquidDrop, LiquidFill, useLinger } from './Liquid'
 import { fmtDistance, fmtHeight } from '../state/settings'
 import type { FC } from 'react'
@@ -122,6 +123,7 @@ export const Hud: FC = () => {
       </div>
       {ui.viewMode !== 'orbit' && !ui.pointerLocked && !ui.playing && <div className="hud-fly-hint">Click to fly · Esc to release</div>}
       {ui.viewMode === 'fpv' && <div className="hud-reticle" />}
+      <ArrivalTitle />
       {p.focusMode === 'auto' && !ui.playing && !ui.exporting && <div className={`af-box${ui.focusPick ? ' live' : ''}`} style={{ left: `${(af[0] * 0.5 + 0.5) * 100}%`, top: `${(0.5 - af[1] * 0.5) * 100}%` }} />}
       {!ui.exporting && <LifeMarkers />}
       {ui.placeLife != null && <div className="focus-tool-hint">{ui.placeLifeId != null ? 'Moving' : 'Placing'} {ui.placeLife === 'birds' ? 'a flock' : 'an aircraft'}{ui.placeLifeId == null ? ' · Shift-click to place more' : ''} · Esc to cancel</div>}

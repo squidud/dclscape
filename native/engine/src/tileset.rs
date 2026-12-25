@@ -221,7 +221,7 @@ impl Tree {
     pub fn new() -> anyhow::Result<Tree> {
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let path = std::env::temp_dir().join(format!("dcl-engine-urls-{}-{ms}.bin", std::process::id()));
-        let file = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&path)?;
+        let file = crate::fsx::scratch_file(&path)?;
         Ok(Tree { nodes: Nodes::new(), xfs: vec![DMat4::IDENTITY], urls: Urls { file, path, len: 0, buf: Vec::new() } })
     }
 

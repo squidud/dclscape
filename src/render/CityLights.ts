@@ -588,13 +588,15 @@ vec3 farLight(vec2 g, vec2 fw, vec2 blk, float office, float pF, float share, fl
 }
 
 // Too narrow for a room behind it: antennas, spires, masts, poles (atmosphere.wgsl thin_here). Along the wall both
-// sides must end within 8 m altogether, with sky or something well behind next to them.
-bool thinHere(vec3 pE, vec3 nE) {
+// sides must end within 8 m altogether, with sky or something well behind next to them; within 14 m far above
+// the street, where the feet of big masts are wider than that and no building is so narrow.
+bool thinHere(vec3 pE, vec3 nE, float hG) {
+  float most = mix(7.5, 13.5, smoothstep(120.0, 200.0, hG));
   vec3 nh = normalize(vec3(nE.xy, 0.0) + vec3(1e-5, 0.0, 0.0)), tw = vec3(-nh.y, nh.x, 0.0);
   float wide = 0.0;
   for (float side = -1.0; side < 2.0; side += 2.0) {
     bool ended = false;
-    for (int i = 1; i <= 5; i++) {
+    for (int i = 1; i <= 9; i++) {
       vec3 e = pE + tw * (side * 1.5 * float(i));
       vec2 q = enuToUv(e);
       if (q.x < 0.0 || q.y < 0.0 || q.x >= 1.0 || q.y >= 1.0) return false;
@@ -602,8 +604,9 @@ bool thinHere(vec3 pE, vec3 nE) {
       vec4 v = projInv * vec4(q * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
       if (d >= 0.9999999 || length(v.xyz / v.w) > length(e - camEnu) + 8.0) { ended = true; break; }
       wide += 1.5;
+      if (wide > most) return false;
     }
-    if (!ended || wide > 7.5) return false;
+    if (!ended) return false;
   }
   return true;
 }
@@ -697,7 +700,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   known *= 1.0 - smoothstep(0.3, 0.7, -texture(glassPanes, uv).b / max(gm.g, 1e-4)) * (1.0 - smoothstep(25.0, 40.0, hG));
   #endif
   // (a wall known to have no window here has no light either)
-  if (vertical > 0.0 && hG > 3.0 && (leafy < 0.5 || known > 0.5) && water < 0.5 && builtUp > 0.01 && (known < 0.99 || glassHere > 0.004) && !thinHere(pE, nE)) {
+  if (vertical > 0.0 && hG > 3.0 && (leafy < 0.5 || known > 0.5) && water < 0.5 && builtUp > 0.01 && (known < 0.99 || glassHere > 0.004) && !thinHere(pE, nE, hG)) {
     // world-anchored pattern coordinates (metres east/north of a fixed point)
     vec2 q = pE.xy + patOff;
     // run along the facade on the axis it is closest to: photogrammetry

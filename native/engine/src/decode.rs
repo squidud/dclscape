@@ -37,14 +37,23 @@ pub fn mip_count(w: u32, h: u32) -> u32 {
 /// next level down: 2x2 box average (edge texels repeated on odd sizes)
 fn half(src: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-    let mut out = vec![0u8; (nw * nh * 4) as usize];
-    for y in 0..nh {
-        let (y0, y1) = ((y * 2).min(h - 1), (y * 2 + 1).min(h - 1));
-        for x in 0..nw {
-            let (x0, x1) = ((x * 2).min(w - 1), (x * 2 + 1).min(w - 1));
+    let (row, nrow) = (w as usize * 4, nw as usize * 4);
+    let mut out = vec![0u8; nrow * nh as usize];
+    for (y, o) in out.chunks_exact_mut(nrow).enumerate() {
+        let y0 = (y * 2).min(h as usize - 1);
+        let y1 = (y * 2 + 1).min(h as usize - 1);
+        let (a, b) = (&src[y0 * row..(y0 + 1) * row], &src[y1 * row..(y1 + 1) * row]);
+        if w >= 2 {
+            // (whole pairs of texels: written so the compiler does several at a time)
+            for ((o, a), b) in o.chunks_exact_mut(4).zip(a.chunks_exact(8)).zip(b.chunks_exact(8)) {
+                let (a, b): (&[u8; 8], &[u8; 8]) = (a.try_into().unwrap(), b.try_into().unwrap());
+                for c in 0..4 {
+                    o[c] = ((a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16 + 2) / 4) as u8;
+                }
+            }
+        } else {
             for c in 0..4 {
-                let g = |xx: u32, yy: u32| src[((yy * w + xx) * 4 + c) as usize] as u32;
-                out[((y * nw + x) * 4 + c) as usize] = ((g(x0, y0) + g(x1, y0) + g(x0, y1) + g(x1, y1) + 2) / 4) as u8;
+                o[c] = ((a[c] as u16 * 2 + b[c] as u16 * 2 + 2) / 4) as u8;
             }
         }
     }
@@ -199,12 +208,9 @@ const GL_WRAP: [(u64, u32); 3] = [(33071, 0), (33648, 2), (10497, 1)]; // clamp,
 /// one primitive: positions in the tileset frame (f64), its own (glb) positions, uvs, indices
 struct Raw { pos: Vec<DVec3>, loc: Vec<f32>, uv: Vec<f32>, idx: Vec<u32>, image: Option<usize>, wrap: [u32; 2] }
 
-/// `xf`: the tile's transform (tileset frame)
-pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
-    let g = parse_glb(bytes)?;
+/// every primitive of a tile, its positions in the tileset frame
+fn primitives(g: &Glb, xf: &DMat4, uvs: bool) -> anyhow::Result<Vec<Raw>> {
     let j = &g.json;
-    // positions per primitive in the tileset frame (f64), gathered first to find the centre
-    let mut m_per_uv: Vec<(Option<usize>, f64)> = Vec::new();
     let mut raws: Vec<Raw> = Vec::new();
     let base = *xf * y_up_to_z_up();
     let scene = j["scene"].as_u64().unwrap_or(0) as usize;
@@ -220,13 +226,13 @@ pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
         let Some(mi) = n["mesh"].as_u64() else { continue };
         for p in j["meshes"][mi as usize]["primitives"].as_array().into_iter().flatten() {
             let (pos, uv, idx) = if let Some(dr) = p.get("extensions").and_then(|e| e.get("KHR_draco_mesh_compression")) {
-                let data = buffer_view(&g, dr["bufferView"].as_u64().unwrap_or(0) as usize);
+                let data = buffer_view(g, dr["bufferView"].as_u64().unwrap_or(0) as usize);
                 let mut buf = DecoderBuffer::new(data);
                 let mut mesh = Mesh::new();
                 MeshDecoder::new().decode(&mut buf, &mut mesh).map_err(|e| anyhow::anyhow!("draco: {e:?}"))?;
                 let at = &dr["attributes"];
                 let pos = at["POSITION"].as_u64().and_then(|u| draco_attr(&mesh, u, 3)).unwrap_or_default();
-                let uv = at["TEXCOORD_0"].as_u64().and_then(|u| draco_attr(&mesh, u, 2)).unwrap_or_default();
+                let uv = at["TEXCOORD_0"].as_u64().filter(|_| uvs).and_then(|u| draco_attr(&mesh, u, 2)).unwrap_or_default();
                 let mut idx = Vec::with_capacity(mesh.num_faces() * 3);
                 for f in mesh.faces() {
                     idx.extend_from_slice(&[f[0].0, f[1].0, f[2].0]);
@@ -235,9 +241,9 @@ pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
             } else {
                 let at = &p["attributes"];
                 let Some(pi) = at["POSITION"].as_u64() else { continue };
-                let pos = accessor_f32(&g, pi as usize).0;
-                let uv = at["TEXCOORD_0"].as_u64().map(|u| accessor_f32(&g, u as usize).0).unwrap_or_default();
-                let idx = match p["indices"].as_u64() { Some(ii) => accessor_u32(&g, ii as usize), None => (0..(pos.len() / 3) as u32).collect() };
+                let pos = accessor_f32(g, pi as usize).0;
+                let uv = at["TEXCOORD_0"].as_u64().filter(|_| uvs).map(|u| accessor_f32(g, u as usize).0).unwrap_or_default();
+                let idx = match p["indices"].as_u64() { Some(ii) => accessor_u32(g, ii as usize), None => (0..(pos.len() / 3) as u32).collect() };
                 (pos, uv, idx)
             };
             let pts: Vec<DVec3> = pos.chunks_exact(3).map(|c| m.transform_point3(DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64))).collect();
@@ -256,15 +262,78 @@ pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
             raws.push(Raw { pos: pts, loc: pos, uv, idx, image, wrap });
         }
     }
-    // centre: middle of the bounds
-    let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+    Ok(raws)
+}
+
+/// just a tile's shape, for the sun's shadow maps: the same positions around the same centre as
+/// `decode_glb` gives, all primitives in one, without normals, uvs or images
+pub struct Shape {
+    pub center: DVec3,
+    pub pos: Vec<[f32; 3]>,
+    /// small tiles' indices take half the room
+    pub idx16: Vec<u16>,
+    pub idx32: Vec<u32>,
+}
+
+impl Shape {
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of::<Shape>() + self.pos.len() * 12 + self.idx16.len() * 2 + self.idx32.len() * 4
+    }
+    pub fn count(&self) -> usize {
+        self.idx16.len() + self.idx32.len()
+    }
+    fn new(center: DVec3, pos: Vec<[f32; 3]>, idx: Vec<u32>) -> Shape {
+        if pos.len() <= 65536 {
+            Shape { center, pos, idx16: idx.iter().map(|&i| i as u16).collect(), idx32: Vec::new() }
+        } else {
+            Shape { center, pos, idx16: Vec::new(), idx32: idx }
+        }
+    }
+    /// of a tile that is decoded already
+    pub fn of(d: &Decoded) -> Shape {
+        let (mut pos, mut idx) = (Vec::new(), Vec::new());
+        for p in &d.prims {
+            let base = pos.len() as u32;
+            pos.extend(p.vertices.chunks_exact(VERTEX_SIZE).map(|v| bytemuck::pod_read_unaligned::<[f32; 3]>(&v[..12])));
+            idx.extend(p.indices.iter().map(|i| i + base));
+        }
+        Shape::new(d.center, pos, idx)
+    }
+}
+
+pub fn decode_shape(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Shape> {
+    let g = parse_glb(bytes)?;
+    let raws = primitives(&g, xf, false)?;
+    let center = middle(&raws, xf);
+    let (mut pos, mut idx) = (Vec::with_capacity(raws.iter().map(|r| r.pos.len()).sum()), Vec::with_capacity(raws.iter().map(|r| r.idx.len()).sum()));
     for r in &raws {
+        let (base, nv) = (pos.len() as u32, r.pos.len() as u32);
+        pos.extend(r.pos.iter().map(|p| (*p - center).as_vec3().to_array()));
+        idx.extend(r.idx.chunks_exact(3).filter(|t| t.iter().all(|&i| i < nv)).flatten().map(|i| i + base));
+    }
+    Ok(Shape::new(center, pos, idx))
+}
+
+/// middle of the bounds
+fn middle(raws: &[Raw], xf: &DMat4) -> DVec3 {
+    let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+    for r in raws {
         for p in &r.pos {
             lo = lo.min(*p);
             hi = hi.max(*p);
         }
     }
-    let center = if lo.x.is_finite() { (lo + hi) * 0.5 } else { xf.transform_point3(DVec3::ZERO) };
+    if lo.x.is_finite() { (lo + hi) * 0.5 } else { xf.transform_point3(DVec3::ZERO) }
+}
+
+/// `xf`: the tile's transform (tileset frame)
+pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
+    let g = parse_glb(bytes)?;
+    let j = &g.json;
+    // positions per primitive in the tileset frame (f64), gathered first to find the centre
+    let mut m_per_uv: Vec<(Option<usize>, f64)> = Vec::new();
+    let raws = primitives(&g, xf, true)?;
+    let center = middle(&raws, xf);
     let mut prims = Vec::with_capacity(raws.len());
     let mut ram = 0usize;
     for r in raws {
@@ -472,4 +541,56 @@ fn fix_skirts(r: &Raw, corners: &[u32], cn: &mut [DVec3], up: DVec3) {
 pub fn decode_image(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     Some((img.width(), img.height(), img.into_raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// the plain version `half` replaced
+    fn half_plainly(src: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut out = vec![0u8; (nw * nh * 4) as usize];
+        for y in 0..nh {
+            let (y0, y1) = ((y * 2).min(h - 1), (y * 2 + 1).min(h - 1));
+            for x in 0..nw {
+                let (x0, x1) = ((x * 2).min(w - 1), (x * 2 + 1).min(w - 1));
+                for c in 0..4 {
+                    let g = |xx: u32, yy: u32| src[((yy * w + xx) * 4 + c) as usize] as u32;
+                    out[((y * nw + x) * 4 + c) as usize] = ((g(x0, y0) + g(x1, y0) + g(x0, y1) + g(x1, y1) + 2) / 4) as u8;
+                }
+            }
+        }
+        (out, nw, nh)
+    }
+
+    fn noise(w: u32, h: u32) -> Vec<u8> {
+        let mut x = 1u32;
+        (0..w * h * 4).map(|_| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 24) as u8 }).collect()
+    }
+
+    #[test]
+    fn half_averages_the_same_texels() {
+        for (w, h) in [(1, 1), (1, 7), (7, 1), (2, 2), (5, 3), (64, 64), (255, 129), (1024, 512)] {
+            let px = noise(w, h);
+            assert!(half(&px, w, h) == half_plainly(&px, w, h), "{w} x {h}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn half_speed() {
+        let px = noise(512, 512);
+        for (n, f) in [("plain", half_plainly as fn(&[u8], u32, u32) -> (Vec<u8>, u32, u32)), ("new", half)] {
+            let t = std::time::Instant::now();
+            for _ in 0..200 { std::hint::black_box(f(std::hint::black_box(&px), 512, 512)); }
+            println!("{n}: {:.3} ms for 512 x 512", t.elapsed().as_secs_f64() * 5.0);
+        }
+        let mut jpg = Vec::new();
+        let smooth: Vec<u8> = (0..512u32 * 512).flat_map(|i| { let (x, y) = (i % 512, i / 512); [(x / 3) as u8, (y / 3) as u8, ((x * y) >> 11) as u8] }).collect();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 85).encode(&smooth, 512, 512, image::ExtendedColorType::Rgb8).unwrap();
+        let t = std::time::Instant::now();
+        for _ in 0..200 { std::hint::black_box(decode_image(std::hint::black_box(&jpg))); }
+        println!("jpeg: {:.3} ms for 512 x 512", t.elapsed().as_secs_f64() * 5.0);
+    }
 }

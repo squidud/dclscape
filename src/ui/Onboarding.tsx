@@ -23,15 +23,16 @@ const steps: Step[] = [
   },
   {
     title: 'Go somewhere',
-    lead: 'Open Locations and search any address, or pick a landmark. The camera flies there and the map streams in.',
+    lead: 'Open Locations and search for any place or address, or browse by photo. The camera goes there and the map streams in.',
     areas: ['left', 'view'],
     labels: { left: 'Locations', view: 'Orbit / First person' },
     points: [
+      <>Point at a place for a larger photo. <b>Save this view</b> keeps an exact camera position for later.</>,
       <><b>Orbit view:</b> drag to move over the map, right-drag to orbit, scroll to zoom.</>,
       <><b>First person:</b> click the view to fly from the camera itself. Shift for a boost.</>,
       <>Map detail sharpens over a few seconds after each move. That is the tiles streaming, not a bug.</>,
     ],
-    keys: [['W A S D', 'Fly'], ['Q / E', 'Down / up'], ['1 2 3', 'Speed'], ['Wheel', 'Zoom lens']],
+    keys: [['Ctrl F', 'Find a place'], ['W A S D', 'Fly'], ['Q / E', 'Down / up'], ['1 2 3', 'Speed']],
   },
   {
     title: 'Frame and key the camera',
@@ -39,8 +40,8 @@ const steps: Step[] = [
     areas: ['right', 'time', 'view'],
     labels: { right: 'Camera · Lens', time: '◆ Key Camera', view: 'Frame here' },
     points: [
-      <>Choose a camera body and lens on the right. The view matches its sensor, field of view and look.</>,
-      <>Frame the shot, then press <b>K</b> to key it at the playhead. Move the playhead, reframe, press <b>K</b> again.</>,
+      <>Pick a camera and lens from their libraries on the right, modelled on real ones. The view matches the sensor, field of view and look.</>,
+      <>Frame the shot, then press <b>K</b> to key it at the playhead. Move the playhead, reframe, press <b>K</b> again. Drag a key's handles in <b>Curves</b> to ease in and out.</>,
       <><b>F</b> turns on the focus tool: click anything in the view to focus there.</>,
     ],
     keys: [['K', 'Key camera'], ['F', 'Focus tool'], ['↑ / ↓', 'Next / previous key'], ['Del', 'Delete selected keys']],
@@ -63,8 +64,8 @@ const steps: Step[] = [
     areas: ['right', 'top'],
     labels: { right: 'Simulation · Output', top: 'Still · Export' },
     points: [
-      <><b>Output</b> sets resolution and frame rate. <b>Export</b> renders the shot to image frames or video at full quality.</>,
-      <>Exports wait for full map detail on every frame, so a 4K night shot can take a while. The preview is a fast draft.</>,
+      <><b>Output</b> sets resolution and frame rate. <b>Export</b> asks where to save, then renders. Stop a video early and you keep the part that's done.</>,
+      <>Exports wait for full map detail on every frame, so a 4K night shot can take a while. To play back smoothly while you work, switch the view to <b>Fast</b>.</>,
       <>Help → First Shot Tutorial walks you through all of this hands-on.</>,
     ],
     keys: [['Ctrl M', 'Render & Export'], ['Ctrl Shift E', 'Export frame'], ['Ctrl O', 'Open project']],

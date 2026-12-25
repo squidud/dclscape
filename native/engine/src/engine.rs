@@ -431,7 +431,7 @@ fn dec_budget() -> u64 {
 /// bytes a tile takes on the GPU with its images from these levels
 fn gpu_est(d: &Decoded, lv: &[u32]) -> u64 {
     let geo: u64 = d.prims.iter().map(|p| (p.vertices.len() + p.indices.len() * 4) as u64).sum();
-    let tex: u64 = d.images.iter().zip(lv).map(|(im, l)| ((im.w >> l).max(1) as u64) * ((im.h >> l).max(1) as u64) * 4 * 4 / 3).sum();
+    let tex: u64 = d.images.iter().zip(lv).map(|(im, l)| gpu::texture_room(((im.w >> l).max(1) as u64) * ((im.h >> l).max(1) as u64) * 4 * 4 / 3)).sum();
     geo + tex
 }
 
@@ -559,6 +559,10 @@ struct Store {
     /// decoded mip chains kept between frames (only the levels in use)
     mips: HashMap<u32, Vec<Option<decode::MipChain>>>,
     mip_bytes: usize,
+    /// shapes of the tiles that only cast shadows, with the frame they were last used: a low sun
+    /// needs tens of thousands, and unpacking them all again took most of each frame
+    shapes: HashMap<u32, (Arc<decode::Shape>, u64)>,
+    shape_bytes: usize,
     guard: Arc<Guard>,
     /// most downloads and tileset parses under way at once
     max_loading: usize,
@@ -673,7 +677,7 @@ fn cam_infos(cams: &[DMat4], lenses: &[gpu::Lens; 2], piece: &Rect, job: &Job) -
 /// of its width, but where the picture's own cameras look, the picture's tiles, down to the app's
 /// limits (SunShadows.ts update): a finer (or coarser) version of the drawn tile can lie a metre above
 /// it (water does), and shaded it as a dark square. Drawn depth-only in batches; tiles not
-/// already on the GPU are uploaded without textures and dropped again, like the occlusion probe.
+/// already on the GPU are drawn from their shapes alone, kept in RAM between frames.
 fn render_shadows(st: &mut Store, g: &mut Gpu, sh: &gpu::ShadowFrame, view: &dyn Fn(f64) -> Vec<CamInfo>, job: &Job, net: &Net, ch: &Chans, status: &Status, frame: u64, f: u32) -> anyhow::Result<(usize, usize)> {
     let mut counts = (0usize, 0usize);
     for k in 0..2 {
@@ -687,23 +691,15 @@ fn render_shadows(st: &mut Store, g: &mut Gpu, sh: &gpu::ShadowFrame, view: &dyn
         g.shadow_clear(k);
         let (on, off): (Vec<u32>, Vec<u32>) = cand.iter().partition(|t| g.has_tile(**t));
         if !on.is_empty() { g.shadow_draw(k, &on, &vp); }
-        for group in off.chunks(256) {
+        // the rest by shape alone, many tiles to a buffer
+        st.make_room_for_shapes(&off, frame);
+        for group in off.chunks(1024) {
             st.guard.ok()?;
             g.relieve(&HashSet::new());
-            st.ensure_decoded(group, frame);
-            let mut up = Vec::with_capacity(group.len());
-            for t in group {
-                if let Some((d, _)) = st.dec.remove(t) {
-                    st.dec_bytes -= d.ram_bytes;
-                    let none = vec![None; d.images.len()];
-                    g.upload(*t, &d, &none, &vec![u32::MAX; d.images.len()]);
-                    up.push(*t);
-                }
-            }
-            g.shadow_draw(k, &up, &vp);
-            for t in &up { g.drop_tile(*t); }
-            g.flush();
+            let shapes = st.shapes_of(group, frame);
+            g.shadow_shapes(k, &shapes, &vp);
         }
+        g.flush();
         if k == 0 { counts.0 = cand.len() } else { counts.1 = cand.len() }
     }
     Ok(counts)
@@ -789,7 +785,22 @@ fn hidden(obb: &tileset::Obb, vps: &[DMat4], hiz: &[Hiz], pw: u32, ph: u32) -> b
 }
 
 impl Store {
-    fn pump(&mut self, net: &Net, ch: &Chans, block: bool) {
+    /// start loading a tile; one still on disk from an earlier render is ready at once
+    fn begin(&mut self, i: u32, net: &Net, ch: &Chans) {
+        if self.tree.nodes[i as usize].state != State::Unloaded { return; }
+        let url = self.tree.url(i);
+        if self.tree.nodes[i as usize].kind == Kind::Glb && self.disk.adopt(i, &url) {
+            self.tree.nodes[i as usize].state = State::Ready;
+            return;
+        }
+        self.tree.nodes[i as usize].state = State::Loading;
+        self.loading += 1;
+        net.fetch(i, &url, ch.dl_tx.clone());
+    }
+
+    /// Takes in what arrived. While it waits (`block`) it starts the next of `more` for every one that is done, so
+    /// `cap` are always on their way: asking again only once all had come left the connections idle half the time.
+    fn pump(&mut self, net: &Net, ch: &Chans, block: bool, cap: usize, more: &mut dyn Iterator<Item = u32>) {
         let timeout = std::time::Duration::from_millis(if block { 20 } else { 0 });
         let started = Instant::now();
         loop {
@@ -847,6 +858,10 @@ impl Store {
                 default(timeout) => break,
             }
             if !block && !got { break; }
+            while block && self.loading < cap {
+                let Some(i) = more.next() else { break };
+                self.begin(i, net, ch);
+            }
             // keep draining for up to half a second: re-walking the tree after
             // every tile starves the decoders and queues downloads in memory
             if self.loading == 0 || started.elapsed().as_millis() > 500 { break; }
@@ -858,7 +873,7 @@ impl Store {
     /// back under the RAM budget now, oldest first, this frame's tiles included (they are on the
     /// GPU already; a later re-upload decodes them again), never those in `protect`
     fn trim_to_budget(&mut self, protect: &HashSet<u32>) {
-        if (self.dec_bytes + self.mip_bytes) as u64 <= self.ram_budget {
+        if self.cached() <= self.ram_budget {
             return;
         }
         let before = self.dec_bytes + self.mip_bytes;
@@ -866,7 +881,7 @@ impl Store {
         v.extend(self.mips.keys().filter(|k| !self.dec.contains_key(k)).map(|k| (0, *k)));
         v.sort_unstable();
         for (_, k) in v {
-            if (self.dec_bytes + self.mip_bytes) as u64 <= self.ram_budget { break; }
+            if self.cached() <= self.ram_budget { break; }
             if protect.contains(&k) { continue; }
             if let Some((d, _)) = self.dec.remove(&k) { self.dec_bytes -= d.ram_bytes; }
             if let Some(c) = self.mips.remove(&k) { self.mip_bytes -= c.iter().flatten().map(|x| x.bytes()).sum::<usize>(); }
@@ -893,26 +908,17 @@ impl Store {
     fn ease(&mut self) {
         let own = self.guard.last.lock().0;
         let target = self.guard.limit / 100 * 75;
-        let cache = (self.dec_bytes + self.mip_bytes) as u64;
+        let cache = self.cached();
         let goal = cache.saturating_sub(own.saturating_sub(target));
         self.ram_budget = goal.min(self.ram_budget).max(512 << 20);
         let keep = self.ram_budget;
         self.ram_budget = goal;
+        if self.shape_bytes as u64 > goal / 4 { self.shapes = HashMap::new(); self.shape_bytes = 0; }
         self.trim_to_budget(&HashSet::new());
         self.ram_budget = keep;
         self.dec.shrink_to_fit();
         self.mips.shrink_to_fit();
         crate::mem::release_all();
-    }
-
-    fn shed(&mut self) {
-        self.dec.clear();
-        self.dec.shrink_to_fit();
-        self.dec_bytes = 0;
-        self.mips.clear();
-        self.mips.shrink_to_fit();
-        self.mip_bytes = 0;
-        crate::mem::release();
     }
 
     fn settle(&mut self, cams: &[CamInfo], target: f64, net: &Net, ch: &Chans, status: &Status, what: &str) -> anyhow::Result<Vec<u32>> {
@@ -923,13 +929,14 @@ impl Store {
             // downloads in flight and parsed tilesets waiting are capped: queueing every
             // needed tile at once (50k+) let finished downloads and parsed JSON pile up in RAM
             let holding = self.guard.level() == crate::guard::Level::Hold;
-            if holding && (self.dec_bytes > 0 || self.mip_bytes > 0) {
+            if holding && self.cached() > 0 {
                 self.ease();
             }
             let cap = if holding { (self.max_loading / 8).max(4) } else { self.max_loading };
             let (mut draw, mut need) = (Vec::new(), Vec::new());
             self.tree.select(self.root, cams, target, &mut draw, &mut need);
             let mut pending = 0;
+            let mut later = Vec::new();
             for i in need {
                 let state = self.tree.nodes[i as usize].state;
                 // the URL is read from disk only for a tile about to load
@@ -943,17 +950,21 @@ impl Store {
                     n.state = State::Ready;
                     continue;
                 }
-                if n.state == State::Unloaded && self.loading < cap {
-                    n.state = State::Loading;
-                    self.loading += 1;
-                    net.fetch(i, &url, ch.dl_tx.clone());
+                if n.state == State::Unloaded {
+                    if self.loading < cap {
+                        n.state = State::Loading;
+                        self.loading += 1;
+                        net.fetch(i, &url, ch.dl_tx.clone());
+                    } else {
+                        later.push(i);
+                    }
                 }
                 pending += 1;
             }
             if pending == 0 {
                 return Ok(draw);
             }
-            self.pump(net, ch, true);
+            self.pump(net, ch, true, cap, &mut later.into_iter());
             if last_log.elapsed().as_secs_f64() > 2.0 {
                 last_log = Instant::now();
                 let (live, _) = crate::mem::live_and_peak();
@@ -982,6 +993,53 @@ impl Store {
             }
         }
         missing.len()
+    }
+
+    /// everything kept in RAM to save decoding it again
+    fn cached(&self) -> u64 {
+        (self.dec_bytes + self.mip_bytes + self.shape_bytes) as u64
+    }
+
+    /// Shapes may take a quarter of the RAM budget. Those the last frame did without go first; when
+    /// one frame alone needs more, the ones that don't fit are unpacked each time. (Dropping the
+    /// oldest instead would drop each one just before it is needed again.)
+    fn make_room_for_shapes(&mut self, ids: &[u32], frame: u64) {
+        let cap = self.ram_budget as usize / 4;
+        // two maps a frame share the cache: what this one needs counts as used from here on
+        for i in ids {
+            if let Some(e) = self.shapes.get_mut(i) { e.1 = frame; }
+        }
+        if self.shape_bytes > cap / 4 * 3 {
+            let mut freed = 0;
+            self.shapes.retain(|_, (d, used)| {
+                let keep = *used + 1 >= frame;
+                if !keep { freed += d.bytes(); }
+                keep
+            });
+            self.shape_bytes -= freed;
+            self.freed_since_collect += freed;
+            self.collect_if_due();
+        }
+    }
+
+    /// the shapes of these tiles, unpacked on all cores where they aren't kept
+    fn shapes_of(&mut self, ids: &[u32], frame: u64) -> Vec<Arc<decode::Shape>> {
+        let (disk, tree, dec, kept) = (&self.disk, &self.tree, &self.dec, &self.shapes);
+        let got: Vec<(u32, Arc<decode::Shape>, bool)> = ids.par_iter().filter_map(|i| {
+            if let Some((s, _)) = kept.get(i) { return Some((*i, s.clone(), false)); }
+            if let Some((d, _)) = dec.get(i) { return Some((*i, Arc::new(decode::Shape::of(d)), true)); }
+            let b = disk.get(*i)?;
+            let xf = tree.xfs[tree.nodes[*i as usize].xf as usize];
+            spared(format!("map tile {i}"), || decode::decode_shape(&b, &xf).ok())?.map(|d| (*i, Arc::new(d), true))
+        }).collect();
+        let cap = self.ram_budget as usize / 4;
+        for (i, s, new) in &got {
+            if *new && self.shape_bytes + s.bytes() <= cap {
+                self.shape_bytes += s.bytes();
+                self.shapes.insert(*i, (s.clone(), frame));
+            }
+        }
+        got.into_iter().map(|x| x.1).collect()
     }
 
     /// rough GPU bytes for a tile (decoded: exact at its levels; else from its download size)
@@ -1119,13 +1177,14 @@ fn ensure_part(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u3
                 tmp.insert(m, c);
             }
         }
+        let mut fills = Vec::new();
         for m in chunk {
             let chains = if mip_skip { st.mips.get(m) } else { tmp.get(m) };
             let refs: Vec<Option<&decode::MipChain>> = match chains { Some(c) => c.iter().map(|x| x.as_ref()).collect(), None => vec![None; levels[m].len()] };
             let d = st.dec[m].0.clone();
-            g.upload(*m, &d, &refs, &levels[m]);
+            g.upload(*m, &d, &refs, &levels[m], &mut fills);
         }
-        g.queue.submit([]);
+        g.fill(&mut fills);
         tm.upload += tu.elapsed().as_secs_f64();
     }
     tm.uploads += missing.len();
@@ -1165,6 +1224,15 @@ impl Drop for Saves {
     }
 }
 
+/// How much RAM the unpacked tiles may take. `asked` was enough for HD, but a city at 4K needs twice as much in
+/// every frame and unpacked it anew each time, on machines with 30 GB free: with the limit left on automatic, a
+/// PC with plenty gives more. (Not a Mac: the graphics memory comes out of the same RAM.)
+fn tile_cache(asked: u64, automatic: bool, limit: u64, free: u64) -> u64 {
+    if !automatic || cfg!(target_os = "macos") { return asked; }
+    let room = (limit.saturating_sub(12 << 30) / 10 * 6).min(free / 100 * 35);
+    asked.max(room.min(24 << 30))
+}
+
 fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::Result<()> {
     let status = status.clone();
     let t_job = Instant::now();
@@ -1175,7 +1243,9 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     net.set_session(net::find_session(&root_json));
     let mut tree = Tree::new()?;
     let root = tree.add_tileset(&serde_json::from_slice(&root_bytes)?, &url::Url::parse(root_url)?, NONE)?;
-    let mut st = Store { tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget: job.ram_budget_mb << 20, freed_since_collect: 0 };
+    let ram_budget = tile_cache(job.ram_budget_mb << 20, job.max_ram_mb == 0, guard.limit, guard.last.lock().1);
+    log(&status, format!("map tiles kept in RAM: up to {} MB", ram_budget >> 20));
+    let mut st = Store { tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget, freed_since_collect: 0 };
     let (dl_tx, dl_rx) = unbounded();
     let (rd_tx, rd_rx) = unbounded();
     let ch = Chans { dl_tx, dl_rx, rd_tx, rd_rx };
@@ -1297,6 +1367,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         for k in st.disk.expire() {
             st.tree.nodes[k as usize].state = State::Unloaded;
             if let Some((d, _)) = st.dec.remove(&k) { st.dec_bytes -= d.ram_bytes; }
+            if let Some((d, _)) = st.shapes.remove(&k) { st.shape_bytes -= d.bytes(); }
         }
         let draw_all = st.settle(&cam_infos(&ends, &end_lenses, &full, &job), job.error_target, &net, &ch, &status, &format!("frame {f} settle"))?;
         let t_settle = t_frame.elapsed().as_secs_f64();
@@ -1438,7 +1509,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             // the picture's cameras, at no more detail than it has `dist` metres away
             let view = |dist: f64| cam_infos(&ends, &end_lenses, &full, &job).into_iter().map(|c| CamInfo { enough: c.sse_den * job.error_target * dist, ..c }).collect();
             let n = render_shadows(&mut st, g, &sh, &view, &job, &net, &ch, &status, frame, f)?;
-            log(&status, format!("frame {f}: sun shadows {:.1}s, {} + {} tiles", ts.elapsed().as_secs_f64(), n.0, n.1));
+            log(&status, format!("frame {f}: sun shadows {:.1}s, {} + {} tiles, {} MB of shapes kept", ts.elapsed().as_secs_f64(), n.0, n.1, st.shape_bytes >> 20));
         }
         let mut levels: HashMap<u32, Vec<u32>> = HashMap::new();
         let (mut n_cand, mut n_occl, mut n_draw, mut n_vis, mut iters) = (0usize, 0usize, 0usize, 0usize, 0usize);
@@ -1515,14 +1586,16 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                                 st.guard.ok()?;
                                 g.relieve(&HashSet::new());
                                 st.ensure_decoded(&group, frame);
+                                let mut fills = Vec::new();
                                 for t in &group {
                                     if let Some((d, _)) = st.dec.remove(t) {
                                         st.dec_bytes -= d.ram_bytes;
                                         bytes += d.prims.iter().map(|p| (p.vertices.len() + p.indices.len() * 4) as u64).sum::<u64>();
                                         let none = vec![None; d.images.len()];
-                                        g.upload(*t, &d, &none, &vec![u32::MAX; d.images.len()]);
+                                        g.upload(*t, &d, &none, &vec![u32::MAX; d.images.len()], &mut fills);
                                     }
                                 }
+                                g.fill(&mut fills);
                                 batch.extend(group);
                             }
                             if batch.is_empty() { break; }
@@ -1532,6 +1605,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                                 g.drop_tile(*t);
                             }
                             g.flush();
+                            g.note_fixed();
                             drawn += batch.len();
                             batches += 1;
                             log(&status, format!("frame {f} piece {}/{}: probe {:.0}s | {} of {} tiles looked at, {} drawn, {} batches | Rust live {} MB | malloc in use {} MB | GPU counted {} MB in {} tiles | {} | {}", i + 1, pieces.len(), tp.elapsed().as_secs_f64(), k, order.len(), drawn, batches, crate::mem::live_and_peak().0 >> 20, crate::mem::heap().1 >> 20, g.gpu_bytes >> 20, g.tile_count(), g.resource_report(), st.guard.describe()));
@@ -1696,12 +1770,12 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         }
         // RAM budget: drop decoded tiles this frame didn't use, oldest first
         // (decoded tiles and their mip chains together)
-        if (st.dec_bytes + st.mip_bytes) as u64 > st.ram_budget {
+        if st.cached() > st.ram_budget {
             let mut v: Vec<(u64, u32)> = st.dec.iter().map(|(k, (_, f))| (*f, *k)).collect();
             v.extend(st.mips.keys().filter(|k| !st.dec.contains_key(k)).map(|k| (0, *k)));
             v.sort_unstable();
             for (used, k) in v {
-                if (st.dec_bytes + st.mip_bytes) as u64 <= st.ram_budget || used >= frame { break; }
+                if st.cached() <= st.ram_budget || used >= frame { break; }
                 if let Some((d, _)) = st.dec.remove(&k) { st.dec_bytes -= d.ram_bytes; }
                 if let Some(c) = st.mips.remove(&k) { st.mip_bytes -= c.iter().flatten().map(|x| x.bytes()).sum::<usize>(); }
             }
@@ -1796,5 +1870,19 @@ fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame,
         sh_shift: sh.map(|s| s.shift.map(|x| x as f32)).unwrap_or([0.0; 4]),
         glass: [w.glass.max(0.0) as f32, w.glass_mix[0].max(0.0) as f32, w.glass_mix[1].max(0.0) as f32, if around.is_some() { (w.glass_gain * a.pre_exposure) as f32 } else { 0.0 }],
         g2e: around.map_or([[0.0; 4]; 3], |m| m.map(|x| f4(row(x), 0.0))),
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    #[test]
+    fn tile_cache_grows_only_where_there_is_room() {
+        let gb = |x: f64| (x * (1u64 << 30) as f64) as u64;
+        let mb = |x: u64| super::tile_cache(8000 << 20, true, gb(x as f64 * 0.6), gb(x as f64 * 0.7)) >> 20;
+        assert_eq!((mb(16), mb(32)), (8000, 8000));
+        assert!((15_000..17_000).contains(&mb(64)) && mb(256) == 24 << 10);
+        // little of it free right now, or a limit set by hand
+        assert_eq!(super::tile_cache(8000 << 20, true, gb(38.0), gb(6.0)) >> 20, 8000);
+        assert_eq!(super::tile_cache(3000 << 20, false, gb(38.0), gb(44.0)) >> 20, 3000);
     }
 }

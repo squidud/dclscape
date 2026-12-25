@@ -12,6 +12,7 @@ mod precip;
 mod lightning;
 mod traffic;
 mod dfg_lut;
+mod arena;
 mod clouds;
 mod fsx;
 mod gpu;
@@ -240,6 +241,10 @@ fn main() {
     let out_dir: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
     let up_dir = std::env::temp_dir().join(format!("dcl-engine-up-{port}"));
     let _ = std::fs::remove_dir_all(&up_dir);
+    // on its own thread: tens of GB can take a while to delete, and the app waits for the first answer
+    std::thread::spawn(|| sweep_old(&std::env::temp_dir(), std::time::Duration::from_secs(14 * 86400), |p| {
+        std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], p).into(), std::time::Duration::from_millis(500)).is_ok()
+    }));
     // only the app's own pages (dev server, the desktop app) may talk to the engine
     const ORIGINS: [&str; 4] = ["http://localhost:5178", "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"];
     // a plain file name inside one of our folders, never a path
@@ -381,6 +386,33 @@ fn rotate_out(d: &std::path::Path) {
     }
 }
 
+/// Each engine uses a port of its own, and names its folders after it. Uploads of engines that no longer run are
+/// deleted (a long shot leaves 10-20 GB); their finished frames and logs go once they are `keep` old.
+fn sweep_old(temp: &std::path::Path, keep: std::time::Duration, running: impl Fn(u16) -> bool) {
+    let Ok(rd) = std::fs::read_dir(temp) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // tile addresses of a render that was killed, from versions before they went by themselves (up to 4 GB each)
+        if name.starts_with("dcl-engine-urls-") && name.ends_with(".bin") && e.file_type().is_ok_and(|t| t.is_file()) {
+            if e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > keep.min(std::time::Duration::from_secs(86400))) {
+                let _ = std::fs::remove_file(e.path());
+            }
+            continue;
+        }
+        let (rest, uploads) = match (name.strip_prefix("dcl-engine-up-"), name.strip_prefix("dcl-engine-out-")) {
+            (Some(r), _) => (r, true),
+            (_, Some(r)) => (r, false),
+            _ => continue,
+        };
+        // a plain folder of ours, never a link to somewhere else
+        if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) { continue; }
+        // out-<port>-1 and -2 hold the logs of the runs before
+        let Some(port) = rest.split('-').next().and_then(|p| p.parse::<u16>().ok()) else { continue };
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > keep);
+        if (uploads || old) && !running(port) { let _ = std::fs::remove_dir_all(e.path()); }
+    }
+}
+
 /// %XX in a URL path segment
 fn urlencoding_decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -407,6 +439,29 @@ mod tests {
         assert_eq!(super::urlencoding_decode("x%"), "x%");
         assert_eq!(super::urlencoding_decode("x%4"), "x%4");
         assert_eq!(super::urlencoding_decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn sweep_deletes_only_what_dead_engines_left() {
+        let base = std::env::temp_dir().join(format!("dcl-sweep-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let names = ["dcl-engine-up-5001", "dcl-engine-up-5002", "dcl-engine-out-5001", "dcl-engine-out-5001-1", "dcl-engine-cache", "dcl-engine-up-mine", "other"];
+        for n in names {
+            std::fs::create_dir_all(base.join(n)).unwrap();
+            std::fs::write(base.join(n).join("a.bin"), b"x").unwrap();
+        }
+        let urls = base.join("dcl-engine-urls-9080-1798142462664.bin");
+        std::fs::write(&urls, b"x").unwrap();
+        let left = |b: &std::path::Path| names.iter().filter(|n| b.join(n).exists()).copied().collect::<Vec<_>>();
+        // 5002 still runs; nothing is old yet
+        super::sweep_old(&base, std::time::Duration::from_secs(3600), |p| p == 5002);
+        assert_eq!(left(&base), ["dcl-engine-up-5002", "dcl-engine-out-5001", "dcl-engine-out-5001-1", "dcl-engine-cache", "dcl-engine-up-mine", "other"]);
+        assert!(urls.exists());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        super::sweep_old(&base, std::time::Duration::ZERO, |p| p == 5002);
+        assert!(!urls.exists());
+        assert_eq!(left(&base), ["dcl-engine-up-5002", "dcl-engine-cache", "dcl-engine-up-mine", "other"]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

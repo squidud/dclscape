@@ -3,6 +3,7 @@ use tauri::Manager;
 mod capture;
 mod tool_install;
 mod engine;
+mod links;
 mod prores;
 
 /// The webview's localStorage is not a reliable place for app state: WebView2
@@ -328,7 +329,7 @@ pub fn run() {
     .manage(capture::CaptureJobs::default())
     .manage(tool_install::ToolInstall::default())
     .manage(engine::Engine::default())
-    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::install_ffmpeg, tool_install::cancel_tool_install, prores::ffmpeg_available, prores::encode_prores, tool_install::has_homebrew, tool_install::install_homebrew, engine::engine_start])
+    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, capture::train_capture, capture::cancel_capture, capture::read_capture, capture::import_capture, capture::store_capture, capture::capture_tools, capture::open_tools_folder, tool_install::install_capture_tools, tool_install::install_ffmpeg, tool_install::cancel_tool_install, prores::ffmpeg_available, prores::encode_prores, tool_install::has_homebrew, tool_install::install_homebrew, engine::engine_start, links::open_link])
     .setup(|app| {
       capture::init_tools_dir(app.handle());
       #[cfg(windows)]

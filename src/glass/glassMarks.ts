@@ -300,7 +300,13 @@ export class GlassMarksPass extends Pass {
       const P = new Vector3(), walls: number[] = []
       for (let i = 0; i < out.length; i += 4) if (out[i + 3] > -9 && P.set(out[i], out[i + 1], out[i + 2]).distanceTo(eye) < FAR) walls.push(i)
       if (this.grid == null) {
-        if (walls.length < 150) return
+        if (walls.length < 150) {
+          // no buildings near: nothing to look for (an export waits for this answer)
+          this.queue = []
+          Object.assign(this.stats, { waiting: 0, fresh: 0, soft: 0 })
+          this.plans++
+          return
+        }
         let s = 0, c = 0 // the main street direction, a quarter turn being the same
         for (const i of walls) { s += Math.sin(4 * out[i + 3]); c += Math.cos(4 * out[i + 3]) }
         this.grid = Math.atan2(s, c) / 4
@@ -353,7 +359,7 @@ export class GlassMarksPass extends Pass {
       this.stats.soft = soft
       this.stats.planMs = now - t0
       this.plans++
-    }).catch((e: unknown) => { console.warn('glass model: plan failed', e) }).finally(() => { this.planning = false })
+    }).catch((e: unknown) => { console.warn('glass model: plan failed', e); this.plans++ }).finally(() => { this.planning = false })
   }
 
   private axes(k: number): { f: Vector3; r: Vector3; u: Vector3 } {

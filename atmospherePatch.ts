@@ -234,12 +234,18 @@ const AP_MASK = '  if (abs(inputColor.a - 0.25) < 0.02) lightingMask = 0.0;\n'
 const AP_OUT_AT = '  outputColor = vec4(radiance, inputColor.a);\n'
 const AP_OUT = '  outputColor = vec4(radiance, abs(inputColor.a - 0.25) < 0.02 ? 1.0 : inputColor.a);\n'
 
+// Clouds coming or going change three parts of the effect at once, but it stopped at the first change and took the
+// others on the frames after: three builds of its large program (seconds each, the first time) instead of one.
+const AP_PARTS_AT = 'i ||= this.updateOverlay(), i ||= this.updateShadow(), i ||= this.updateShadowLength(), i ||= this.updateLightingMask(),'
+const AP_PARTS = 'i = [this.updateOverlay(), this.updateShadow(), this.updateShadowLength(), this.updateLightingMask()].includes(!0),'
+
 export function patchAerialPerspective(code: string): string | null {
   if (!code.includes(AP_SUN_AT) || code.includes('dclSunVisibility')) return null
   let out = code.replace(AP_SUN_AT, AP_SUN)
   out = before(out, AP_FUNCS_AT, AP_FUNCS)
-  for (const a of [AP_MASK_AT, AP_OUT_AT, AP_BOUNCE_AT, AP_BOUNCE_U_AT]) if (out.split(a).length !== 2) throw new Error('atmospherePatch: anchor missing or not unique; takram changed, re-check the patch')
+  for (const a of [AP_MASK_AT, AP_OUT_AT, AP_BOUNCE_AT, AP_BOUNCE_U_AT, AP_PARTS_AT]) if (out.split(a).length !== 2) throw new Error('atmospherePatch: anchor missing or not unique; takram changed, re-check the patch')
   out = out.replace(AP_BOUNCE_AT, AP_BOUNCE + AP_BOUNCE_AT).replace(AP_BOUNCE_U_AT, AP_BOUNCE_U + AP_BOUNCE_U_AT)
+  out = out.replace(AP_PARTS_AT, AP_PARTS)
   out = out.replace(AP_MASK_AT, AP_MASK_AT + AP_MASK).replace(AP_OUT_AT, AP_OUT)
   const i = out.indexOf(AP_APPLY_AT)
   if (i < 0 || out.indexOf(AP_APPLY_AT, i + 1) >= 0) throw new Error('atmospherePatch: sun-shadow anchor missing or not unique; takram changed, re-check the patch')

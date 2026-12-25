@@ -1,3 +1,4 @@
+import { findPlace } from './LocationsTab'
 import { useEffect, useState, type FC } from 'react'
 import { getState, useStore } from '../state/store'
 import { isTauri } from '../lib/native'
@@ -191,7 +192,7 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
         ))}
       </nav>
       <input className="shot-name" value={name} onChange={e => set(() => ({ name: e.target.value }), false)} />
-      <span className="loc-name"><MapPin size={13} strokeWidth={1.8} />{location}</span>
+      <button className="loc-name" title="Find another place (Ctrl+F)" onClick={findPlace}><MapPin size={13} strokeWidth={1.8} /><span>{location}</span></button>
       <div className="spacer" />
       {status !== '' && <span className="status" onClick={() => getState().setUI({ status: '' })}>{status}</span>}
       <button className="top-tool icon-only" aria-label="Settings" title="Settings (Ctrl+,)" onClick={() => setSettingsOpen(true)}><Settings size={17} /></button>

@@ -34,15 +34,59 @@ pub struct Rect {
 }
 
 struct GpuPrim {
-    vbuf: wgpu::Buffer,
-    ibuf: wgpu::Buffer,
+    buf: wgpu::Buffer,
+    /// where its vertices and its indices start in `buf`
+    vert: u64,
+    idx: u64,
     count: u32,
     bind: wgpu::BindGroup,
+}
+
+/// something on the card waiting for its contents
+pub enum Fill<'a> {
+    /// one level of a texture
+    Texels { tex: wgpu::Texture, mip: u32, w: u32, h: u32, px: &'a [u8] },
+    /// a tile's vertices and indices, primitive after primitive
+    Geometry { buf: wgpu::Buffer, at: u64, len: u64, tile: std::sync::Arc<Decoded> },
+}
+
+impl Fill<'_> {
+    /// bytes on the way there (D3D12 wants images at 512 and rows at 256 bytes)
+    fn size(&self) -> u64 {
+        match self {
+            Fill::Texels { w, h, .. } => (padded_row(w * 4) as u64 * *h as u64).next_multiple_of(512),
+            Fill::Geometry { len, .. } => len.next_multiple_of(512),
+        }
+    }
+    fn write(&self, out: &mut [u8]) {
+        match self {
+            Fill::Texels { w, px, .. } => {
+                let (row, pad) = (*w as usize * 4, padded_row(w * 4) as usize);
+                if row == pad { out[..px.len()].copy_from_slice(px); return; }
+                for (o, i) in out.chunks_exact_mut(pad).zip(px.chunks_exact(row)) { o[..row].copy_from_slice(i); }
+            }
+            Fill::Geometry { tile, .. } => {
+                let mut k = 0;
+                for p in tile.prims.iter().filter(|p| !p.indices.is_empty()) {
+                    for b in [&p.vertices[..], bytemuck::cast_slice(&p.indices)] {
+                        out[k..k + b.len()].copy_from_slice(b);
+                        k += b.len();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// what a texture really takes: the card hands out memory for them 64 KB at a time
+pub fn texture_room(bytes: u64) -> u64 {
+    bytes.next_multiple_of(64 << 10)
 }
 
 struct GpuTile {
     prims: Vec<GpuPrim>,
     _textures: Vec<wgpu::Texture>,
+    geometry: Option<crate::arena::Range>,
     center: DVec3,
     bytes: u64,
     last_used: u64,
@@ -54,10 +98,6 @@ impl Drop for GpuTile {
     /// free the card's memory now: measured 2026-12-10, merely dropping the handles left it
     /// allocated (real use kept climbing while our tiles shrank to a few MB)
     fn drop(&mut self) {
-        for p in &self.prims {
-            p.vbuf.destroy();
-            p.ibuf.destroy();
-        }
         for t in &self._textures {
             t.destroy();
         }
@@ -302,6 +342,13 @@ pub struct Gpu {
     color_pipeline: wgpu::RenderPipeline,
     depth_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
+    /// shadow_pipeline for bare positions, and the buffers shapes pass through on their way to it
+    shape_pipeline: wgpu::RenderPipeline,
+    shape_bufs: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    /// where textures' texels pass through
+    fill_buf: Option<wgpu::Buffer>,
+    /// the tiles' vertices and indices
+    arena: crate::arena::Arena,
     accum_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
     preview_pipeline: wgpu::RenderPipeline,
@@ -584,14 +631,14 @@ impl Gpu {
             multiview: None,
             cache: None,
         });
-        let depth_of = |cull: Option<wgpu::Face>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let depth_of = |cull: Option<wgpu::Face>, stride: usize| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("tiles depth"),
             layout: Some(&depth_layout),
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some("vs_depth"),
                 compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout { array_stride: VERTEX_SIZE as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3] }],
+                buffers: &[wgpu::VertexBufferLayout { array_stride: stride as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3] }],
             },
             primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
             depth_stencil: Some(depth_state.clone()),
@@ -600,7 +647,7 @@ impl Gpu {
             multiview: None,
             cache: None,
         });
-        let (depth_pipeline, shadow_pipeline) = (depth_of(Some(wgpu::Face::Back)), depth_of(None));
+        let (depth_pipeline, shadow_pipeline, shape_pipeline) = (depth_of(Some(wgpu::Face::Back), VERTEX_SIZE), depth_of(None, VERTEX_SIZE), depth_of(None, 12));
         let add = wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add } };
         let full = |entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -647,7 +694,7 @@ impl Gpu {
         let frame_readback = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (padded_row(width * 4) * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         Ok(Gpu {
             glass: None, glass_acc, no_glass,
-            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, shadow_pipeline, accum_pipeline, final_pipeline, preview_pipeline, preview_path: None, preview_at: None, preview_label: String::new(), preview_gain: [1.0; 3], preview_last: Vec::new(), light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
+            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, shadow_pipeline, shape_pipeline, shape_bufs: None, fill_buf: None, arena: Default::default(), accum_pipeline, final_pipeline, preview_pipeline, preview_path: None, preview_at: None, preview_label: String::new(), preview_gain: [1.0; 3], preview_last: Vec::new(), light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
             targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, fixed: std::sync::atomic::AtomicU64::new(0), draws: 0, clock: 0, origin: DVec3::ZERO,
         })
     }
@@ -660,6 +707,7 @@ impl Gpu {
     pub fn drop_tile(&mut self, node: u32) {
         if let Some(t) = self.tiles.remove(&node) {
             self.gpu_bytes -= t.bytes;
+            if let Some(r) = t.geometry { self.arena.give(r); }
         }
     }
 
@@ -707,8 +755,8 @@ impl Gpu {
         }
         let Some((cur, avail)) = self.vram.as_ref().and_then(|v| v.query()) else { return self.budget };
         use std::sync::atomic::Ordering::Relaxed;
-        if self.gpu_bytes == 0 {
-            self.fixed.fetch_max(cur, Relaxed);
+        if self.fixed.load(Relaxed) == 0 {
+            self.fixed.store(cur, Relaxed);
         }
         // A fixed share of the card in our own counted bytes: 85% of what Windows allows, less what
         // the process holds with no tiles, over the driver's overhead per counted byte (measured
@@ -720,7 +768,20 @@ impl Gpu {
         // runs out of memory drops tiles and retries, and compact_if_drifted resets fragmentation.
         let target = avail / 100 * 85;
         let fixed = self.fixed.load(Relaxed).min(target);
-        self.budget.min((target - fixed) * 10 / 13)
+        self.budget.min(((target - fixed) * 10 / 13).saturating_sub(self.arena.slack()))
+    }
+
+    /// With no tiles on the card: remember what this process holds without them. Measured only once
+    /// the card has caught up. (It used to be the highest reading ever taken with no tiles counted,
+    /// often a moment after thousands were dropped and still taking room: 3.8 GB instead of 1.9 GB,
+    /// so the tiles' share fell to 1.8 GB, and every frame started by dropping all of them.)
+    pub fn note_fixed(&mut self) {
+        if !self.tiles.is_empty() { return; }
+        self.arena.clear();
+        self.flush();
+        if let Some((cur, _)) = self.vram.as_ref().and_then(|v| v.query()) {
+            self.fixed.store(cur, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// (this process's real use, what it may use) of the card's memory, MB
@@ -758,13 +819,13 @@ impl Gpu {
 
     pub fn compact_if_drifted(&mut self) -> bool {
         let Some((cur, _)) = self.vram.as_ref().and_then(|v| v.query()) else { return false };
-        let extra = cur.saturating_sub(self.gpu_bytes);
+        let extra = cur.saturating_sub(self.gpu_bytes + self.arena.slack() + self.fixed.load(std::sync::atomic::Ordering::Relaxed));
         if extra < (1536 << 20).max(self.gpu_bytes) {
             return false;
         }
         self.tiles.clear();
         self.gpu_bytes = 0;
-        self.flush();
+        self.note_fixed();
         self.compactions += 1;
         true
     }
@@ -780,17 +841,23 @@ impl Gpu {
         }
     }
 
-    /// upload a decoded tile; each image from `need[i]` (a level of its full chain) down
-    pub fn upload(&mut self, node: u32, d: &Decoded, chains: &[Option<&MipChain>], need: &[u32]) {
+    /// upload a decoded tile; each image from `need[i]` (a level of its full chain) down. The
+    /// images' texels are added to `fills`: `fill` them before anything is drawn or dropped.
+    pub fn upload<'a>(&mut self, node: u32, d: &std::sync::Arc<Decoded>, chains: &[Option<&'a MipChain>], need: &[u32], fills: &mut Vec<Fill<'a>>) {
         for attempt in 0..4 {
+            let (had, mark) = (fills.len(), self.arena.mark());
             self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            self.upload_once(node, d, chains, need);
+            self.upload_once(node, d, chains, need, fills);
             let v = pollster::block_on(self.device.pop_error_scope());
             let o = pollster::block_on(self.device.pop_error_scope());
             let Some(e) = o.or(v) else { return };
             // the card is full after all: drop this tile, free the oldest quarter and try again
+            // (the others get their texels first: some of them may go)
+            fills.truncate(had);
+            self.fill(fills);
             self.drop_tile(node);
+            self.arena.forget_since(mark);
             self.oom_retries += 1;
             eprintln!("GPU out of memory uploading a tile (attempt {}): {e}", attempt + 1);
             let mut v: Vec<(u64, u32)> = self.tiles.iter().map(|(k, t)| (t.last_used, *k)).collect();
@@ -803,7 +870,55 @@ impl Gpu {
         eprintln!("GPU out of memory: tile {node} left out of this frame");
     }
 
-    fn upload_once(&mut self, node: u32, d: &Decoded, chains: &[Option<&MipChain>], need: &[u32]) {
+    /// Copies the contents of many tiles in one go, through one buffer. (A write per buffer, texture
+    /// and level made a buffer of its own for each: a dense city has 100,000s of them a frame.)
+    pub fn fill(&mut self, fills: &mut Vec<Fill>) {
+        const ROOM: u64 = 64 << 20;
+        let mut at = 0;
+        while at < fills.len() {
+            let (mut end, mut total, mut offs) = (at, 0u64, Vec::new());
+            while end < fills.len() && (end == at || total + fills[end].size() <= ROOM) {
+                offs.push(total);
+                total += fills[end].size();
+                end += 1;
+            }
+            let part = &fills[at..end];
+            at = end;
+            if !self.fill_buf.as_ref().is_some_and(|b| b.size() >= total) {
+                self.fill_buf = Some(self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("texels"), size: total.max(ROOM), usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
+            }
+            let buf = self.fill_buf.as_ref().unwrap();
+            {
+                let mut view = self.queue.write_buffer_with(buf, 0, std::num::NonZeroU64::new(total).unwrap()).expect("no memory for the pictures' texels");
+                let mut rest: &mut [u8] = &mut view;
+                let mut parts = Vec::with_capacity(part.len());
+                for f in part {
+                    let (a, b) = rest.split_at_mut(f.size() as usize);
+                    parts.push((f, a));
+                    rest = b;
+                }
+                use rayon::prelude::*;
+                parts.into_par_iter().with_min_len(8).for_each(|(f, out)| f.write(out));
+            }
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            for (f, off) in part.iter().zip(&offs) {
+                match f {
+                    Fill::Texels { tex, mip, w, h, .. } => enc.copy_buffer_to_texture(
+                        wgpu::TexelCopyBufferInfo { buffer: buf, layout: wgpu::TexelCopyBufferLayout { offset: *off, bytes_per_row: Some(padded_row(w * 4)), rows_per_image: Some(*h) } },
+                        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: *mip, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                        wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
+                    ),
+                    Fill::Geometry { buf: to, at, len, .. } => enc.copy_buffer_to_buffer(buf, *off, to, *at, *len),
+                }
+            }
+            self.queue.submit([enc.finish()]);
+            self.pending += total;
+            if self.pending > 256 << 20 { self.flush(); }
+        }
+        fills.clear();
+    }
+
+    fn upload_once<'a>(&mut self, node: u32, d: &std::sync::Arc<Decoded>, chains: &[Option<&'a MipChain>], need: &[u32], fills: &mut Vec<Fill<'a>>) {
         self.drop_tile(node);
         let mut bytes = 0u64;
         let mut textures = Vec::with_capacity(chains.len());
@@ -817,15 +932,9 @@ impl Gpu {
                     let lv = &c.levels[skip..];
                     let t = self.device.create_texture(&wgpu::TextureDescriptor { label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: lv.len() as u32, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
                     for (m, px) in lv.iter().enumerate() {
-                        let (mw, mh) = ((w >> m).max(1), (h >> m).max(1));
-                        self.queue.write_texture(
-                            wgpu::TexelCopyTextureInfo { texture: &t, mip_level: m as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                            px,
-                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(mw * 4), rows_per_image: Some(mh) },
-                            wgpu::Extent3d { width: mw, height: mh, depth_or_array_layers: 1 },
-                        );
-                        bytes += px.len() as u64;
+                        fills.push(Fill::Texels { tex: t.clone(), mip: m as u32, w: (w >> m).max(1), h: (h >> m).max(1), px });
                     }
+                    bytes += texture_room(lv.iter().map(|px| px.len() as u64).sum());
                     levels.push(c.base + skip as u32);
                     views.push(Some(t.create_view(&Default::default())));
                     textures.push(t);
@@ -838,24 +947,22 @@ impl Gpu {
         }
         let white_view = self.white.create_view(&Default::default());
         let mut prims = Vec::with_capacity(d.prims.len());
+        let len: u64 = d.prims.iter().filter(|p| !p.indices.is_empty()).map(|p| (p.vertices.len() + p.indices.len() * 4) as u64).sum();
+        let device = &self.device;
+        let geometry = (len > 0).then(|| self.arena.take(len, |size| device.create_buffer(&wgpu::BufferDescriptor { label: Some("tiles"), size, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })));
+        bytes += len;
+        let mut at = geometry.map_or(0, |r| r.at);
+        if let Some(r) = &geometry { fills.push(Fill::Geometry { buf: self.arena.buffer(r).clone(), at: r.at, len, tile: d.clone() }); }
         for p in &d.prims {
             if p.indices.is_empty() {
                 continue;
             }
-            // not create_buffer_init: with the card full it panics on the buffer it didn't get (wgpu 25,
-            // Buffer::get_mapped_range), before `upload` can free memory and try again
-            let filled = |b: &[u8], usage: wgpu::BufferUsages| {
-                let r = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: b.len() as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-                self.queue.write_buffer(&r, 0, b);
-                r
-            };
-            let vbuf = filled(&p.vertices, wgpu::BufferUsages::VERTEX);
-            let ibuf = filled(bytemuck::cast_slice(&p.indices), wgpu::BufferUsages::INDEX);
-            bytes += (p.vertices.len() + p.indices.len() * 4) as u64;
+            let (vert, idx) = (at, at + p.vertices.len() as u64);
+            at = idx + p.indices.len() as u64 * 4;
             let view = p.image.and_then(|i| views.get(i).and_then(|v| v.as_ref())).unwrap_or(&white_view);
             let wrap = p.wrap[0].min(2) as usize;
             let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.tex_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.samplers[wrap]) }] });
-            prims.push(GpuPrim { vbuf, ibuf, count: p.indices.len() as u32, bind });
+            prims.push(GpuPrim { buf: self.arena.buffer(geometry.as_ref().unwrap()).clone(), vert, idx, count: p.indices.len() as u32, bind });
         }
         self.gpu_bytes += bytes;
         self.uploaded_bytes += bytes;
@@ -863,7 +970,7 @@ impl Gpu {
         if self.pending > 256 << 20 {
             self.flush();
         }
-        self.tiles.insert(node, GpuTile { prims, _textures: textures, center: d.center, bytes, last_used: self.clock, levels });
+        self.tiles.insert(node, GpuTile { prims, _textures: textures, geometry, center: d.center, bytes, last_used: self.clock, levels });
     }
 
     /// start a frame: clear the accumulation; matrices and offsets are relative to `origin` from here on
@@ -1239,8 +1346,8 @@ impl Gpu {
                 if !depth_only {
                     rp.set_bind_group(1, &p.bind, &[]);
                 }
-                rp.set_vertex_buffer(0, p.vbuf.slice(..));
-                rp.set_index_buffer(p.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                rp.set_vertex_buffer(0, p.buf.slice(p.vert..p.idx));
+                rp.set_index_buffer(p.buf.slice(p.idx..p.idx + p.count as u64 * 4), wgpu::IndexFormat::Uint32);
                 rp.draw_indexed(0..p.count, 0, 0..1);
                 n += 1;
             }
@@ -1469,6 +1576,73 @@ impl Gpu {
         }
         self.queue.submit([enc.finish()]);
         self.draws += n;
+    }
+
+    /// sun shadow: draw tiles into cascade k from their shapes alone. They pass through one pair of
+    /// buffers, filled and drawn in turns: two buffers and a write each for every tile cost more
+    /// than drawing them.
+    pub fn shadow_shapes(&mut self, k: usize, shapes: &[std::sync::Arc<crate::decode::Shape>], vp: &DMat4) {
+        const ROOM: u64 = 32 << 20;
+        self.set_camera(vp, DVec3::Z);
+        let mut at = 0;
+        while at < shapes.len() {
+            // as many as fit (one that is bigger than the room gets buffers of its own size)
+            let (mut nv, mut ni, mut end) = (0u64, 0u64, at);
+            while end < shapes.len() {
+                let (v, i) = (shapes[end].pos.len() as u64 * 12, shapes[end].count() as u64 * 4);
+                if end > at && (nv + v > ROOM || ni + i > ROOM) { break; }
+                nv += v;
+                ni += i;
+                end += 1;
+            }
+            let part = &shapes[at..end];
+            at = end;
+            if ni == 0 { continue; }
+            let fits = |b: &(wgpu::Buffer, wgpu::Buffer)| b.0.size() >= nv && b.1.size() >= ni;
+            if !self.shape_bufs.as_ref().is_some_and(fits) {
+                let make = |size: u64, usage: wgpu::BufferUsages| self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("shapes"), size: size.max(ROOM), usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                self.shape_bufs = Some((make(nv, wgpu::BufferUsages::VERTEX), make(ni, wgpu::BufferUsages::INDEX)));
+            }
+            let mut draws = Vec::with_capacity(part.len());
+            let (vb, ib) = self.shape_bufs.as_ref().unwrap();
+            {
+                let mut vv = self.queue.write_buffer_with(vb, 0, std::num::NonZeroU64::new(nv).unwrap()).unwrap();
+                let mut iv = self.queue.write_buffer_with(ib, 0, std::num::NonZeroU64::new(ni).unwrap()).unwrap();
+                let (mut v0, mut i0) = (0usize, 0usize);
+                for s in part {
+                    let pb: &[u8] = bytemuck::cast_slice(&s.pos);
+                    vv[v0 * 12..v0 * 12 + pb.len()].copy_from_slice(pb);
+                    let out = &mut iv[i0 * 4..(i0 + s.count()) * 4];
+                    if s.idx32.is_empty() {
+                        for (o, i) in out.chunks_exact_mut(4).zip(&s.idx16) { o.copy_from_slice(&(*i as u32).to_le_bytes()); }
+                    } else {
+                        out.copy_from_slice(bytemuck::cast_slice(&s.idx32));
+                    }
+                    draws.push(((s.center - self.origin).as_vec3(), i0 as u32..(i0 + s.count()) as u32, v0 as i32));
+                    v0 += s.pos.len();
+                    i0 += s.count();
+                }
+            }
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            {
+                let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[], depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &self.shadow_views[k], depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }), timestamp_writes: None, occlusion_query_set: None });
+                rp.set_viewport(0.0, 0.0, SHADOW_SIZE as f32, SHADOW_SIZE as f32, 0.0, 1.0);
+                rp.set_pipeline(&self.shape_pipeline);
+                rp.set_bind_group(0, &self.cam_bind, &[]);
+                rp.set_vertex_buffer(0, vb.slice(..));
+                rp.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                for (o, range, base) in &draws {
+                    if range.is_empty() { continue; }
+                    rp.set_push_constants(wgpu::ShaderStages::VERTEX, 0, bytemuck::bytes_of(&TilePc { offset: [o.x, o.y, o.z], id: 0 }));
+                    rp.draw_indexed(range.clone(), *base, 0..1);
+                }
+            }
+            self.queue.submit([enc.finish()]);
+            self.draws += draws.len() as u64;
+            // the copies' staging memory goes back once the card has caught up
+            self.pending += nv + ni;
+            if self.pending > 256 << 20 { self.flush(); }
+        }
     }
 
     /// probe: the depth so far
@@ -1843,6 +2017,27 @@ mod shader_tests {
             .validate(&m)
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
     }
+    /// (needs a graphics card, so only by hand: cargo test --release upload_speed -- --ignored --nocapture)
+    #[test]
+    #[ignore]
+    fn upload_speed() {
+        use crate::decode::{Decoded, Image, MipChain, Prim};
+        let mut g = super::Gpu::new(640, 360, 2 << 30).unwrap();
+        let chain = || { let (mut w, mut levels) = (256u32, Vec::new()); loop { levels.push(vec![(w % 251) as u8; (w * w * 4) as usize]); if w == 1 { break; } w /= 2; } MipChain { base: 0, w: 256, h: 256, levels } };
+        let chains: Vec<MipChain> = (0..256).map(|_| chain()).collect();
+        let tile = std::sync::Arc::new(Decoded { center: glam::DVec3::ZERO, prims: vec![Prim { vertices: vec![0; 24 * 600], indices: vec![0; 1800], image: Some(0), wrap: [1, 1] }], images: vec![Image { bytes: Vec::new(), w: 256, h: 256, texel_m: 0.1 }], ram_bytes: 0, gpu_bytes: 0 });
+        for round in 0..3 {
+            let t = std::time::Instant::now();
+            for k in 0..8u32 {
+                let mut fills = Vec::new();
+                for (i, c) in chains.iter().enumerate() { g.upload(k * 256 + i as u32, &tile, &[Some(c)], &[0], &mut fills); }
+                g.fill(&mut fills);
+            }
+            g.wait();
+            println!("round {round}: {:.0} ms for 2048 tiles, {} MB", t.elapsed().as_secs_f64() * 1e3, g.gpu_bytes >> 20);
+        }
+    }
+
     #[test]
     fn half_floats() {
         for (v, b) in [(0.0f32, 0u16), (1.0, 0x3c00), (0.5, 0x3800), (65504.0, 0x7bff), (2.0, 0x4000), (6.103_515_6e-5, 0x0400), (1.0 / 3.0, 0x3555)] { assert_eq!(super::f16_bits(v), b, "{v}"); }

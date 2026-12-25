@@ -5,7 +5,7 @@ import { useStore } from '../state/store'
 import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { formatTimecode } from '../lib/timeline'
-import { canEncodeH264, estimateEngine, hasEngineTimes, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress, partialVideo } from '../render/exporter'
+import { VIDEO_QUALITY, canEncodeH264, estimateEngine, hasEngineTimes, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress, type VideoQuality, partialVideo } from '../render/exporter'
 import { ffmpegAvailable, installFfmpeg, isTauri } from '../lib/native'
 import { engineSupport } from '../render/nativeExport'
 import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
@@ -47,6 +47,7 @@ export const ExportDialog: FC = () => {
   const range = [startTime, Math.min(p.duration, Math.max(startTime + 1 / p.fps, trim?.[1] ?? p.duration))]
   const setRange = (next: [number, number]): void => setTrim(next[0] === 0 && next[1] === p.duration ? null : next)
   const [quality, setQuality] = useState<keyof typeof QUALITY>(() => (Object.keys(QUALITY) as (keyof typeof QUALITY)[]).find(q => QUALITY[q].tileQuality === saved?.tileQuality) ?? 'high')
+  const [videoQ, setVideoQ] = useState<VideoQuality>(saved?.videoQuality ?? 'high')
   const [samples, setSamples] = useState(saved?.motionSamples ?? QUALITY.high.motionSamples)
   const [waitTiles, setWaitTiles] = useState(saved?.waitForTiles ?? true)
   const [cloudQ, setCloudQ] = useState<'high' | 'ultra'>(saved?.cloudQuality ?? 'high')
@@ -87,7 +88,7 @@ export const ExportDialog: FC = () => {
     } finally { stop?.() }
   }
   const settings: ProjectExportSettings = {
-    format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, customRange: !still && trim != null, motionSamples: samples, waitForTiles: waitTiles, cloudQuality: cloudQ,
+    format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, customRange: !still && trim != null, motionSamples: samples, waitForTiles: waitTiles, cloudQuality: cloudQ, videoQuality: videoQ,
     tileQuality: QUALITY[quality].tileQuality, warmup: QUALITY[quality].warmup, renderer: useEngine ? 'engine' : 'browser',
   }
 
@@ -143,6 +144,7 @@ export const ExportDialog: FC = () => {
                 <Row label="Log curve"><Select value={p.logFormat} onChange={v => set(() => ({ logFormat: v }))} options={LOG_FORMATS.filter(l => l.curve !== 'linear').map(l => ({ value: l.id, label: l.name }))} /></Row>
               )}
               {(format === 'png16-log' || format === 'mp4-log' || format === 'mov-log') && <p className="hint">{fmt.note}</p>}
+              {isMp4 && !still && <Row label="Video quality" hint="How much the finished video is compressed. Best makes a larger file than High, for grading or editing further"><Segmented value={videoQ} onChange={v => setVideoQ(v as VideoQuality)} options={(['small', 'high', 'best'] as const).map(k => ({ value: k, label: VIDEO_QUALITY[k].label }))} /></Row>}
               {!h264 && <p className="hint warn">This browser can't encode H.264 at {res.w}×{res.h}. Use an image sequence or a lower resolution.</p>}
             </Section>
             {still ? (

@@ -352,14 +352,16 @@ fn built_up_at(pE: vec3<f32>) -> f32 {
 }
 
 // Too narrow for a room behind it: antennas, spires, masts, poles (CityLights.ts thinHere). Along the wall both
-// sides must end within 8 m altogether, with sky or something well behind next to them.
-fn thin_here(pE: vec3<f32>, nE: vec3<f32>) -> bool {
+// sides must end within 8 m altogether, with sky or something well behind next to them; within 14 m far above
+// the street, where the feet of big masts are wider than that and no building is so narrow.
+fn thin_here(pE: vec3<f32>, nE: vec3<f32>, hG: f32) -> bool {
+  let most = mix(7.5, 13.5, smoothstep(120.0, 200.0, hG));
   let nh = normalize(vec3<f32>(nE.xy, 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
   let tw = vec3<f32>(-nh.y, nh.x, 0.0);
   var wide = 0.0;
   for (var side = -1.0; side < 2.0; side += 2.0) {
     var ended = false;
-    for (var i = 1; i <= 5; i++) {
+    for (var i = 1; i <= 9; i++) {
       let e = pE + tw * (side * 1.5 * f32(i));
       let p = enu_to_px(e);
       if (p.x < 0.0 || p.y < 0.0 || p.x >= at.piece.z || p.y >= at.piece.w) { return false; }
@@ -367,8 +369,9 @@ fn thin_here(pE: vec3<f32>, nE: vec3<f32>) -> bool {
       let there = at.enu0.xyz * e.x + at.enu1.xyz * e.y + at.enu2.xyz * e.z + at.enu_rel.xyz;
       if (r.w < 0.5 || length(r.xyz - at.cam_rel.xyz) > length(there - at.cam_rel.xyz) + 8.0) { ended = true; break; }
       wide += 1.5;
+      if (wide > most) { return false; }
     }
-    if (!ended || wide > 7.5) { return false; }
+    if (!ended) { return false; }
   }
   return true;
 }
@@ -481,7 +484,7 @@ fn city_light(rel: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, nw: vec3<f32>, sk
     known *= 1.0 - smoothstep(0.3, 0.7, -textureLoad(glass_panes, g_px, 0).b / max(gm.g, 1e-4)) * (1.0 - smoothstep(25.0, 40.0, hG));
   }
   // (a wall known to have no window here has no light either)
-  if (vertical > 0.0 && hG > 3.0 && (leafy < 0.5 || known > 0.5) && water < 0.5 && builtUp > 0.01 && (known < 0.99 || glassHere > 0.004) && !thin_here(pE, nE)) {
+  if (vertical > 0.0 && hG > 3.0 && (leafy < 0.5 || known > 0.5) && water < 0.5 && builtUp > 0.01 && (known < 0.99 || glassHere > 0.004) && !thin_here(pE, nE, hG)) {
     let q = pE.xy + at.c2.xy;
     let along = select(q.x, q.y, abs(nE.x) > abs(nE.y));
     let blk = floor(q / 40.0);

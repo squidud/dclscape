@@ -8,7 +8,7 @@
 //  - a single encode to Rec.709 display or camera log.
 
 import { getSettings } from '../state/settings'
-import { CanvasSource, QUALITY_VERY_HIGH, canEncodeVideo } from 'mediabunny'
+import { CanvasSource, Quality, canEncodeVideo } from 'mediabunny'
 import { chooseFile, openMp4, writeDest } from './videoOut'
 import { groundStatus } from './GroundTraffic'
 import { cityNet } from './CityLights'
@@ -46,6 +46,8 @@ export interface ExportOptions {
   warmup: number // frames rendered before capture for temporal effects
   /** volumetric clouds: 'high' as in the preview (default), 'ultra' finer steps near the camera and sharper cloud shadows */
   cloudQuality?: 'high' | 'ultra'
+  /** MP4 only; default 'high' */
+  videoQuality?: VideoQuality
   /** render one frame at `start` to a single image file */
   still?: boolean
   directory?: FileSystemDirectoryHandle
@@ -104,6 +106,19 @@ function messageFrames(): { requestAnimationFrame: (cb: () => void) => number; c
     cancelAnimationFrame: id => { cbs.delete(id) },
     close: () => { ch.port1.close(); ch.port2.close() },
   }
+}
+
+/**
+ * MP4 quality: the H.264 quantizer, and Mbit/s for a 4K 24p frame where the encoder only takes a bitrate (macOS).
+ * On a 4K night city, 20 is 45 dB from the master at about half the size of 16; 24 is 43 dB at a third.
+ */
+export type VideoQuality = 'small' | 'high' | 'best'
+export const VIDEO_QUALITY: Record<VideoQuality, { label: string; qp: number; mbps: number }> = {
+  small: { label: 'Small', qp: 24, mbps: 60 }, high: { label: 'High', qp: 20, mbps: 110 }, best: { label: 'Best', qp: 16, mbps: 200 },
+}
+function mp4Quality(q: VideoQuality, w: number, h: number, fps: number): Quality {
+  const { qp, mbps } = VIDEO_QUALITY[q]
+  return new Quality({ quantizer: qp, bitrate: Math.round(mbps * 1e6 * Math.pow(w * h / (3840 * 2160), 0.9) * Math.pow(fps / 24, 0.6)) })
 }
 
 export async function canEncodeH264(w: number, h: number): Promise<boolean> {
@@ -198,7 +213,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
     // asked before the render, and written while it runs
     const dest = await chooseFile(`${name}${opts.format === 'mp4-log' ? `_${fmt.id}` : ''}.mp4`, FILE_KINDS.mp4, opts.directory)
     const out = openMp4(dest, fps)
-    const source = new CanvasSource(canvas, { codec: 'avc', quality: QUALITY_VERY_HIGH, keyFrameInterval: 1, onEncodedPacket: out.packet })
+    const source = new CanvasSource(canvas, { codec: 'avc', quality: mp4Quality(opts.videoQuality ?? 'high', w, h, fps), keyFrameInterval: 1, onEncodedPacket: out.packet })
     out.output.addVideoTrack(source, { frameRate: fps, maximumPacketCount: Math.max(1, Math.round((opts.end - opts.start) * fps)) + 2 })
     let written = 0
     await out.start()
@@ -1112,6 +1127,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   const up = new NE.EngineUploads(base)
   const glass = runtime.glass?.on === true ? runtime.glass : null
   let stopWhy = 'the export ended in the app'
+  let failed = false
   try {
     await fetch(`${base}/clear`, { method: 'POST' })
     resetTrafficLibrary() // the uploads (vehicle models among them) are gone: send them again
@@ -1320,6 +1336,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
     onProgress({ frame: total, total, stage: 'Finalising', eta: 0 })
     await sink.close()
   } catch (e) {
+    failed = true
     // why the export ended early: sent with the stop request, so the engine's log says who stopped it
     stopWhy = signal.aborted ? 'the user cancelled the export' : `the export failed in the app: ${String((e as Error)?.message ?? e)}`
     partialVideo.path = await sink.abort?.().catch(() => null) ?? null
@@ -1327,7 +1344,9 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   } finally {
     exactPixels = false
     glass?.stop()
-    if (running) void fetch(`${base}/cancel`, { method: 'POST', body: stopWhy }).catch(() => {})
+    if (running) await fetch(`${base}/cancel`, { method: 'POST', body: stopWhy }).catch(() => {})
+    // what was prepared for the engine can be 20 GB; after an error it stays until the engine starts again, to look into
+    if (!failed || signal.aborted) await fetch(`${base}/clear`, { method: 'POST' }).catch(() => {})
     Scheduler.setXRSession(null as unknown as XRSession)
     frames.close()
     cam.params.fieldParity = -1

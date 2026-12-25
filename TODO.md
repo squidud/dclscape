@@ -11,11 +11,11 @@ The one shared to-do list for every agent on this repo. Read it before you start
 - Type-check with `npx tsc -b` (or `-p tsconfig.app.json`; plain `-p .` checks nothing). After changing atmospherePatch.ts, delete node_modules/.vite and restart the dev server.
 - Icons: `npx tauri icon src-tauri/app-icon.svg`, copy the SVG to `public/favicon.svg`.
 
-## Window model (public/glass, src/glass; ships with the next release)
+## Window model (public/glass, src/glass; in releases since 0.7.8)
 
 - Runs with WebGPU, or WebGL 2 in a worker where there is none (`?glassgl` forces it on the dev server); both agree to 2/255. The user decided to ship it (2026-12-23), knowing Google's tile policy is a grey area for it. Never train, mark or score on Google tiles; never ship or commit final.pt or tools/glasslab. Credits: README and public/glass/README.txt (the DINOv3 licence must stay beside the model). History and scores: tools/glassmark/NOTES.md.
-- [ ] Not tested: Mac. A 30 s 4K night shot was rendered once (2026-12-24, before the fix below). An export first searches the shot for windows (about 20 s for the first frame of a dense city view, 1-3 s per later frame). Known limits: some netting and dark bare walls still read as glass; the balconies of melbourne-13x12-916582094 are marked as whole columns (agreed rule: doors only).
-- [ ] Window lights (2026-12-24): an export now uses every wall found anywhere in the shot in every frame that shows it (glass.rs TIERS, glassMarks.ts playFar), so lights no longer change as the camera comes near; low walls with next to no glass found (glassRects.ts BARE) get drawn windows; narrow masts get none (thin_here / thinHere). Confirm on a full 30 s shot; the Willis Tower masts still glow faintly near the bottom.
+- [ ] Not tested: Mac. An export first searches the shot for windows (about 20 s for the first frame of a dense city view, 1-3 s per later frame). Known limits: some netting and dark bare walls still read as glass (measured 2026-12-25 on the open city pictures: 1-7% of bare wall at any brightness, so a stricter cutoff for dark walls loses more glass than it cleans; it needs about ten more marked pictures of dark bare walls and a retrain); the balconies of melbourne-13x12-916582094 are marked as whole columns (agreed rule: doors only).
+- [ ] Window lights (2026-12-24): an export now uses every wall found anywhere in the shot in every frame that shows it (glass.rs TIERS, glassMarks.ts playFar), so lights no longer change as the camera comes near; low walls with next to no glass found (glassRects.ts BARE) get drawn windows; narrow masts get none (thin_here / thinHere). The user found them good in a long night render (2026-12-24). The Willis Tower masts are dark to the foot now (checked 2026-12-25 in renders of the user's shot).
 - [ ] New in 0.7.8, check in a full render: far window lights are separate points, as many as up close (`farLight` in CityLights.ts, `far_light` in atmosphere.wgsl; only four frames were re-rendered). Loading states: Liquid.tsx, liquid.css, lib/boot.ts, index.html; not tried on a Mac yet.
 - [ ] Start-up (render/buildFirst.ts): the first start after an update takes about 9 s with the animation moving (0.7.8: 20 s, frozen for 16 s), the second about 4 s; not tried in the installed app or on a Mac. Later starts are 0.4 s slower than in 0.7.8.
 
@@ -26,11 +26,10 @@ The one shared to-do list for every agent on this repo. Read it before you start
 - Patterns shared by both renderers need a whole-number hash (`r_hash`, `s_hash`, `cell_hash`): `fract(sin(dot()))` of large numbers differs between WebGL and wgpu (rain curtains stood in different places until 2026-12-23).
 - Lengths in the Bruneton shaders are kilometres (GLSL's constant `m` is 1 there): atmospherePatch.ts and atmosphere.wgsl had limits written in metres until 2026-12-23.
 - [ ] Memory settings (Settings > Native render engine) not measured on a 16 GB PC or a 24 GB Mac; the engine's memory ran ~14 GB above its own counters.
-- [ ] Speed: Shinjuku 4K Ultra later frames ~64 s (target ~10 s): decode reuse, mip building (~14 s), upload (~13 s). A 240-frame run has not been done.
-- [ ] Timelapses with a low sun take 10-20 s per frame at HD: 30,000-50,000 shadow tiles are decoded again for every frame.
+- [ ] Speed (2026-12-25; checked in test renders, not in the desktop app): tiles stay loaded between frames, shadow tiles are kept as bare shapes, the map comes in over four connections (net.rs). Japan HD at low sun 11.4 -> 1.0 s a frame; a 4K Chicago night frame about 8 -> 5.5 s, the first one with its map 559 -> 242 s. A long run and dense 4K cities (Shinjuku, ~64 s a frame before) were not timed again.
+- Old render data in %TEMP%/dcl-engine-up-* and -out-* is cleared when the engine starts and after each finished or cancelled export (`sweep_old`, main.rs). After an error it stays until the next start.
 - [ ] A crashed render job restarts at its last finished frame, up to 3 tries (engine main.rs run_child; built, tested with forced crashes only). The reason now goes into engine.log.
 - [ ] Vehicle lamps light the road and vehicle bodies get only the sky their street sees (HeadlightPass.ts, GroundTraffic.tsx skyShare, engine traffic.wgsl fs_beam): checked on Chicago stills in both renderers; a full-length export and a Mac are not.
-- [ ] Old render data in %TEMP%/dcl-engine-up-* is never cleared (18 GB for a 1200-frame timelapse).
 - [ ] Seen once each, cause unknown, wait for a new case and read the kept logs (dcl-engine-out-<port>-1/-2): graphics device lost (nvlddmkm 153); a still from the wrong camera; a UHD Ultra job ending with exit code 1.
 - [ ] wgpu 25 never frees render bundles: bundles were removed; revisit on a wgpu upgrade.
 - [ ] Not built: a pass picker in the live render view, a view during the map download.
@@ -40,7 +39,7 @@ The one shared to-do list for every agent on this repo. Read it before you start
 ## To check in the installed app (needs the user or their machine)
 
 - [ ] Export: live render view on a slow 4K frame, MOV on macOS (Homebrew).
-- [ ] Export asks for the file first and writes as it goes (src/render/videoOut.ts, write_part in lib.rs): X.mp4.part plus a playable X.partial.mp4, kept after a cancel, error or crash. Before, a 1 GB MP4 sent in one piece killed the web view. Tested in the sandbox; confirm in the desktop app with a long 4K MP4. A 30 s 4K night MP4 is about 1 GB: consider a lower default quality.
+- [ ] Export asks for the file first and writes as it goes (src/render/videoOut.ts, write_part in lib.rs): X.mp4.part plus a playable X.partial.mp4, kept after a cancel (checked by the user), error or crash. Still to confirm: a long 4K MP4 finishing in the desktop app. MP4s have a Video quality choice, High by default (exporter.ts VIDEO_QUALITY): on an HD night clip 28% smaller than Best (the old setting), Smaller file 49%; not measured at 4K; macOS goes by bitrate.
 - [ ] Projects: a .dclpack with map data; the desktop file store for street maps.
 - [ ] Context menus, Settings (UI scale, autosave, Check now), small window sizes, onboarding, placed birds/aircraft at the user's window size, imperial readouts.
 - [ ] Splats: scan tools on Windows, a first real scan from photos, phone/HEIC.
@@ -48,26 +47,24 @@ The one shared to-do list for every agent on this repo. Read it before you start
 
 ## Look, for the user to judge
 
-- [ ] Old reflection rule (released builds): a grey glass tower west of the Loop takes no glass; a shaded stone wall with a blurry photo and dark brick at a distance read as glass; blotches on dark towers in Mirror mode; glass stays on rock when the street map can't load.
+- [ ] Old reflection rule (only used with Find real windows off): a grey glass tower west of the Loop takes no glass; a shaded stone wall with a blurry photo and dark brick at a distance read as glass; blotches on dark towers in Mirror mode; glass stays on rock when the street map can't load.
 
 ## Features to finish
 
+- [ ] Location search (src/lib/places.ts, src/ui/LocationsTab.tsx, goTo.ts, src-tauri/src/links.rs): photos and descriptions come from Wikipedia/Wikimedia Commons at run time (no key; 200 requests a minute per address; credits shown in the preview). Not tried on a Mac. The photos in src/lib/locations.ts are links to Commons files: if one is replaced or deleted there, the tile goes blank.
+- [ ] At the next release: put the photo search, headlights and new screenshots on the website (dcscape-site describes 0.7.8 only) and in RELEASE_NOTES.md.
 - [ ] Trailer clips (tools/capture/record.mjs, tools/capture/trailer): six recorded at 4K. Not recorded: Outline this building (needs one building lookup on Overpass, blocked in tools/capture: ask the user).
 - [ ] Real cameras and lenses (src/lib/bodies.ts, lenses.ts, looks.ts, src/ui/gear): names in plain text, no logos. Colour measured for DJI, Sony FX, Canon EOS R and both ARRIs (samples in F:/dclscape-cam); GoPro is part measured; RED and the Inspire 3 are estimates, no usable samples found (RED's clips are licensed for internal testing only). Mavic 3 colour is weak on dark backlit scenes. Lens flare, bokeh and sharpness are estimates. The user finds the cameras good generally (2026-12-23).
 - [ ] Camera and lens pictures are now line drawings with real coated-glass reflections: look them over in the app.
-- [ ] Engine export "Preparing frames" took about 7 s a frame when more walls were in view than the window finder holds. Fixed (1.8 s in the same test): confirm on a long 4K shot.
-- [ ] Website: the day pictures 0636 to 1650 are still 1080p (the slideshow is all 4K now).
-- [ ] Switching between Fast and Final takes several seconds: probably because `<Clouds>` mounts and unmounts in src/render/Effects.tsx, so the composer rebuilds its passes and recompiles the shaders. Try keeping both versions compiled; not tried or timed yet.
 - [ ] Trains: metro and light rail stay one schedule per line (running through merges needs a headway check); European tagging (S-Bahn/RER) not checked. Crossover tracks as links were tried and dropped 2026-12-23: +1 link in three areas; most of the track ends seen in the middle of the map go underground.
-- [ ] Free-flowing roads (motorways) still use the simple conveyor; cars never turn at junctions.
+- [ ] Cars turn at junctions and wait at stop lines placed by the crossing road's real width (src/sim/junctions.ts; checked in Chicago and Manhattan renders, preview and export agree). Left: a few overlaps where Chicago's two-level streets meet on the map; free-flowing roads (motorways) still use the simple conveyor.
 - [ ] Without any street map (offline, or an area never loaded) rivers and harbours past the detected blue water draw as plain dark ground.
-- [ ] Outlining a building with OpenStreetMap down waits ~30 s before it says so.
 
 ## Notes
 - Website (2026-12-13): source in ~/git/dcscape-site (plain HTML/CSS/JS; git initialised, nothing committed yet), served from /var/www/dclscape on the droplet (symlinked at matthewreichard.space/dclscape/). The droplet's cron /root/dclscape-refresh-071.py rewrites installers.json and the data-os hrefs in download/index.html every 5 min, so keep that markup. Cloudflare proxies the domain and caches CSS/JS for 4 h: bump the ?v= on site.css/site.js when they change. Deploy: tar the folder (minus installers.json), unpack to /var/www/dclscape.new, copy installers.json across, swap dirs.
 
 - OSM (Overpass bans connections that ask too much; this IP has been banned twice, the second time from capture tooling re-downloading in fresh browser profiles): every answer is kept for good in lib/osmStore.ts (desktop: `%LOCALAPPDATA%\com.dclscape.app\osm\`; dev server: the repo's `.osm-cache/`, shared by every profile, the sandbox and tools/capture; elsewhere Cache Storage). Never expire, delete or re-key stored areas. A new kind of data is a new layer in ground.ts LAYERS: stored areas then fetch only that layer. Request budget in `overpass()`: one at a time, 10 s apart, 60 per 24 h (localStorage `dclscape-osm-log`); bans rest a server 7 days. tools/capture blocks Overpass outright: open new areas in the sandbox pane first.
-- The Google/ion auth plugin leaves the preview at errorTarget 20, not World.tsx's 8.
+- The Google/ion auth plugin leaves the preview at errorTarget 20, not World.tsx's 8. Kept on purpose: in downtown Chicago Fast mode ran at 26 fps with 20, 22 with 12 and 15 with 8 (2026-12-25). Exports set their own.
 - Google tile URLs change every session: a disk cache keyed by URL gets 0 hits across runs.
 
 ## Decided against (don't re-propose)

@@ -1,25 +1,23 @@
-import { LiquidDrop } from './Liquid'
-import { X } from 'lucide-react'
 import { presetIcon } from './presetIcons'
-import { locationMenu, presetMenu } from './menus'
-import { useEffect, useState, type FC } from 'react'
+import { presetMenu } from './menus'
+import { LiquidDrop } from './Liquid'
+import { useState, type FC } from 'react'
 
 import { getState, useStore, type SourceType } from '../state/store'
 import { runtime } from '../state/runtime'
-import { LOCATIONS, type Location } from '../lib/locations'
 import { getBody } from '../lib/bodies'
 import { PRESET_CATEGORIES, QUICK_PRESETS, type QuickPreset } from '../lib/presets'
 import { evaluateAll, evaluateTrack, type Tracks } from '../lib/timeline'
-import { distanceMeters, ecefToGeo, offsetGeo, readPose } from '../lib/geo'
+import { ecefToGeo, readPose } from '../lib/geo'
 import { groundAlt, PRESET_CLEARANCE } from '../render/terrain'
 import { alignScanWithMap, matchScanColors } from '../render/scanFit'
 import { Euler, Vector3 } from 'three'
 import { Row, Section, Segmented, Slider, Toggle } from './controls'
 import { CaptureSection } from './CaptureSection'
+import { LocationsTab } from './LocationsTab'
+import { POSE } from './goTo'
 import { isTauri } from '../lib/native'
 import { currentProduction } from '../state/production'
-
-const POSE = ['lon', 'lat', 'alt', 'heading', 'pitch', 'roll', 'tLon', 'tLat', 'tAlt']
 
 export function applyPreset(preset: QuickPreset): void {
   const st = getState()
@@ -83,45 +81,6 @@ function clampAboveGround(tracks: Tracks, values: Record<string, number>): void 
   if (lifted > 0) getState().setUI({ status: `Lifted ${lifted} key${lifted > 1 ? 's' : ''} clear of the ground` })
 }
 
-/**
- * After jumping somewhere with an unknown height, wait for the map to stream
- * in, then put the subject on the actual surface and the camera a sensible
- * height above the ground (heights are ellipsoidal — a city can sit 100s of
- * metres above or below 0).
- */
-function snapToGroundWhenLoaded(lon: number, lat: number, camAboveGround: number): void {
-  let tries = 0
-  const tick = (): void => {
-    const st = getState()
-    if (st.project.values.tLon !== lon || st.project.values.tLat !== lat) return // user moved on
-    const g = groundAlt(lon, lat)
-    const busy = runtime.tilesBusy?.() ?? false
-    if (g == null || (busy && tries < 12)) { if (tries++ < 40) setTimeout(tick, 500); return }
-    const v = st.project.values
-    const cg = groundAlt(v.lon, v.lat) ?? g
-    st.set(p => ({ subject: { lon, lat, alt: g }, values: { ...p.values, tAlt: g, alt: Math.max(p.values.alt, cg + camAboveGround) } }), false)
-    runtime.forceApply = true
-    st.setUI({ status: `Ground found · ${g.toFixed(0)} m` })
-  }
-  setTimeout(tick, 600)
-}
-
-export function goToLocation(loc: Location): void {
-  const st = getState()
-  const tracks = { ...st.project.tracks }
-  POSE.forEach(id => delete tracks[id])
-  st.set(p => ({
-    locationName: loc.name,
-    presetClearance: false,
-    searchArea: null,
-    subject: { ...loc.subject },
-    values: { ...p.values, ...loc.pose, roll: 0, tLon: loc.subject.lon, tLat: loc.subject.lat, tAlt: loc.subject.alt },
-    tracks,
-  }))
-  st.setUI({ time: 0, playing: false })
-  runtime.forceApply = true
-}
-
 const PresetsTab: FC = () => {
   const [cat, setCat] = useState<string>('Establish')
   return (
@@ -138,294 +97,6 @@ const PresetsTab: FC = () => {
           </button>
         ))}
       </div>
-    </div>
-  )
-}
-
-interface SearchResult {
-  display_name: string; lat: string; lon: string
-  geojson?: { type: string; coordinates: unknown }
-}
-
-/** One place from the geocoder (Photon / OpenStreetMap). */
-interface Place {
-  name: string
-  detail: string
-  kind: string
-  lon: number
-  lat: number
-  /** [minLon, maxLat, maxLon, minLat] when the place has an extent */
-  extent?: [number, number, number, number]
-  osm?: string // e.g. "W123456" for the footprint lookup
-  showcaseId?: string
-}
-
-/** Outer rings of a Nominatim GeoJSON footprint; points get a ~25 m circle. */
-function footprint(r: SearchResult): [number, number][][] {
-  const g = r.geojson
-  const ring = (c: unknown): [number, number][] => (c as number[][]).map(p => [p[0], p[1]] as [number, number])
-  if (g?.type === 'Polygon') return [ring((g.coordinates as unknown[])[0])]
-  if (g?.type === 'MultiPolygon') return (g.coordinates as unknown[][]).map(poly => ring(poly[0]))
-  if (g?.type === 'LineString') return [ring(g.coordinates)]
-  if (g?.type === 'MultiLineString') return (g.coordinates as unknown[]).map(ring)
-  const lon = parseFloat(r.lon), lat = parseFloat(r.lat)
-  const R = 25, mLat = 111320, mLon = 111320 * Math.cos(lat * Math.PI / 180)
-  return [Array.from({ length: 33 }, (_, i) => { const a = (i / 32) * Math.PI * 2; return [lon + (Math.cos(a) * R) / mLon, lat + (Math.sin(a) * R) / mLat] as [number, number] })]
-}
-
-interface PhotonFeature {
-  geometry: { coordinates: [number, number] }
-  properties: {
-    name?: string; housenumber?: string; street?: string; city?: string; district?: string; state?: string; country?: string; countrycode?: string
-    osm_type?: string; osm_id?: number; osm_key?: string; osm_value?: string; type?: string; extent?: [number, number, number, number]
-  }
-}
-
-const KIND: Record<string, string> = {
-  city: 'City', town: 'Town', village: 'Village', suburb: 'Neighbourhood', neighbourhood: 'Neighbourhood', district: 'District',
-  attraction: 'Landmark', museum: 'Museum', stadium: 'Stadium', park: 'Park', bridge: 'Bridge', tower: 'Tower', station: 'Station',
-  aerodrome: 'Airport', peak: 'Mountain', water: 'Water', river: 'River', lake: 'Lake', beach: 'Beach', island: 'Island',
-  building: 'Building', house: 'Address', street: 'Street', university: 'University', castle: 'Castle', monument: 'Monument',
-}
-
-// countries that write the house number before the street ("14 East Jackson Blvd")
-const NUMBER_FIRST = new Set(['US', 'CA', 'GB', 'AU', 'NZ', 'IE', 'FR', 'ZA', 'SG', 'MY', 'PH', 'IN'])
-const streetAddress = (num: string | undefined, street: string | undefined, cc: string | undefined): string | undefined =>
-  street == null ? undefined : num == null ? street : NUMBER_FIRST.has((cc ?? '').toUpperCase()) ? `${num} ${street}` : `${street} ${num}`
-
-function toPlace(f: PhotonFeature): Place {
-  const p = f.properties
-  const address = streetAddress(p.housenumber, p.street, p.countrycode)
-  const name = p.name ?? address ?? 'Unnamed place'
-  // a named building still shows its street address underneath
-  const detail = [p.name != null ? address : undefined, p.district, p.city !== p.name ? p.city : undefined, p.state, p.country].filter(x => x != null && x !== '').join(', ')
-  // named buildings come back as building=yes, type "house": call them buildings, not addresses
-  const raw = KIND[p.osm_value ?? '']
-    ?? (p.osm_key === 'building' && p.name != null ? 'Building' : undefined)
-    ?? (p.osm_key === 'amenity' || p.osm_key === 'shop' || p.osm_key === 'office' ? (p.osm_value ?? '').replace(/_/g, ' ') : undefined)
-    ?? KIND[p.type ?? ''] ?? (p.osm_value ?? p.type ?? '').replace(/_/g, ' ')
-  const kind = raw === 'yes' ? '' : raw.charAt(0).toUpperCase() + raw.slice(1)
-  return {
-    name, detail, kind, lon: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], extent: p.extent,
-    osm: p.osm_type != null && p.osm_id != null ? `${p.osm_type}${p.osm_id}` : undefined,
-  }
-}
-
-/**
- * Tidy a typed query for the geocoders. People type "14e jackson" or
- * "1600n lake shore": both geocoders miss an address when the house number
- * and the direction letter run together.
- */
-export function normalizeQuery(q: string): string {
-  return q.trim()
-    .replace(/#\s*/g, ' ')
-    .replace(/\b(\d+)([NSEW]|NE|NW|SE|SW)\b\.?/gi, '$1 $2')
-    .replace(/\s+/g, ' ')
-}
-
-/** The leading house number of an address query, if any ("14 e jackson" → "14"). */
-const houseNumber = (q: string): string | null => q.match(/^(\d+[a-z]?)\b/i)?.[1] ?? null
-
-/** Results whose house number matches the query's come first (stable). */
-const hasNumber = (p: Place, n: string): boolean => p.name.startsWith(n + ' ') || p.name.endsWith(' ' + n) || p.detail.startsWith(n + ' ')
-function rankForAddress(places: Place[], q: string): Place[] {
-  const n = houseNumber(q)
-  if (n == null) return places
-  return [...places.filter(p => hasNumber(p, n)), ...places.filter(p => !hasNumber(p, n))]
-}
-
-interface NominatimResult {
-  lat: string; lon: string; name?: string; display_name: string; osm_type?: string; osm_id?: number; type?: string; category?: string
-  boundingbox?: [string, string, string, string]
-  address?: { house_number?: string; road?: string; city?: string; town?: string; village?: string; suburb?: string; state?: string; country?: string; country_code?: string }
-}
-
-/** Second opinion from Nominatim: only on Enter, never per keystroke (its usage policy). */
-async function nominatimSearch(q: string, signal: AbortSignal): Promise<Place[]> {
-  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&q=${encodeURIComponent(q)}`, { signal })
-  if (!r.ok) throw Error(String(r.status))
-  const list = await r.json() as NominatimResult[]
-  return list.map(n => {
-    const a = n.address ?? {}
-    const address = streetAddress(a.house_number, a.road, a.country_code)
-    const city = a.city ?? a.town ?? a.village
-    const name = n.name != null && n.name !== '' ? n.name : address ?? n.display_name.split(',')[0]
-    const detail = [n.name != null && n.name !== '' ? address : undefined, a.suburb, city, a.state, a.country].filter(x => x != null && x !== '').join(', ')
-    const bb = n.boundingbox?.map(Number)
-    const kindRaw = a.house_number != null && (n.name == null || n.name === '') ? 'Address' : KIND[n.type ?? ''] ?? (n.type ?? '').replace(/_/g, ' ')
-    return {
-      name, detail, kind: kindRaw === 'yes' ? '' : kindRaw.charAt(0).toUpperCase() + kindRaw.slice(1),
-      lon: parseFloat(n.lon), lat: parseFloat(n.lat),
-      extent: bb != null && bb.length === 4 ? [bb[2], bb[1], bb[3], bb[0]] as [number, number, number, number] : undefined,
-      osm: n.osm_type != null && n.osm_id != null ? `${n.osm_type[0].toUpperCase()}${n.osm_id}` : undefined,
-    }
-  })
-}
-
-/** "41.8789, -87.6359" or "41.8789 -87.6359" → a place at those coordinates. */
-function parseCoords(q: string): Place | null {
-  const m = q.trim().match(/^(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)$/)
-  if (m == null) return null
-  const lat = parseFloat(m[1]), lon = parseFloat(m[2])
-  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null
-  return { name: `${lat.toFixed(5)}, ${lon.toFixed(5)}`, detail: 'Coordinates', kind: 'Point', lon, lat }
-}
-
-const RECENT_KEY = 'dclscape-recent-places'
-const loadRecent = (): Place[] => { try { return JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]') as Place[] } catch { return [] } }
-const saveRecent = (p: Place): void => {
-  const list = [p, ...loadRecent().filter(r => !(Math.abs(r.lon - p.lon) < 1e-6 && Math.abs(r.lat - p.lat) < 1e-6))].slice(0, 8)
-  localStorage.setItem(RECENT_KEY, JSON.stringify(list))
-}
-
-/** Distance (m) to stand back so a place of this extent fills the frame. */
-function standoff(p: Place): number {
-  if (p.extent == null) return 450
-  const [x0, y1, x1, y0] = p.extent
-  const size = distanceMeters(x0, y0, x1, y1)
-  return Math.max(250, Math.min(25000, size * 0.9))
-}
-
-const LocationsTab: FC = () => {
-  const [q, setQ] = useState('')
-  const [response, setResponse] = useState<{ query: string; places: Place[]; failed?: boolean } | null>(null)
-  const [hi, setHi] = useState(0)
-  const [recent, setRecent] = useState<Place[]>(loadRecent)
-  const current = useStore(s => s.project.locationName)
-  const area = useStore(s => s.project.searchArea)
-  const showOutline = useStore(s => s.project.showOutline)
-  const query = q.trim()
-  const coords = parseCoords(query)
-  const searching = query.length >= 2
-  const terms = query.toLowerCase().split(/\s+/)
-  const matches = (name: string): boolean => terms.every(term => name.toLowerCase().includes(term))
-  const local = searching ? LOCATIONS.filter(l => matches(l.name + ' ' + l.region)).map(l => ({
-    name: l.name, detail: l.region, kind: 'Showcase', ...l.subject, showcaseId: l.id,
-  })) : []
-  const suggestions = [...local, ...recent.filter(r => searching && matches(r.name + ' ' + r.detail)),
-    ...(response?.query === query ? response.places : [])]
-  const results = coords != null ? [coords] : suggestions.filter((p, i) => suggestions.findIndex(r => r.lon === p.lon && r.lat === p.lat) === i)
-  const busy = searching && coords == null && response?.query !== query
-
-  // search as you type (debounced), biased toward where the camera is
-  useEffect(() => {
-    if (query.length < 2 || parseCoords(query) != null) return
-    const request = new AbortController()
-    const t = setTimeout(() => {
-      const v = runtime.values
-      const bias = v.tLon != null ? `&lon=${v.tLon.toFixed(3)}&lat=${v.tLat.toFixed(3)}&location_bias_scale=0.3` : ''
-      const nq = normalizeQuery(query)
-      fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(nq)}&limit=10${bias}`, { signal: request.signal })
-        .then(r => { if (!r.ok) throw Error(String(r.status)); return r.json() as Promise<{ features: PhotonFeature[] }> })
-        .then(j => { if (!request.signal.aborted) setResponse({ query, places: rankForAddress(j.features.map(toPlace), nq) }) })
-        .catch(() => { if (!request.signal.aborted) setResponse({ query, places: [], failed: true }) })
-    }, 280)
-    return () => { clearTimeout(t); request.abort() }
-  }, [query])
-
-  const go = (pl: Place): void => {
-    saveRecent(pl); setRecent(loadRecent()); setQ(''); setHi(0)
-    const showcase = LOCATIONS.find(l => l.id === pl.showcaseId)
-    if (showcase != null) { goToLocation(showcase); return }
-    const back = standoff(pl)
-    const cam = offsetGeo(pl.lon, pl.lat, 0, -back)
-    const camUp = Math.max(120, back * 0.45)
-    // heights are unknown until the map streams in: start high, then snap
-    goToLocation({
-      id: 'search', name: pl.name, region: pl.detail,
-      subject: { lon: pl.lon, lat: pl.lat, alt: runtime.values.tAlt ?? 0 },
-      pose: { lon: cam.lon, lat: cam.lat, alt: (runtime.values.tAlt ?? 0) + camUp + 300, heading: 0, pitch: -Math.atan2(camUp, back) * 180 / Math.PI },
-    })
-    snapToGroundWhenLoaded(pl.lon, pl.lat, camUp)
-    const st = getState()
-    st.set(() => ({ searchArea: { name: pl.name, lon: pl.lon, lat: pl.lat, rings: footprint({ display_name: pl.name, lon: String(pl.lon), lat: String(pl.lat) }) } }), false)
-    // the real footprint outline (one lookup, not per keystroke)
-    if (pl.osm != null) {
-      fetch(`https://nominatim.openstreetmap.org/lookup?format=json&polygon_geojson=1&polygon_threshold=0.000005&osm_ids=${pl.osm}`)
-        .then(r => r.json() as Promise<SearchResult[]>)
-        .then(j => {
-          const area = getState().project.searchArea
-          if (j[0]?.geojson != null && area?.lon === pl.lon && area.lat === pl.lat && area.name === pl.name)
-            getState().set(() => ({ searchArea: { ...area, rings: footprint(j[0]) } }), false)
-        })
-        .catch(() => {})
-    }
-  }
-
-  // Enter: take the highlighted result, unless this looks like a street
-  // address that the as-you-type geocoder didn't find; then ask Nominatim.
-  const submit = async (): Promise<void> => {
-    const nq = normalizeQuery(query)
-    const n = houseNumber(nq)
-    const found = n != null && results.some(r => hasNumber(r, n))
-    if (coords != null || (results[hi] != null && (n == null || found || hi > 0))) { if (results[hi] != null) go(results[hi]); return }
-    if (nq.length < 2) return
-    try {
-      const extra = await nominatimSearch(nq, AbortSignal.timeout(10000))
-      const merged = rankForAddress([...extra, ...(response?.query === query ? response.places : [])], nq)
-      setResponse({ query, places: merged })
-      setHi(0)
-      // jump straight there when the address was found; otherwise leave the list to pick from
-      const best = rankForAddress(extra, nq)[0]
-      if (best != null && n != null && hasNumber(best, n)) go(best)
-    } catch {
-      if (results[hi] != null) go(results[hi])
-    }
-  }
-
-  const onKey = (e: React.KeyboardEvent): void => {
-    if (e.key === 'Escape') { setQ(''); setHi(0); return }
-    if (results.length === 0) return
-    if (e.key === 'ArrowDown') { e.preventDefault(); setHi(h => Math.min(results.length - 1, h + 1)) }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setHi(h => Math.max(0, h - 1)) }
-  }
-  return (
-    <div className="locations">
-      <form className="search" onSubmit={e => { e.preventDefault(); void submit() }}>
-        <input aria-label="Search locations" placeholder="Search a place, address or lat, lon…" value={q} onChange={e => { setQ(e.target.value); setHi(0) }} onKeyDown={onKey} autoFocus />
-        {busy && <LiquidDrop className="search-drop" />}
-      </form>
-      {results.length > 0 && (
-        <div className="loc-list results">
-          {results.map((r, i) => (
-            <button key={`${r.lon},${r.lat},${i}`} className={`loc ${i === hi ? 'hi' : ''}`} onMouseEnter={() => setHi(i)} onClick={() => go(r)}>
-              <b>{r.name}{r.kind !== '' && <em className="kind">{r.kind}</em>}</b><span>{r.detail}</span>
-            </button>
-          ))}
-        </div>
-      )}
-      {response?.query === query && response.failed && <p className="hint" role="status">Online search is unavailable. You can still search showcase locations, recent places, or enter coordinates.</p>}
-      {searching && !busy && !response?.failed && results.length === 0 && <p className="hint">No matches — try a landmark, street address or “lat, lon”.</p>}
-      {area != null && (
-        <div className="outline-row">
-          <Toggle value={showOutline} onChange={v => getState().set(() => ({ showOutline: v }), false)} label="Outline searched place" />
-          <span className="muted">{area.name}</span>
-          <div className="spacer" />
-          <button className="x-btn" title="Forget searched place" aria-label="Forget searched place" onClick={() => getState().set(() => ({ searchArea: null }), false)}><X size={14} /></button>
-        </div>
-      )}
-      {!searching && recent.length > 0 && (
-        <>
-          <h4 className="loc-h">Recent</h4>
-          <div className="loc-list">
-            {recent.map(r => (
-              <button key={`${r.lon},${r.lat}`} className={`loc ${current === r.name ? 'on' : ''}`} onClick={() => go(r)}>
-                <b>{r.name}</b><span>{r.detail}</span>
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-      {!searching && <>
-        <h4 className="loc-h">Showcase locations</h4>
-        <div className="loc-list">
-          {LOCATIONS.map(l => (
-            <button key={l.id} className={`loc ${current === l.name ? 'on' : ''}`} onClick={() => goToLocation(l)} onContextMenu={e => locationMenu(e, l)}>
-              <b>{l.name}</b><span>{l.region}</span>
-            </button>
-          ))}
-        </div>
-      </>}
     </div>
   )
 }

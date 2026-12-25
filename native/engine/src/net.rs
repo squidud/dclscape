@@ -14,7 +14,9 @@ pub struct Done {
 
 pub struct Net {
     rt: tokio::runtime::Runtime,
-    client: reqwest::Client,
+    /// Each has a connection of its own: a server answers about 100 requests at a time on one, however many wait.
+    clients: Vec<reqwest::Client>,
+    next: std::sync::atomic::AtomicUsize,
     key: String,
     session: Arc<Mutex<Option<String>>>,
     sem: Arc<tokio::sync::Semaphore>,
@@ -64,16 +66,21 @@ impl Net {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
         // timeouts: a connection that never answers used to hang the job forever
         // (seen 2026-12-10: the first request sat 7+ min with no reply)
-        let client = reqwest::Client::builder()
-            .pool_max_idle_per_host(concurrency)
-            .gzip(true)
-            .connect_timeout(std::time::Duration::from_secs(20))
-            .read_timeout(std::time::Duration::from_secs(60))
-            .build()
-            .unwrap();
+        let clients = (0..concurrency.div_ceil(32).max(1))
+            .map(|_| {
+                reqwest::Client::builder()
+                    .pool_max_idle_per_host(concurrency)
+                    .gzip(true)
+                    .connect_timeout(std::time::Duration::from_secs(20))
+                    .read_timeout(std::time::Duration::from_secs(60))
+                    .build()
+                    .unwrap()
+            })
+            .collect();
         Net {
             rt,
-            client,
+            clients,
+            next: Default::default(),
             key,
             session: Arc::new(Mutex::new(None)),
             sem: Arc::new(tokio::sync::Semaphore::new(concurrency)),
@@ -90,7 +97,7 @@ impl Net {
     /// blocking fetch (the root)
     pub fn get_now(&self, url: &str) -> anyhow::Result<Vec<u8>> {
         let u = authed(url, &self.key, self.session.lock().as_deref()).ok_or_else(|| anyhow::anyhow!("bad url"))?;
-        let c = self.client.clone();
+        let c = self.clients[0].clone();
         self.rt.block_on(async move {
             // a few tries: a dropped connection or a rate limit shouldn't end the job
             let mut last = anyhow::anyhow!("no attempt");
@@ -124,7 +131,7 @@ impl Net {
             let _ = tx.send(Done { node, result: Err("bad url".into()) });
             return;
         };
-        let (c, sem, bytes, reqs, fl) = (self.client.clone(), self.sem.clone(), self.bytes.clone(), self.requests.clone(), self.in_flight.clone());
+        let (c, sem, bytes, reqs, fl) = (self.clients[self.next.fetch_add(1, Ordering::Relaxed) % self.clients.len()].clone(), self.sem.clone(), self.bytes.clone(), self.requests.clone(), self.in_flight.clone());
         fl.fetch_add(1, Ordering::Relaxed);
         self.rt.spawn(async move {
             let _p = sem.acquire().await;

@@ -1,3 +1,4 @@
+import { findPlace } from './ui/LocationsTab'
 import { UpdateNotice } from './ui/UpdateNotice'
 import { CoverageNotice } from './ui/CoverageNotice'
 import { useEffect, useState, type FC } from 'react'
@@ -88,6 +89,8 @@ const App: FC = () => {
       if (document.querySelector('[aria-modal="true"]') != null) return
       const st = getState()
       const mod = e.ctrlKey || e.metaKey
+      // Ctrl+F: find a place, also from inside another field
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); findPlace(); return }
       // Undo/redo work everywhere except while typing: a slider or dropdown keeps
       // focus after you use it, and Ctrl+Z there should undo that change.
       const typing = e.target instanceof HTMLElement && (e.target.closest('textarea,[contenteditable]') != null ||

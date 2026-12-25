@@ -7,6 +7,7 @@
 // and every edit is one undo step. The path is drawn by evaluating the real
 // tracks, exactly as the camera does.
 
+import { openLink } from '../lib/native'
 import { fmtDistance, fmtHeight, fmtSpeed } from '../state/settings'
 import { Clock, Crosshair, Diamond, ListChecks, LocateFixed, Maximize, Minus, Mountain, Plus, Spline, Trash2 } from 'lucide-react'
 import { openContextMenu } from './ContextMenu'
@@ -807,7 +808,7 @@ export const FlightPath: FC = () => {
           <span>{fmtSpeed(speed)}</span>
           <span>alt {fmtHeight(cam.alt, 1)}{groundNow != null ? ` · ${fmtHeight(cam.alt - groundNow)} AGL` : ''}</span>
         </div>
-        <div className="fp-attrib">{net == null ? 'map appears when roads load · ' : ''}Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors</div>
+        <div className="fp-attrib">{net == null ? 'map appears when roads load · ' : ''}Map data © <a href="https://www.openstreetmap.org/copyright" onClick={e => { e.preventDefault(); openLink(e.currentTarget.href) }}>OpenStreetMap</a> contributors</div>
         {!hasPos && <p className="fp-empty">No camera keys yet. Double-click the map to key the camera there at the playhead, press K, or record a flight.</p>}
       </div>
 

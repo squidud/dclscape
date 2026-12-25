@@ -798,13 +798,21 @@ export interface CloudShadowSource {
 }
 
 export class WaterEffect extends Effect {
-  private syncClouds(c: CloudShadowSource | null, cam: Camera): void {
-    const want = c != null ? String(c.shadow.cascadeCount) : null
+  private setCascades(want: string | null): void {
+    if (want === (this.defines.get('CLOUD_CASCADES') ?? null)) return
+    if (want == null) { this.defines.delete('CLOUD_SHADOW'); this.defines.delete('CLOUD_CASCADES') } else { this.defines.set('CLOUD_SHADOW', '1'); this.defines.set('CLOUD_CASCADES', want) }
+    this.setChanged()
+  }
+
+  /** as in Fast mode, without the clouds' shadows, until the returned function is called */
+  withoutClouds(): () => void {
     const has = this.defines.get('CLOUD_CASCADES') ?? null
-    if (want !== has) {
-      if (want == null) { this.defines.delete('CLOUD_SHADOW'); this.defines.delete('CLOUD_CASCADES') } else { this.defines.set('CLOUD_SHADOW', '1'); this.defines.set('CLOUD_CASCADES', want) }
-      this.setChanged()
-    }
+    this.setCascades(null)
+    return () => this.setCascades(has)
+  }
+
+  private syncClouds(c: CloudShadowSource | null, cam: Camera): void {
+    this.setCascades(c != null ? String(c.shadow.cascadeCount) : null)
     if (c == null) return
     this.set('cloudShadow', c.shadow.map)
     this.set('cloudIntervals', c.shadow.intervals)

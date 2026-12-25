@@ -874,7 +874,8 @@ export async function buildingBoxAt(lon: number, lat: number, tiles: { group: im
   const storeName = await hashedName('bld', q)
   let elements = (await readStored<{ elements: OsmEl[] }>(storeName))?.elements
   if (elements == null) {
-    elements = (await overpass(q)).elements
+    // someone is waiting for this one
+    elements = (await overpass(q, AbortSignal.timeout(20000))).elements
     await writeStored(storeName, { saved: Date.now(), elements })
   }
   const mPerLon = 111320 * Math.cos(lat * Math.PI / 180), mPerLat = 110540
