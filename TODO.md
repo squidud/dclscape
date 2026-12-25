@@ -17,7 +17,7 @@ The one shared to-do list for every agent on this repo. Read it before you start
 - [ ] Not tested: Mac. A 30 s 4K night shot was rendered once (2026-12-24, before the fix below). An export first searches the shot for windows (about 20 s for the first frame of a dense city view, 1-3 s per later frame). Known limits: some netting and dark bare walls still read as glass; the balconies of melbourne-13x12-916582094 are marked as whole columns (agreed rule: doors only).
 - [ ] Window lights (2026-12-24): an export now uses every wall found anywhere in the shot in every frame that shows it (glass.rs TIERS, glassMarks.ts playFar), so lights no longer change as the camera comes near; low walls with next to no glass found (glassRects.ts BARE) get drawn windows; narrow masts get none (thin_here / thinHere). Confirm on a full 30 s shot; the Willis Tower masts still glow faintly near the bottom.
 - [ ] New in 0.7.8, check in a full render: far window lights are separate points, as many as up close (`farLight` in CityLights.ts, `far_light` in atmosphere.wgsl; only four frames were re-rendered). Loading states: Liquid.tsx, liquid.css, lib/boot.ts, index.html; not tried on a Mac yet.
-- [ ] First start after an update: graphics programs block for about 14 s (0.7.7: 8 s) and the start-up screen stops for up to 3.5 s at a time. They are built one by one; the big EffectMaterial is built 4 times as its defines arrive. Build them ahead without waiting (KHR_parallel_shader_compile), and only once.
+- [ ] Start-up (render/buildFirst.ts): the first start after an update takes about 9 s with the animation moving (0.7.8: 20 s, frozen for 16 s), the second about 4 s; not tried in the installed app or on a Mac. Later starts are 0.4 s slower than in 0.7.8.
 
 ## Native engine (native/engine, Rust + wgpu; export renderer since 0.7.0)
 
@@ -27,6 +27,10 @@ The one shared to-do list for every agent on this repo. Read it before you start
 - Lengths in the Bruneton shaders are kilometres (GLSL's constant `m` is 1 there): atmospherePatch.ts and atmosphere.wgsl had limits written in metres until 2026-12-23.
 - [ ] Memory settings (Settings > Native render engine) not measured on a 16 GB PC or a 24 GB Mac; the engine's memory ran ~14 GB above its own counters.
 - [ ] Speed: Shinjuku 4K Ultra later frames ~64 s (target ~10 s): decode reuse, mip building (~14 s), upload (~13 s). A 240-frame run has not been done.
+- [ ] Timelapses with a low sun take 10-20 s per frame at HD: 30,000-50,000 shadow tiles are decoded again for every frame.
+- [ ] A crashed render job restarts at its last finished frame, up to 3 tries (engine main.rs run_child; built, tested with forced crashes only). The reason now goes into engine.log.
+- [ ] Vehicle lamps light the road and vehicle bodies get only the sky their street sees (HeadlightPass.ts, GroundTraffic.tsx skyShare, engine traffic.wgsl fs_beam): checked on Chicago stills in both renderers; a full-length export and a Mac are not.
+- [ ] Old render data in %TEMP%/dcl-engine-up-* is never cleared (18 GB for a 1200-frame timelapse).
 - [ ] Seen once each, cause unknown, wait for a new case and read the kept logs (dcl-engine-out-<port>-1/-2): graphics device lost (nvlddmkm 153); a still from the wrong camera; a UHD Ultra job ending with exit code 1.
 - [ ] wgpu 25 never frees render bundles: bundles were removed; revisit on a wgpu upgrade.
 - [ ] Not built: a pass picker in the live render view, a view during the map download.

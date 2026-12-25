@@ -32,8 +32,12 @@ export interface Runtime {
   centerDepth: number
   /** distance (m) to what was rendered at an NDC point last frame, or null when unavailable */
   pickDistance: (ndcX: number, ndcY: number) => number | null
+  /** the same without waiting for the graphics card: `got` hears it a few frames later; false when unavailable */
+  pickLater: (ndcX: number, ndcY: number, got: (d: number) => void) => boolean
   /** the last frame's depth as a w x h distance map (see DofPass.distanceMap), or null when unavailable */
   readDepth: (w: number, h: number) => import('../render/annotations').DepthMap | null
+  /** the newest one that is there without waiting, for the live view */
+  readDepthLater: (w: number, h: number) => import('../render/annotations').DepthMap | null
   agl: number // metres above ground at camera
   sunElevation: number
   fovH: number
@@ -112,6 +116,8 @@ export const runtime: Runtime = {
   centerDepth: 1000,
   pickDistance: () => null,
   readDepth: () => null,
+  readDepthLater: () => null,
+  pickLater: () => false,
   agl: 0,
   sunElevation: 0,
   fovH: 1,

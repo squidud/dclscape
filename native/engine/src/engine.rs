@@ -39,6 +39,9 @@ pub struct Job {
     pub height: u32,
     pub error_target: f64,
     pub frames: u32,
+    /// start at this frame (a job that crashed carries on where it stopped)
+    #[serde(default)]
+    pub first: u32,
     /// camera-local metres per frame
     pub step: [f64; 3],
     /// a recorded camera path instead of camera + step: one camera-to-tileset matrix per frame
@@ -595,6 +598,43 @@ pub fn fatal(s: &str) -> ! {
     std::process::exit(3);
 }
 
+thread_local! {
+    /// what this thread is working on, while a crash in it only costs that one thing (see `spared`)
+    static SPARED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Say why the job crashed, in its log and in the app. The app starts the engine without a console,
+/// so a panic's own message was lost: a 1200-frame render ended at frame 304 with "exit code: 101"
+/// and nothing else (PC 2026-12-24).
+pub fn report_crashes() {
+    std::panic::set_hook(Box::new(|info| {
+        let what = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown".into());
+        // file name only: the full path is the builder's own folder
+        let at = info.location().map(|l| format!("{}:{}", l.file().rsplit(['/', '\\']).next().unwrap_or(""), l.line())).unwrap_or_default();
+        let what: String = what.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect();
+        match SPARED.with(|s| s.borrow().clone()) {
+            Some(name) => note(&format!("{name} could not be read and was left out: {what} ({at})")),
+            None => fatal(&format!("the engine crashed: {what} ({at})")),
+        }
+    }));
+}
+
+/// a line in the job's log only
+fn note(s: &str) {
+    if let Some(f) = LOG_FILE.lock().as_mut() {
+        use std::io::Write;
+        let _ = writeln!(f, "{s}");
+    }
+}
+
+/// run `f`; a crash in it is logged and gives None instead of ending the job
+pub fn spared<T>(name: String, f: impl FnOnce() -> T) -> Option<T> {
+    SPARED.with(|s| *s.borrow_mut() = Some(name));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok();
+    SPARED.with(|s| *s.borrow_mut() = None);
+    r
+}
+
 /// end the job if nothing has been logged for this long (every phase logs at least every few s)
 const STALL_SECS: u64 = 180;
 
@@ -929,7 +969,8 @@ impl Store {
         let got: Vec<(u32, Decoded)> = missing.par_iter().filter_map(|i| {
             let b = disk.get(*i)?;
             let xf = tree.xfs[tree.nodes[*i as usize].xf as usize];
-            decode::decode_glb(&b, &xf).ok().map(|d| (*i, d))
+            // one odd tile must not end a long render
+            spared(format!("map tile {i}"), || decode::decode_glb(&b, &xf).ok())?.map(|d| (*i, d))
         }).collect();
         for (i, d) in got {
             self.dec_bytes += d.ram_bytes;
@@ -1065,7 +1106,7 @@ fn ensure_part(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u3
             let lv = &levels[m];
             let fine_enough = st.mips.get(m).is_some_and(|c| c.len() == lv.len() && c.iter().zip(lv).all(|(ch, l)| ch.as_ref().is_none_or(|ch| ch.base <= *l)));
             if fine_enough { return None; }
-            Some((*m, st.dec[m].0.images.iter().zip(lv).map(|(im, l)| decode::build_chain(&im.bytes, *l)).collect()))
+            Some((*m, st.dec[m].0.images.iter().zip(lv).map(|(im, l)| spared(format!("a picture of map tile {m}"), || decode::build_chain(&im.bytes, *l))?).collect()))
         }).collect();
         tm.build += tb.elapsed().as_secs_f64();
         let tu = Instant::now();
@@ -1232,7 +1273,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     let mut parent_of: HashMap<Rect, Rect> = HashMap::new();
     let mut saves = Saves(Vec::new());
     let mut storm = crate::lightning::Storm::default();
-    for f in 0..job.frames {
+    for f in job.first..job.frames {
         let mut piece_est: HashMap<Rect, u64> = HashMap::new();
         let t_frame = Instant::now();
         let (net0, req0) = (net.bytes.load(Ordering::Relaxed), net.requests.load(Ordering::Relaxed));

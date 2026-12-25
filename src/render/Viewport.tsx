@@ -1,4 +1,4 @@
-import { endBoot } from '../lib/boot'
+import { boot, endBoot } from '../lib/boot'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Atmosphere, Stars, type AtmosphereApi } from '@takram/three-atmosphere/r3f'
 import { getSunLightColor } from '@takram/three-atmosphere'
@@ -71,8 +71,8 @@ const SceneContents: FC = () => {
 
   const drawn = useRef(0)
   useFrame(() => {
-    // the start-up screen goes once there is a picture behind it (the first frames build the shaders)
-    if (++drawn.current === 4) endBoot()
+    // the start-up screen goes once there is a picture behind it
+    if (boot.state === 'done' && ++drawn.current === 2) endBoot()
     const { project } = getState()
     const v = runtime.values
     const date = solarDate(project.year, project.dayOfYear, v.timeOfDay ?? 12, project.values.lon)
@@ -106,7 +106,9 @@ export const Viewport: FC<{ children?: React.ReactNode }> = ({ children }) => {
   const resId = useStore(s => s.project.resolutionId)
   const res = RESOLUTIONS.find(r => r.id === resId) ?? RESOLUTIONS[0]
   const [box, setBox] = useState({ w: 800, h: 450 })
+  const [made, setMade] = useState(false)
   const previewScale = useStore(s => s.ui.previewScale)
+  const picking = useStore(s => s.ui.focusPick || s.ui.placeSplat || s.ui.placeLife != null)
   const dpr = Math.min(window.devicePixelRatio, 1.5) * previewScale
 
   useEffect(() => {
@@ -124,12 +126,14 @@ export const Viewport: FC<{ children?: React.ReactNode }> = ({ children }) => {
 
   return (
     <div className="viewport-wrap" ref={wrapRef}>
-      <div className="viewport-frame" style={{ width: box.w, height: box.h }} onPointerDownCapture={e => { noteViewportPointer(e); pickSubject(e) }} onContextMenu={viewportMenu} onPointerMoveCapture={lifePointerMove} onPointerUpCapture={lifePointerUp} onPointerLeave={lifePointerLeave} onWheelCapture={lifeWheel}>
+      <div className={picking ? 'viewport-frame picking' : 'viewport-frame'} style={{ width: box.w, height: box.h }} onPointerDownCapture={e => { noteViewportPointer(e); pickSubject(e) }} onContextMenu={viewportMenu} onPointerMoveCapture={lifePointerMove} onPointerUpCapture={lifePointerUp} onPointerLeave={lifePointerLeave} onWheelCapture={lifeWheel}>
         <Canvas
           gl={{ depth: false, antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: false, toneMapping: NoToneMapping }}
           camera={{ near: 1, far: 1e7, fov: 50 }}
           dpr={dpr}
-          onCreated={({ gl }) => { gl.toneMapping = NoToneMapping }}
+          // a new size means new buffers for every effect: once the dragging stops (the style sheet stretches the picture until then)
+          resize={{ debounce: { scroll: 50, resize: made ? 180 : 0 } }}
+          onCreated={({ gl }) => { gl.toneMapping = NoToneMapping; setMade(true) }}
         >
           <SceneContents />
         </Canvas>

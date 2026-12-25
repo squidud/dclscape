@@ -47,6 +47,7 @@ struct Run {
 const JOB_CHILD_ARG: &str = "--job-child";
 
 fn job_child() -> i32 {
+    engine::report_crashes();
     let mut body = String::new();
     if std::io::stdin().read_to_string(&mut body).is_err() {
         println!("ERROR: could not read the job");
@@ -68,42 +69,77 @@ fn job_child() -> i32 {
     }
 }
 
-/// start a job process, feed it the request and follow its log lines into `status`
-fn run_child(body: String, status: engine::Status, slot: Arc<Mutex<Option<std::process::Child>>>, dir: std::path::PathBuf, stop_pending: Arc<Mutex<bool>>) {
+/// Run a job in a process of its own. If that process crashes, start a new one at the frame it had
+/// reached: it begins with an empty graphics card and empty memory, and a long render isn't lost.
+/// The same frame is tried three times at most.
+fn run_child(mut body: String, status: engine::Status, slot: Arc<Mutex<Option<std::process::Child>>>, dir: std::path::PathBuf, stop: Arc<Mutex<bool>>) {
+    let (mut first, mut tries) = (0u32, 1);
+    loop {
+        let end = run_once(&body, &status, &slot, &dir, &stop);
+        if *stop.lock() {
+            *status.lock() = "ERROR: cancelled".into();
+            return;
+        }
+        let Some((why, reached)) = end else { return };
+        // the last frame it finished may not have been saved yet: that one again
+        let at = reached.unwrap_or(first).max(first);
+        tries = if at > first { 1 } else { tries + 1 };
+        first = at;
+        let mut v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        if tries > 3 || !v["job"].is_object() {
+            *status.lock() = format!("ERROR: {why}");
+            println!("{}", status.lock());
+            return;
+        }
+        let line = format!("{why}. Starting again at frame {first}");
+        append_log(&dir, &line);
+        println!("{line}");
+        *status.lock() = line;
+        v["job"]["first"] = first.into();
+        body = v.to_string();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+}
+
+/// start a job process, feed it the request and follow its log lines into `status`. None: it ended by
+/// itself, done or with an error of its own; else why it crashed and the last frame it finished
+fn run_once(body: &str, status: &engine::Status, slot: &Mutex<Option<std::process::Child>>, dir: &std::path::Path, stop: &Mutex<bool>) -> Option<(String, Option<u32>)> {
     use std::io::{BufRead, Write};
     use std::process::{Command, Stdio};
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
             *status.lock() = format!("ERROR: could not find the engine program to start the job: {e}");
-            return;
+            return None;
         }
     };
     let mut child = match Command::new(exe).arg(JOB_CHILD_ARG).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
         Ok(c) => c,
         Err(e) => {
             *status.lock() = format!("ERROR: could not start the job process: {e}");
-            return;
+            return None;
         }
     };
-    *status.lock() = "starting".into();
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(body.as_bytes());
         // dropping stdin closes it: the child reads to the end
     }
-    drop(body);
     let stdout = child.stdout.take();
     // kept where /cancel can reach it; a stop that came while it was starting applies now
     {
         let mut sl = slot.lock();
-        if *stop_pending.lock() {
+        if *stop.lock() {
             let _ = child.kill();
-            append_log(&dir, "STOP applied: it was requested while the job was starting");
+            append_log(dir, "STOP applied: it was requested while the job was starting");
         }
         *sl = Some(child);
     }
     // the DONE line is followed by the per-frame summary: keep all of it in the status
     let mut done: Option<String> = None;
+    // an error is shown once it's clear that the job isn't started again
+    let mut error: Option<String> = None;
+    let mut reached: Option<u32> = None;
+    let mut last = String::new();
     if let Some(out) = stdout {
         for line in std::io::BufReader::new(out).lines() {
             let Ok(line) = line else { break };
@@ -115,30 +151,25 @@ fn run_child(body: String, status: engine::Status, slot: Arc<Mutex<Option<std::p
             } else if line.starts_with("DONE in") {
                 done = Some(line.clone());
                 *status.lock() = line;
+            } else if line.starts_with("ERROR:") {
+                error = Some(line);
             } else {
+                if let Some(n) = line.strip_prefix("FRAME ").and_then(|l| l.split(':').next()).and_then(|n| n.parse().ok()) { reached = Some(n); }
+                last = line.clone();
                 *status.lock() = line;
             }
         }
     }
     let code = match slot.lock().take() { Some(mut c) => c.wait(), None => Err(std::io::Error::other("cancelled")) };
+    let how = match &code { Ok(c) => format!("{c}"), Err(e) => format!("unknown ({e})") };
     // in the job's own log too, so a render that was cut off says how (kept with the last few runs' logs)
-    match &code {
-        Ok(c) => append_log(&dir, &format!("job process ended: {c}")),
-        Err(e) => append_log(&dir, &format!("job process ended: unknown ({e})")),
-    }
-    if code.is_err() && !status.lock().starts_with("DONE in") {
-        *status.lock() = "ERROR: cancelled".into();
-        return;
-    }
-    let last = status.lock().clone();
-    let ended_cleanly = last.starts_with("DONE in") || last.starts_with("ERROR:");
-    if !ended_cleanly {
-        let how = match code {
-            Ok(c) => format!("{c}"),
-            Err(e) => format!("unknown ({e})"),
-        };
-        *status.lock() = format!("ERROR: the job process ended unexpectedly ({how}); last line: {last}");
-        println!("{}", status.lock());
+    append_log(dir, &format!("job process ended: {how}"));
+    if done.is_some() { return None; }
+    // 1 and 2: the job itself gave up with a reason (no memory, no key, a bad job); again would end the same
+    match (error, code.ok().and_then(|c| c.code())) {
+        (Some(e), Some(1 | 2)) => { *status.lock() = e; None }
+        (Some(e), _) => Some((e.trim_start_matches("ERROR:").trim().to_string(), reached)),
+        (None, _) => Some((format!("the job process ended unexpectedly ({how}); last line: {last}"), reached)),
     }
 }
 
@@ -238,8 +269,8 @@ fn main() {
                 let _ = req.as_reader().take(2000).read_to_string(&mut why);
                 let why = if why.trim().is_empty() { "no reason given".to_string() } else { why.trim().replace(['\n', '\r'], " ") };
                 let running = child.lock().is_some();
-                // a job accepted but whose process is not attached yet: stop it as soon as it is
-                if !running && *busy.lock() { *stop_pending.lock() = true; }
+                // also for a job whose process is not attached yet, or is about to be started again
+                if *busy.lock() { *stop_pending.lock() = true; }
                 if let Some(d) = out_dir.lock().clone() {
                     append_log(&d, &format!("STOP requested by the app{}: {why}", if running { "" } else { " (no job running)" }));
                 }

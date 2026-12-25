@@ -22,29 +22,12 @@ const ANCHOR = 'RadianceSpectrum GetSkyRadianceToPoint(\n'
 // Third fix, after sunset: the glow comes from high, sunlit air far away, while the air in front of a
 // near tower lies in the Earth's shadow. S(camera) - T * S(point) is then a small difference of large
 // sunset-red lookups, and its error tinted near towers red above the horizon and not below it (a hard
-// line across dark glass). dclNearHaze takes the near air's glow from a ray just below the horizon,
+// line across dark glass). "low" below takes the near air's glow from a ray just below the horizon,
 // which ends on the ground and stays in that air, and scales it by the haze up to the point.
+//
+// The lookup is written once, in a loop of one to three rounds: written out for each case it was copied five times
+// into every shader that uses it, and tripled the time to build them.
 const WRAPPER = /* glsl */ `
-void dclNearHaze(
-    const AtmosphereParameters atmosphere,
-    const TransmittanceTexture transmittance_texture,
-    const ReducedScatteringTexture scattering_texture,
-    const ReducedScatteringTexture single_mie_scattering_texture,
-    Position camera, const Direction up, const Direction h, const Length r, const Length d,
-    const Direction sun_direction, const DimensionlessSpectrum t, inout RadianceSpectrum l) {
-  float w = (1.0 - smoothstep(-0.02, 0.02, dot(up, sun_direction))) * (1.0 - smoothstep(8.0, 25.0, d));
-  if (w <= 0.0) return;
-  Length rl = max(r, atmosphere.bottom_radius + 0.2);
-  Number mu = -SafeSqrt(1.0 - (atmosphere.bottom_radius * atmosphere.bottom_radius) / (rl * rl)) - 0.03;
-  Position cam = up * rl;
-  Direction v = mu * up + SafeSqrt(1.0 - mu * mu) * h;
-  DimensionlessSpectrum tLow;
-  RadianceSpectrum low = GetSkyRadianceToPointRaw(atmosphere,
-      transmittance_texture, scattering_texture, single_mie_scattering_texture,
-      cam, cam + v * DistanceToBottomAtmosphereBoundary(atmosphere, rl, mu) * 0.999, 0.0, sun_direction, tLow);
-  l = mix(l, low * clamp((vec3(1.0) - t) / max(vec3(1.0) - tLow, vec3(1e-6)), 0.0, 1.0), w);
-}
-
 RadianceSpectrum GetSkyRadianceToPoint(
     const AtmosphereParameters atmosphere,
     const TransmittanceTexture transmittance_texture,
@@ -54,13 +37,9 @@ RadianceSpectrum GetSkyRadianceToPoint(
     const Direction sun_direction, out DimensionlessSpectrum transmittance) {
   Length r = length(camera);
   Length d = length(point - camera);
-  if (r >= atmosphere.top_radius || d < 0.001) {
-    return GetSkyRadianceToPointRaw(atmosphere, transmittance_texture,
-        scattering_texture, single_mie_scattering_texture,
-        camera, point, shadow_length, sun_direction, transmittance);
-  }
+  bool plain = r >= atmosphere.top_radius || d < 0.001;
   vec3 up = camera / r;
-  Direction v = (point - camera) / d;
+  Direction v = plain ? up : (point - camera) / d;
   Number mu = dot(up, v);
   Number muH = -SafeSqrt(1.0 -
       (atmosphere.bottom_radius * atmosphere.bottom_radius) / (r * r));
@@ -72,32 +51,45 @@ RadianceSpectrum GetSkyRadianceToPoint(
   vec3 h = v - mu * up;
   float hl = length(h);
   h = hl > 1e-6 ? h / hl : normalize(cross(up, vec3(0.0, 0.0, 1.0)));
-  if (mu >= muSky || mu < muH - band - blend) {
-    RadianceSpectrum l = GetSkyRadianceToPointRaw(atmosphere, transmittance_texture,
-        scattering_texture, single_mie_scattering_texture,
-        camera, point, shadow_length, sun_direction, transmittance);
-    if (mu >= muSky) dclNearHaze(atmosphere, transmittance_texture, scattering_texture,
-        single_mie_scattering_texture, camera, up, h, r, d, sun_direction, transmittance, l);
-    return l;
-  }
-  Direction vSky = muSky * up + SafeSqrt(1.0 - muSky * muSky) * h;
-  DimensionlessSpectrum tSky;
-  RadianceSpectrum lSky = GetSkyRadianceToPointRaw(atmosphere,
-      transmittance_texture, scattering_texture, single_mie_scattering_texture,
-      camera, camera + vSky * d, shadow_length, sun_direction, tSky);
-  dclNearHaze(atmosphere, transmittance_texture, scattering_texture,
-      single_mie_scattering_texture, camera, up, h, r, d, sun_direction, tSky, lSky);
+  bool below = plain || mu < muH - band - blend;
+  bool tilt = !below && mu < muSky;
   Number k = smoothstep(muH - band - blend, muH - band, mu);
-  if (k >= 1.0) {
-    transmittance = tSky;
-    return lSky;
+
+  // the near air's glow after sunset
+  float w = below ? 0.0 : (1.0 - smoothstep(-0.02, 0.02, dot(up, sun_direction))) * (1.0 - smoothstep(8.0, 25.0, d));
+  Length rl = max(r, atmosphere.bottom_radius + 0.2);
+  Number muLow = -SafeSqrt(1.0 - (atmosphere.bottom_radius * atmosphere.bottom_radius) / (rl * rl)) - 0.03;
+
+  bool wantLow = w > 0.0;
+  bool wantRaw = tilt && k < 1.0;
+  int n = 1 + (wantLow ? 1 : 0) + (wantRaw ? 1 : 0);
+  RadianceSpectrum l = vec3(0.0);
+  transmittance = vec3(1.0);
+  for (int i = 0; i < n; ++i) {
+    bool low = wantLow && i == 1;
+    Position from = camera;
+    Position to = point;
+    if (low) {
+      from = up * rl;
+      to = from + (muLow * up + SafeSqrt(1.0 - muLow * muLow) * h) * DistanceToBottomAtmosphereBoundary(atmosphere, rl, muLow) * 0.999;
+    } else if (tilt && i == 0) {
+      to = camera + (muSky * up + SafeSqrt(1.0 - muSky * muSky) * h) * d;
+    }
+    DimensionlessSpectrum ti;
+    RadianceSpectrum li = GetSkyRadianceToPointRaw(atmosphere, transmittance_texture,
+        scattering_texture, single_mie_scattering_texture,
+        from, to, low ? 0.0 : shadow_length, sun_direction, ti);
+    if (i == 0) {
+      l = li;
+      transmittance = ti;
+    } else if (low) {
+      l = mix(l, li * clamp((vec3(1.0) - transmittance) / max(vec3(1.0) - ti, vec3(1e-6)), 0.0, 1.0), w);
+    } else {
+      l = mix(li, l, k);
+      transmittance = mix(ti, transmittance, k);
+    }
   }
-  DimensionlessSpectrum tRaw;
-  RadianceSpectrum lRaw = GetSkyRadianceToPointRaw(atmosphere,
-      transmittance_texture, scattering_texture, single_mie_scattering_texture,
-      camera, point, shadow_length, sun_direction, tRaw);
-  transmittance = mix(tRaw, tSky, k);
-  return mix(lRaw, lSky, k);
+  return l;
 }
 `
 

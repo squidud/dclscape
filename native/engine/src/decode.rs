@@ -408,6 +408,7 @@ fn creased_normals(r: &Raw, up: DVec3) -> (Vec<u32>, Vec<DVec3>) {
 /// World.tsx fixSkirtNormals, on the corner list
 fn fix_skirts(r: &Raw, corners: &[u32], cn: &mut [DVec3], up: DVec3) {
     let nf = corners.len() / 3;
+    if nf == 0 { return; }
     let p = |k: usize| r.pos[corners[k] as usize];
     let uv = |k: usize| { let i = corners[k] as usize; (r.uv[i * 2] as f64, r.uv[i * 2 + 1] as f64) };
     let o = p(0);

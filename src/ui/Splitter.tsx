@@ -1,8 +1,8 @@
 // Drag handles that resize the side panels and the timeline. Sizes are UI
 // preferences, so they live in localStorage (not in the project file) and
-// are applied as CSS variables on the app root.
+// go onto the panels' own holders (App.tsx).
 
-import { useCallback, useEffect, useState, type FC } from 'react'
+import { useCallback, useEffect, useRef, useState, type FC } from 'react'
 
 export interface PanelSizes { left: number; right: number; timeline: number }
 
@@ -22,10 +22,12 @@ function load(): PanelSizes {
 /** Panel sizes + a setter that clamps and persists. */
 export function usePanelSizes(): [PanelSizes, (patch: Partial<PanelSizes>) => void] {
   const [sizes, setSizes] = useState<PanelSizes>(load)
+  const save = useRef(0)
   const update = useCallback((patch: Partial<PanelSizes>) => {
     setSizes(prev => {
       const next = clampSizes({ ...prev, ...patch })
-      localStorage.setItem(KEY, JSON.stringify(next))
+      clearTimeout(save.current)
+      save.current = window.setTimeout(() => localStorage.setItem(KEY, JSON.stringify(next)), 300)
       return next
     })
   }, [])
@@ -52,9 +54,11 @@ export const Splitter: FC<{ axis: 'x' | 'y'; value: number; sign: 1 | -1; onChan
     const start = axis === 'x' ? e.clientX : e.clientY
     const v0 = value
     setDrag(true)
+    document.body.classList.add(`sizing-${axis}`)
     const move = (ev: PointerEvent): void => onChange(v0 + sign * ((axis === 'x' ? ev.clientX : ev.clientY) - start))
     const up = (): void => {
       setDrag(false)
+      document.body.classList.remove(`sizing-${axis}`)
       el.removeEventListener('pointermove', move)
       el.removeEventListener('pointerup', up)
       el.removeEventListener('pointercancel', up)

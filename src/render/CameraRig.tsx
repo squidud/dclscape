@@ -335,8 +335,10 @@ export const CameraRig: FC = () => {
         const af = viewNdc(...(project.afPoint ?? [0, 0]) as [number, number])
         // the rendered depth sees birds, aircraft, vehicles and splats too;
         // the tile raycast is the fallback before the first frame
-        const picked = runtime.pickDistance(af.x, af.y)
-        if (picked != null) runtime.centerDepth = Math.min(1e5, picked)
+        const set = (d: number): void => { runtime.centerDepth = Math.min(1e5, d) }
+        const picked = runtime.exportMode ? runtime.pickDistance(af.x, af.y) : null
+        if (picked != null) set(picked)
+        else if (!runtime.exportMode && runtime.pickLater(af.x, af.y, d => { if (!runtime.exportMode) set(d) })) { /* it comes in a few frames */ }
         else if (runtime.tiles != null) {
           raycaster.setFromCamera(af, rig)
           const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]

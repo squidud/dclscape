@@ -5,7 +5,7 @@
 //! The app records what it would draw at each sub-frame time; the engine draws exactly
 //! that. Files in the job's traffic dir:
 //!   lib_*.trf          geometry, read once (ids are the app's)
-//!   env.trf            the vehicles' PMREM reflection map, every level
+//!   env.trf            the vehicles' PMREM reflection map in nine parts, one per light probe coefficient
 //!   f{frame:04}_s{sub:02}.trf  one time sample (frames without their own sub files use s00)
 
 use glam::{DMat4, DVec3};
@@ -42,7 +42,7 @@ fn decal_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
 const SHADER: &str = include_str!("traffic.wgsl");
 const SKY_SHADER: &str = include_str!("skytraffic.wgsl");
 const VSTRIDE: u64 = 36;
-const ISTRIDE: u64 = 64;
+const ISTRIDE: u64 = 80;
 const MAT_ALIGN: u64 = 256;
 
 #[derive(Deserialize, serde::Serialize, Clone, Debug)]
@@ -126,6 +126,15 @@ fn mat_u(v: &Value) -> MatU {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct BeamU {
+    /// the piece in the frame: left, top; its G-buffer's size
+    piece: [f32; 4],
+    /// G-buffer size over piece size (x, y), extinction (1/m), light per cd/m2 with this sub-frame's weight
+    scale: [f32; 4],
+}
+
 struct Geo {
     vbuf: wgpu::Buffer,
     count: u32,
@@ -134,7 +143,7 @@ struct Geo {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Albedo, Lit, Lamp, Decal }
+enum Kind { Albedo, Lit, Lamp, Decal, Beam }
 
 struct Draw {
     kind: Kind,
@@ -143,6 +152,8 @@ struct Draw {
     n: u32,
     /// material offsets into the frame's material buffer (lit), one per material slot
     mats: Vec<u32>,
+    /// extinction of the air (1/m) and brightness of 1 cd/m2 (beams)
+    air: [f32; 2],
 }
 
 /// the vehicles' light sources at one time
@@ -173,12 +184,19 @@ pub struct Traffic {
     lit: wgpu::RenderPipeline,
     lamp: wgpu::RenderPipeline,
     decal: wgpu::RenderPipeline,
+    beam: wgpu::RenderPipeline,
+    layout_beam: wgpu::BindGroupLayout,
+    beam_buf: wgpu::Buffer,
     ubuf: wgpu::Buffer,
     layout0: wgpu::BindGroupLayout,
     layout1: wgpu::BindGroupLayout,
     bind0: wgpu::BindGroup,
     mat_buf: Option<(wgpu::Buffer, wgpu::BindGroup, u64)>,
     env: wgpu::Texture,
+    /// the reflection map of each light probe coefficient alone: [coefficient][level][face, row, column]
+    env_parts: Vec<Vec<Vec<f32>>>,
+    /// the light probe the map in `env` was mixed for
+    env_sh: Option<[[f32; 4]; 9]>,
     dfg: wgpu::Texture,
     sampler: wgpu::Sampler,
     max_lod: f32,
@@ -208,7 +226,7 @@ impl Traffic {
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&layout0, &layout1], push_constant_ranges: &[] });
         let vbufs = [
             wgpu::VertexBufferLayout { array_stride: VSTRIDE, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3] },
-            wgpu::VertexBufferLayout { array_stride: ISTRIDE, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4] },
+            wgpu::VertexBufferLayout { array_stride: ISTRIDE, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4] },
         ];
         let gbuf = |write: bool| -> [Option<wgpu::ColorTargetState>; 3] {
             let m = if write { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() };
@@ -245,6 +263,34 @@ impl Traffic {
         });
         let decal = mk("fs_decal", None, &dt, depth(false, Default::default()));
 
+        // what the lamps throw on the road: added to the lit frame, from the G-buffer it was lit from
+        let tex = |b: u32, ty: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry { binding: b, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: ty, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None };
+        let plain = wgpu::TextureSampleType::Float { filterable: false };
+        let layout_beam = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("beams"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: vf, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+                tex(1, plain), tex(2, plain), tex(3, wgpu::TextureSampleType::Depth),
+            ],
+        });
+        let add_light = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        };
+        let beam = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("beams"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&layout0, &layout_beam], push_constant_ranges: &[] })),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_beam"), compilation_options: Default::default(), buffers: &vbufs },
+            // the far sides, so it works with the camera inside a box too
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_beam"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba16Float, blend: Some(add_light), write_mask: wgpu::ColorWrites::COLOR })] }),
+            multiview: None,
+            cache: None,
+        });
+        let beam_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("beams u"), size: std::mem::size_of::<BeamU>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+
         let ubuf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("traffic u"), size: std::mem::size_of::<TU>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let dfg = device.create_texture_with_data(queue, &wgpu::TextureDescriptor {
             label: Some("dfg"), size: wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
@@ -256,37 +302,23 @@ impl Traffic {
         });
         let decal_tex = decal_texture(device, queue);
         let dir = std::path::PathBuf::from(&job.dir);
-        // the reflection map (or a black 1x1 cube without one)
-        let (env, max_lod, has_env) = match Record::read(&dir.join("env.trf")) {
+        // the reflection map (or a black 1x1 cube without one): `prepare` mixes it from its nine parts
+        let (size, env_parts) = match Record::read(&dir.join("env.trf")) {
             Ok(r) => {
-                let size = r.json["size"].as_u64().unwrap_or(1) as u32;
-                let levels = r.json["levels"].as_array().cloned().unwrap_or_default();
-                let n = levels.len().max(1) as u32;
-                let t = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("traffic env"), size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 }, mip_level_count: n, sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba16Float, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
-                });
-                for (l, lv) in levels.iter().enumerate() {
-                    let s = (size >> l).max(1);
-                    let d = r.f32s(lv);
-                    let half: Vec<u16> = d.iter().map(|x| half::f16::from_f32(*x).to_bits()).collect();
-                    queue.write_texture(
-                        wgpu::TexelCopyTextureInfo { texture: &t, mip_level: l as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                        bytemuck::cast_slice(&half),
-                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(s * 8), rows_per_image: Some(s) },
-                        wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 6 },
-                    );
-                }
-                (t, (n - 1) as f32, true)
+                let level = |v: &Value| v.as_array().map(|l| l.iter().map(|x| r.f32s(x)).collect::<Vec<_>>()).unwrap_or_default();
+                let parts: Vec<Vec<Vec<f32>>> = r.json["parts"].as_array().map(|a| a.iter().map(level).collect()).unwrap_or_default();
+                anyhow::ensure!(parts.len() == 9 && parts.iter().all(|p| p.len() == parts[0].len() && !p.is_empty()), "env.trf does not hold the nine parts of the vehicles' reflection map");
+                (r.json["size"].as_u64().unwrap_or(1) as u32, parts)
             }
-            Err(_) => {
-                let t = device.create_texture_with_data(queue, &wgpu::TextureDescriptor {
-                    label: Some("traffic env"), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 }, mip_level_count: 1, sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba16Float, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
-                }, wgpu::util::TextureDataOrder::LayerMajor, &[0u8; 48]);
-                (t, 0.0, false)
-            }
+            Err(_) => (1, vec![]),
         };
+        let has_env = !env_parts.is_empty();
+        let levels = env_parts.first().map_or(1, |p| p.len()) as u32;
+        let max_lod = (levels - 1) as f32;
+        let env = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("traffic env"), size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 }, mip_level_count: levels, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba16Float, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
+        });
         let ev = env.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::Cube), ..Default::default() });
         let dv = dfg.create_view(&Default::default());
         let bind0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -299,7 +331,7 @@ impl Traffic {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&decal_tex.create_view(&Default::default())) },
             ],
         });
-        let mut t = Traffic { dir, geos: HashMap::new(), albedo, lit, lamp, decal, ubuf, layout0, layout1, bind0, mat_buf: None, env, dfg, sampler, max_lod, has_env, subs: vec![], sky: None };
+        let mut t = Traffic { dir, geos: HashMap::new(), albedo, lit, lamp, decal, beam, layout_beam, beam_buf, ubuf, layout0, layout1, bind0, mat_buf: None, env, env_parts, env_sh: None, dfg, sampler, max_lod, has_env, subs: vec![], sky: None };
         // geometry library
         let mut libs: Vec<_> = std::fs::read_dir(&t.dir)?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("lib_") && n.ends_with(".trf"))).collect();
         libs.sort();
@@ -353,7 +385,7 @@ impl Traffic {
                 if *cp == p {
                     let ci = *ci;
                     let copy = Sub {
-                        draws: self.subs[ci].draws.iter().map(|d| Draw { kind: d.kind, geo: d.geo, inst: clone_buf(device, queue, &d.inst), n: d.n, mats: d.mats.clone() }).collect(),
+                        draws: self.subs[ci].draws.iter().map(|d| Draw { kind: d.kind, geo: d.geo, inst: clone_buf(device, queue, &d.inst), n: d.n, mats: d.mats.clone(), air: d.air }).collect(),
                         light: self.subs[ci].light,
                         sky: SkySample { lights: self.subs[ci].sky.lights.clone(), trails: self.subs[ci].sky.trails.clone(), contrail_vis: self.subs[ci].sky.contrail_vis },
                     };
@@ -364,14 +396,17 @@ impl Traffic {
             let r = Record::read(&p)?;
             let mut draws = vec![];
             for d in r.json["draws"].as_array().cloned().unwrap_or_default() {
-                let kind = match d["kind"].as_str().unwrap_or("") { "albedo" => Kind::Albedo, "lit" => Kind::Lit, "lamp" => Kind::Lamp, "decal" => Kind::Decal, _ => continue };
+                let kind = match d["kind"].as_str().unwrap_or("") { "albedo" => Kind::Albedo, "lit" => Kind::Lit, "lamp" => Kind::Lamp, "decal" => Kind::Decal, "beam" => Kind::Beam, _ => continue };
                 let geo = d["geometry"].as_u64().unwrap_or(0) as u32;
                 let ni = d["instances"].as_u64().unwrap_or(0) as usize;
                 if ni == 0 || !self.geos.contains_key(&geo) { continue; }
                 let m = r.f64s(&d["matrices"]);
                 let c = r.f32s(&d["colors"]);
                 let sv = r.f32s(&d["sunVis"]);
-                let mut inst = Vec::with_capacity(ni * 16);
+                // the share of the sky's light (vehicles), or where the lamps are (beams)
+                let sky = r.f32s(&d["skyVis"]);
+                let lamp = r.f32s(&d["lamp"]);
+                let mut inst = Vec::with_capacity(ni * 20);
                 for i in 0..ni {
                     let e = &m[i * 12..i * 12 + 12];
                     let t = [e[3] - origin.x, e[7] - origin.y, e[11] - origin.z];
@@ -379,10 +414,12 @@ impl Traffic {
                         inst.extend_from_slice(&[e[row * 4] as f32, e[row * 4 + 1] as f32, e[row * 4 + 2] as f32, t[row] as f32]);
                     }
                     inst.extend_from_slice(&[c.get(i * 3).copied().unwrap_or(1.0), c.get(i * 3 + 1).copied().unwrap_or(1.0), c.get(i * 3 + 2).copied().unwrap_or(1.0), sv.get(i).copied().unwrap_or(1.0)]);
+                    if lamp.len() >= (i + 1) * 4 { inst.extend_from_slice(&lamp[i * 4..i * 4 + 4]) } else { inst.extend_from_slice(&[sky.get(i).copied().unwrap_or(1.0), 0.0, 0.0, 0.0]) }
                 }
                 let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("traffic inst"), contents: bytemuck::cast_slice(&inst), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC });
                 let dm: Vec<u32> = d["materials"].as_array().map(|a| a.iter().map(|x| { mats.push(mat_u(x)); (mats.len() - 1) as u32 }).collect()).unwrap_or_default();
-                draws.push(Draw { kind, geo, inst: buf, n: ni as u32, mats: dm });
+                let f = |k: &str| d[k].as_f64().unwrap_or(0.0) as f32;
+                draws.push(Draw { kind, geo, inst: buf, n: ni as u32, mats: dm, air: [f("beta"), f("cdUnits")] });
             }
             let light = r.json.get("vehicleLight").filter(|v| !v.is_null()).map(|v| {
                 let mut sh = [[0f32; 4]; 9];
@@ -400,6 +437,7 @@ impl Traffic {
             cache = Some((p, self.subs.len()));
             self.subs.push(Sub { draws, light, sky: SkySample { lights, trails, contrail_vis } });
         }
+        self.mix_env(queue);
         self.ensure_mat_buf(device);
         // the materials, 256-byte aligned for dynamic offsets
         if !mats.is_empty() {
@@ -420,6 +458,37 @@ impl Traffic {
             queue.write_buffer(&self.mat_buf.as_ref().unwrap().0, 0, &bytes);
         }
         Ok(())
+    }
+
+    /// this frame's reflection map: the nine parts weighted by the light probe of its middle time sample
+    fn mix_env(&mut self, queue: &wgpu::Queue) {
+        let Some(l) = self.subs.get(self.subs.len() / 2).and_then(|s| s.light) else { return };
+        if self.env_parts.is_empty() { return; }
+        if let Some(was) = &self.env_sh {
+            let (mut sum, mut off) = (0.0f32, 0.0f32);
+            for (a, b) in was.iter().flatten().zip(l.sh.iter().flatten()) { sum += a.abs(); off += (a - b).abs(); }
+            if off <= sum * 1e-3 { return; }
+        }
+        self.env_sh = Some(l.sh);
+        let size = self.env.width();
+        for level in 0..self.env_parts[0].len() {
+            let s = (size >> level).max(1);
+            let one = half::f16::ONE.to_bits();
+            let mut px: Vec<u16> = Vec::with_capacity((s * s * 24) as usize);
+            for i in 0..(s * s * 6) as usize {
+                for c in 0..3 {
+                    let v: f32 = (0..9).map(|k| self.env_parts[k][level].get(i).copied().unwrap_or(0.0) * l.sh[k][c]).sum();
+                    px.push(half::f16::from_f32(v.max(0.0)).to_bits());
+                }
+                px.push(one);
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &self.env, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                bytemuck::cast_slice(&px),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(s * 8), rows_per_image: Some(s) },
+                wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 6 },
+            );
+        }
     }
 
     pub fn has_draws(&self, s: usize) -> bool {
@@ -456,7 +525,7 @@ impl Traffic {
             if pass == Kind::Lit && (sub.light.is_none() || self.mat_buf.is_none()) { continue; }
             for d in sub.draws.iter().filter(|d| d.kind == pass) {
                 let Some(g) = self.geos.get(&d.geo) else { continue };
-                rp.set_pipeline(match pass { Kind::Albedo => &self.albedo, Kind::Lit => &self.lit, Kind::Lamp => &self.lamp, Kind::Decal => &self.decal });
+                rp.set_pipeline(match pass { Kind::Albedo => &self.albedo, Kind::Lit => &self.lit, Kind::Lamp => &self.lamp, _ => &self.decal });
                 rp.set_vertex_buffer(0, g.vbuf.slice(..));
                 rp.set_vertex_buffer(1, d.inst.slice(..));
                 let mat_bind = |rp: &mut wgpu::RenderPass<'_>, slot: usize| {
@@ -480,6 +549,39 @@ impl Traffic {
             }
         }
         n
+    }
+
+    pub fn has_beams(&self, s: usize) -> bool {
+        self.subs.get(s).is_some_and(|x| x.draws.iter().any(|d| d.kind == Kind::Beam))
+    }
+
+    /// add what sub-frame `s`'s lamps throw on the road to one lit piece of the frame (viewport: x, y, w, h),
+    /// from the G-buffer (with `margin` pixels more all round) it was lit from; `gain`: weight x pre-exposure
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_beams(&self, device: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder, s: usize, frame: &wgpu::TextureView, gbuf: [&wgpu::TextureView; 3], piece: [u32; 4], margin: u32, gain: f32) {
+        let Some(sub) = self.subs.get(s) else { return };
+        let Some((d, g)) = sub.draws.iter().find(|d| d.kind == Kind::Beam).and_then(|d| self.geos.get(&d.geo).map(|g| (d, g))) else { return };
+        let [x, y, w, h] = piece.map(|v| v as f32);
+        let m = margin as f32;
+        let u = BeamU { piece: [x - m, y - m, w + 2.0 * m, h + 2.0 * m], scale: [(w + 2.0 * m) / w, (h + 2.0 * m) / h, d.air[0], d.air[1] * gain] };
+        queue.write_buffer(&self.beam_buf, 0, bytemuck::bytes_of(&u));
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None, layout: &self.layout_beam,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.beam_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(gbuf[0]) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(gbuf[1]) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(gbuf[2]) },
+            ],
+        });
+        let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("beams"), color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: frame, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });
+        rp.set_viewport(x, y, w, h, 0.0, 1.0);
+        rp.set_pipeline(&self.beam);
+        rp.set_bind_group(0, &self.bind0, &[]);
+        rp.set_bind_group(1, &bind, &[]);
+        rp.set_vertex_buffer(0, g.vbuf.slice(..));
+        rp.set_vertex_buffer(1, d.inst.slice(..));
+        rp.draw(0..g.count, 0..d.n);
     }
 
     /// group 1 needs a buffer even when no draw is lit

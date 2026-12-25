@@ -2,15 +2,36 @@
 // a model's front looks along +Z. No maker's logo appears on any model.
 
 import {
-  AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, Color, DoubleSide, ExtrudeGeometry, FrontSide, Group, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
+  AdditiveBlending, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color, DoubleSide, ExtrudeGeometry, FrontSide, Group, Mesh, MeshBasicMaterial, MeshPhysicalMaterial,
   Path, PlaneGeometry, Quaternion, RepeatWrapping, ShaderMaterial, Shape, ShapeGeometry, SRGBColorSpace, Vector3, type Material, type Object3D, type Plane, type Texture,
 } from 'three'
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 
 type P2 = [number, number]
 
 // --- geometry ---------------------------------------------------------------
+
+const ROUND = 5 // steps of a box's rounded edges
+let unitBox: { sign: Int8Array; normal: Float32Array } | null = null
+
+/** a box with rounded edges: three's RoundedBoxGeometry without the texture coordinates, which took most of its time */
+function roundedBox(w: number, h: number, d: number, radius: number): BufferGeometry {
+  if (unitBox == null) {
+    const n = ROUND * 2 + 1, box = new BoxGeometry(1, 1, 1, n, n, n).toNonIndexed(), p = box.getAttribute('position').array
+    const sign = new Int8Array(p.length), normal = new Float32Array(p.length), v = new Vector3()
+    for (let i = 0; i < p.length; i += 3) {
+      for (let k = 0; k < 3; k++) sign[i + k] = Math.sign(p[i + k])
+      v.set(p[i] - sign[i] * 0.5 / n, p[i + 1] - sign[i + 1] * 0.5 / n, p[i + 2] - sign[i + 2] * 0.5 / n).normalize().toArray(normal, i)
+    }
+    unitBox = { sign, normal }
+  }
+  const { sign, normal } = unitBox, r = Math.min(w / 2, h / 2, d / 2, radius), size = [w / 2 - r, h / 2 - r, d / 2 - r], pos = new Float32Array(normal.length)
+  for (let i = 0; i < pos.length; i++) pos[i] = size[i % 3] * sign[i] + normal[i] * r
+  const g = new BufferGeometry()
+  g.setAttribute('position', new BufferAttribute(pos, 3))
+  g.setAttribute('normal', new BufferAttribute(normal.slice(), 3))
+  return g
+}
 
 function strip(profile: P2[], seg: number, smooth: boolean): BufferGeometry {
   // profile: [z, r] from rear to front, turned around the Z axis
@@ -21,8 +42,11 @@ function strip(profile: P2[], seg: number, smooth: boolean): BufferGeometry {
     const l = Math.hypot(dz, dr) || 1
     normals.push([-dr / l, dz / l]) // [nz, nr]
   }
-  const pos: number[] = [], nor: number[] = [], uv: number[] = [], idx: number[] = []
+  const all = n * 2 * (seg + 1), pos = new Float32Array(all * 3), nor = new Float32Array(all * 3), uv = new Float32Array(all * 2), idx = new Uint32Array(n * seg * 6)
   const z0 = profile[0][0], span = profile[n][0] - z0 || 1
+  const cos: number[] = [], sin: number[] = []
+  for (let k = 0; k <= seg; k++) { const a = k / seg * Math.PI * 2; cos.push(Math.cos(a)); sin.push(Math.sin(a)) }
+  let at = 0, i6 = 0
   for (let i = 0; i < n; i++) {
     for (let e = 0; e < 2; e++) {
       const [z, r] = profile[i + e]
@@ -32,24 +56,24 @@ function strip(profile: P2[], seg: number, smooth: boolean): BufferGeometry {
         const m = Math.hypot(nn[0] + o[0], nn[1] + o[1]) || 1
         nn = [(nn[0] + o[0]) / m, (nn[1] + o[1]) / m]
       }
-      for (let k = 0; k <= seg; k++) {
-        const a = k / seg * Math.PI * 2, c = Math.cos(a), s = Math.sin(a)
-        pos.push(c * r, s * r, z)
-        nor.push(c * nn[1], s * nn[1], nn[0])
-        uv.push(k / seg, (z - z0) / span)
+      for (let k = 0; k <= seg; k++, at++) {
+        const c = cos[k], s = sin[k], p = at * 3
+        pos[p] = c * r; pos[p + 1] = s * r; pos[p + 2] = z
+        nor[p] = c * nn[1]; nor[p + 1] = s * nn[1]; nor[p + 2] = nn[0]
+        uv[at * 2] = k / seg; uv[at * 2 + 1] = (z - z0) / span
       }
     }
     const b = i * 2 * (seg + 1)
     for (let k = 0; k < seg; k++) {
       const p = b + k, q = p + seg + 1
-      idx.push(p, p + 1, q, q, p + 1, q + 1)
+      idx[i6++] = p; idx[i6++] = p + 1; idx[i6++] = q; idx[i6++] = q; idx[i6++] = p + 1; idx[i6++] = q + 1
     }
   }
   const g = new BufferGeometry()
-  g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3))
-  g.setAttribute('normal', new BufferAttribute(new Float32Array(nor), 3))
-  g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2))
-  g.setIndex(idx)
+  g.setAttribute('position', new BufferAttribute(pos, 3))
+  g.setAttribute('normal', new BufferAttribute(nor, 3))
+  g.setAttribute('uv', new BufferAttribute(uv, 2))
+  g.setIndex(new BufferAttribute(idx, 1))
   return g
 }
 
@@ -386,7 +410,7 @@ export class Kit {
     return g
   }
   box(w: number, h: number, d: number, r: number, m: Material, p: Place = {}, parent?: Object3D): Mesh {
-    return this.add(new RoundedBoxGeometry(w, h, d, 5, Math.min(r > 1.5 ? r : r * 0.15, w / 2.01, h / 2.01, d / 2.01)), m, p, parent)
+    return this.add(roundedBox(w, h, d, Math.min(r > 1.5 ? r : r * 0.15, w / 2.01, h / 2.01, d / 2.01)), m, p, parent)
   }
   /** an outline given thickness from z0 to z1; its ends are rounded over `soft` along Z and `inset` sideways */
   slab(shape: Shape, z0: number, z1: number, m: Material, soft = 0.8, inset = soft, p: Place = {}, parent?: Object3D): Mesh {

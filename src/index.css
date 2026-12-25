@@ -186,7 +186,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .lens-hero-text { padding: 6px 10px 10px; display: flex; flex-direction: column; gap: 2px; }
 .lens-hero-text span { color: var(--muted); }
 .lens-thumb { width: 100%; aspect-ratio: 1 / .62; display: flex; align-items: center; justify-content: center; }
-.lens-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.lens-thumb canvas { width: 100%; height: 100%; object-fit: contain; }
 .shake-list { display: flex; flex-direction: column; gap: 4px; }
 .shake-card { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 3px; padding: 8px 10px; border-radius: var(--r); background: var(--bg2); }
 .shake-card span { color: var(--muted); font-size: 10.5px; line-height: 1.35; }
@@ -195,6 +195,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .viewport-wrap { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at 50% 40%, #0d0e11, #050506 70%); position: relative; }
 .viewport-frame { position: relative; border-radius: 4px; box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 20px 60px rgba(0,0,0,.7); background: #000; overflow: hidden; }
 .viewport-frame canvas { display: block; }
+.viewport-frame canvas[data-engine] { width: 100% !important; height: 100% !important; }
 .hud { position: absolute; inset: 0; pointer-events: none; font-family: var(--mono); font-size: 10.5px; color: rgba(255,255,255,.88); text-shadow: 0 1px 2px rgba(0,0,0,.8); }
 .hud span { margin-right: 10px; }
 .hud-tl { position: absolute; left: 10px; top: 8px; }
@@ -362,7 +363,7 @@ body.export-live-on .viewport-frame canvas { position: fixed !important; left: v
   background: color-mix(in srgb, var(--accent) 16%, rgba(10,12,14,.55)); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   backdrop-filter: blur(10px) saturate(1.4); color: var(--accent); font-size: 10.5px; }
 .hud .focus-on { color: var(--accent); }
-.viewport-frame:has(.focus-tool-hint) canvas { cursor: crosshair !important; }
+.viewport-frame.picking canvas { cursor: crosshair !important; }
 .btn-row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 2px; }
 .btn-row button { flex: 1 1 auto; font-size: 11px; padding: 5px 8px; }
 .btn-row button.on { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
@@ -431,9 +432,11 @@ input, select { background: var(--bg0); }
 .section { border-bottom-color: var(--line); }
 
 /* ---- resizable layout ---- */
-.panel.left { width: var(--left-w, 290px); flex: none; }
-.panel.right { width: var(--right-w, 330px); flex: none; }
-.timeline { height: var(--tl-h, 260px); flex: none; }
+/* a panel's size sits on its own holder: on the window, everything in it was styled anew at each step of a drag */
+.pane { flex: none; display: flex; }
+.pane > * { flex: 1; min-width: 0; }
+.panel.left, .panel.right { width: auto; }
+.pane > .timeline { height: auto; }
 .splitter { position: relative; flex: none; z-index: 5; touch-action: none; }
 .splitter.x { width: 0; cursor: col-resize; }
 .splitter.y { height: 0; cursor: row-resize; }
@@ -445,9 +448,9 @@ input, select { background: var(--bg0); }
 .splitter.x::after { top: 0; bottom: 0; left: -1px; width: 2px; }
 .splitter.y::after { left: 0; right: 0; top: -1px; height: 2px; }
 .splitter:hover::after, .splitter.drag::after { background: var(--accent); box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent); }
-body:has(.splitter.x.drag) { cursor: col-resize; }
-body:has(.splitter.y.drag) { cursor: row-resize; }
-body:has(.splitter.drag) * { user-select: none; }
+body.sizing-x { cursor: col-resize; }
+body.sizing-y { cursor: row-resize; }
+body:is(.sizing-x, .sizing-y) * { user-select: none; }
 
 /* ---- location search ---- */
 .search { position: relative; align-items: center; }

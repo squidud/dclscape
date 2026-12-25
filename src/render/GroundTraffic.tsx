@@ -14,7 +14,7 @@ import type { SkyLightProbe, SunDirectionalLight } from '@takram/three-atmospher
 import { useEffect, useMemo, useRef, type FC } from 'react'
 import {
   BoxGeometry, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DataTexture, DoubleSide, EquirectangularReflectionMapping, Float32BufferAttribute,
-  FloatType, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PMREMGenerator,
+  FloatType, Frustum, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PMREMGenerator,
   PlaneGeometry, RGBAFormat, Raycaster, ShaderChunk, Sphere, Vector3, WebGLRenderTarget, type LightProbe, type PerspectiveCamera,
 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -32,17 +32,19 @@ import {
 } from '../sim/ground'
 import { lightVisibilityM } from './PrecipPass'
 import { MAX_LIGHTS, skyTraffic } from './SkyTrafficPass'
+import { addBeam, headlights } from './HeadlightPass'
 import { cityNet, urbanDensity } from './CityLights'
 import { beginFrame, junctionsOf, laneCars, laneSim, type CarMotion } from '../sim/junctions'
 import { railPaintKind, roadModel, rollingStockModel, type Model } from './vehicleModels'
 
 const _motion: CarMotion = { s: 0, braking: false, k: 0, te: 0 }
-let _laneS = new Float64Array(512), _laneB = new Uint8Array(512), _laneK = new Int32Array(512)
+let _laneS = new Float64Array(512), _laneB = new Uint8Array(512), _laneK = new Int32Array(512), _laneGap = new Float64Array(512)
+const _order: number[] = []
 function growLaneBuffers(): void {
   const n = _laneS.length * 2
   const s = new Float64Array(n), b = new Uint8Array(n), k = new Int32Array(n)
   s.set(_laneS); b.set(_laneB); k.set(_laneK)
-  _laneS = s; _laneB = b; _laneK = k
+  _laneS = s; _laneB = b; _laneK = k; _laneGap = new Float64Array(n)
 }
 
 const DEG = Math.PI / 180
@@ -271,6 +273,12 @@ const _shadowMatrix = new Matrix4()
 _ray.firstHitOnly = true
 const _top = new Vector3(), _bot = new Vector3()
 
+// The measuring steps back while someone works in the app: the mouse on a control, or typing.
+let lastInput = -Infinity
+const used = (e: Event): void => { if (e.type !== 'pointermove' || (e as PointerEvent).buttons !== 0) lastInput = performance.now() }
+for (const k of ['pointerdown', 'pointermove', 'keydown', 'wheel']) window.addEventListener(k, used, { capture: true, passive: true })
+const inUse = (): boolean => performance.now() - lastInput < 400
+
 /**
  * Where tiles have changed (become shown or hidden: a finer tile taking over
  * from a coarse one, or the reverse), on a ~100 m grid of lon/lat cells, by a
@@ -304,6 +312,39 @@ function watchTileChanges(tiles: TilesRenderer): () => void {
   return () => t.removeEventListener('tile-visibility-change', on)
 }
 
+/** Directions to the sky, spread as its light falls on level ground: every second road point takes two of the four and
+ *  turns them, and spreadSky joins neighbouring points, so each place on a road is judged by about 9. */
+const SKY_RAYS = [0, 1, 2, 3].map(j => { const r = Math.sqrt((j + 0.5) / 4); return { r, up: Math.sqrt(1 - r * r) } })
+const _dir = new Vector3()
+/** The share of the sky the point `at` sees, by two rays. */
+function skyShare(at: Vector3, i: number, tiles: Group): number {
+  const { east, north, up } = enu(at)
+  let open = 0
+  _ray.firstHitOnly = true
+  for (let k = 0; k < 2; k++) {
+    const j = k * 2 + (i >> 1 & 1), a = 2.399963 * (i + k), { r, up: h } = SKY_RAYS[j]
+    _dir.copy(up).multiplyScalar(h).addScaledVector(east, r * Math.cos(a)).addScaledVector(north, r * Math.sin(a))
+    _ray.set(at, _dir)
+    _ray.far = 900
+    if (_ray.intersectObject(tiles, true).length === 0) open++
+  }
+  return open / 2
+}
+/** Even out what was measured round point i along its road; walls that hide the sky throw some of its light back. */
+function spreadSky(p: Path, i: number): void {
+  const n = p.sky.length
+  for (let k = Math.max(0, i - 4); k <= Math.min(n - 1, i + 4); k++) {
+    let sum = 0, w = 0
+    for (let j = Math.max(0, k - 4); j <= Math.min(n - 1, k + 4); j++) {
+      const v = p.skyRaw[j]
+      if (Number.isNaN(v)) continue
+      const g = 5 - Math.abs(j - k)
+      sum += v * g; w += g
+    }
+    if (w > 0) p.sky[k] = 0.2 + 0.8 * sum / w
+  }
+}
+
 interface Sample { p: Path; i: number; rail: boolean; /** the sun's `gen` its shade was measured at */ sg?: number; /** in frame and within car range at the last sort */ vis?: boolean; /** no tile surface here once all tiles had loaded (still retried): settled for the HUD progress */ bare?: boolean; /** tile-change generation when last measured (see tileChanges): re-measured once a tile over it changes */ g?: number }
 
 
@@ -312,7 +353,9 @@ interface Sample { p: Path; i: number; rail: boolean; /** the sun's `gen` its sh
 // in the same units as the post-process lighting of the terrain) with
 // physically based materials, and excluded from the post-process lighting by
 // a mark in the picture's alpha (MARK_LIT). A per-instance `sunVis` attribute removes direct sun for
-// vehicles in a building's shadow (ray cast toward the sun from the street).
+// vehicles in a building's shadow (ray cast toward the sun from the street); its second value is the share of the
+// sky's light that gets down into the street (rays to the sky, skyShare). Lit by the whole sky, cars at the foot of
+// towers stood out as if they glowed (2026-12-24).
 
 /** Alpha every vehicle pixel carries until the terrain lighting has run: "already lit" (atmospherePatch.ts, SnowEffect.ts).
  *  Comparing a second depth render (takram's lighting mask) mixed up road and car where they nearly touch: a road pixel
@@ -321,16 +364,21 @@ const MARK_LIT = '#include <dithering_fragment>\ngl_FragColor.a = 0.25;'
 interface Patch { instanceColor: boolean; sunVis: boolean }
 function patch<T extends MeshStandardMaterial>(m: T, o: Patch): T {
   m.onBeforeCompile = sh => {
+    // the sky's light comes from the light probe, as on the buildings; the reflection map is made from the same probe
+    // and is for reflections only (three.js adds its light too: all paint was twice as bright in the shade, near white)
     sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', MARK_LIT)
+      .replace('#include <lights_fragment_maps>', ShaderChunk.lights_fragment_maps.replace('iblIrradiance += getIBLIrradiance( geometryNormal );', ''))
     if (o.sunVis) {
       sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float sunVis;\nvarying float vSunVis;')
+        .replace('#include <common>', '#include <common>\nattribute vec2 sunVis;\nvarying vec2 vSunVis;')
         .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSunVis = sunVis;')
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vSunVis;')
+        .replace('#include <common>', '#include <common>\nvarying vec2 vSunVis;')
         .replace('#include <lights_fragment_begin>', ShaderChunk.lights_fragment_begin.replace(
           'getDirectionalLightInfo( directionalLight, directLight );',
-          'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= vSunVis;'))
+          'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= vSunVis.x;'))
+        .replace('#include <lights_fragment_end>', `#if defined( RE_IndirectDiffuse )\nirradiance *= vSunVis.y;\n#endif
+#if defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )\nradiance *= vSunVis.y;\n#ifdef USE_CLEARCOAT\nclearcoatRadiance *= vSunVis.y;\n#endif\n#endif\n#include <lights_fragment_end>`)
     }
     if (!o.instanceColor) {
       sh.vertexShader = sh.vertexShader.replace('#include <color_vertex>', '#include <color_vertex>\n#ifdef USE_INSTANCING_COLOR\nvColor = vec4(1.0);\n#endif')
@@ -383,13 +431,14 @@ function lampMaterial(): MeshBasicMaterial {
         // I(θ) ≈ I0 cos^14 θ + I1 cos θ over a lens of area A, so L = I/(A cos θ)
         // drops ~30x from on-axis to well off-axis: seen from a drone above
         // they are bright but not blinding. Tail and brake lamps are ~Lambertian.
+        // Nothing comes out of the back: a sliver of headlamp over the bonnet fogged the car with glare.
         vec3 outDir = normalize(vFwd) * (front > 0.5 ? 1.0 : -1.0);
-        float cosA = max(dot(outDir, normalize(-vPosV)), 0.0);
-        float lobe = white > 0.5 ? 0.032 + 0.968 * pow(cosA, 13.0) : 1.0;
+        float cosA = dot(outDir, normalize(-vPosV));
+        float lobe = white > 0.5 ? 0.032 * smoothstep(0.0, 0.25, cosA) + 0.968 * pow(max(cosA, 0.0), 13.0) : smoothstep(-0.2, 0.2, cosA);
         diffuseColor.rgb = mix(vec3(4.1, 0.16, 0.04), vec3(1.0, 0.93, 0.84), white) * I * on * lobe;`)
       .replace('#include <dithering_fragment>', MARK_LIT)
   }
-  m.customProgramCacheKey = () => 'veh-lamp'
+  m.customProgramCacheKey = () => 'veh-lamp-2'
   return m
 }
 
@@ -434,10 +483,10 @@ interface Fleet {
 }
 
 function makeFleet(model: Model, lod1Geo: BufferGeometry, mats: MeshStandardMaterial[], farMat: MeshStandardMaterial, lampMat: MeshBasicMaterial, max0: number, max1: number, group: Group): Fleet {
-  const sun = new InstancedBufferAttribute(new Float32Array(max0).fill(1), 1)
+  const sun = new InstancedBufferAttribute(new Float32Array(max0 * 2).fill(1), 2) // sun, share of the sky's light
   model.geo.setAttribute('sunVis', sun)
   const lod0 = new InstancedMesh(model.geo, mats, max0)
-  const sun1 = new InstancedBufferAttribute(new Float32Array(max1).fill(1), 1)
+  const sun1 = new InstancedBufferAttribute(new Float32Array(max1 * 2).fill(1), 2)
   lod1Geo.setAttribute('sunVis', sun1)
   const lod1 = new InstancedMesh(lod1Geo, farMat, max1)
   let lamps: InstancedMesh | null = null
@@ -460,12 +509,12 @@ function makeFleet(model: Model, lod1Geo: BufferGeometry, mats: MeshStandardMate
 }
 
 const _lampC = new Color()
-function putFleet(f: Fleet, m: Matrix4, col: Color, sun: number, near: boolean, lampFront: number, lampRear: number, frontIsHead: number): boolean {
+function putFleet(f: Fleet, m: Matrix4, col: Color, sun: number, sky: number, near: boolean, lampFront: number, lampRear: number, frontIsHead: number): boolean {
   if (near && f.n0 < f.max0) {
     const i = f.n0++
     f.lod0.setMatrixAt(i, m)
     f.lod0.setColorAt(i, col)
-    f.sun.setX(i, sun)
+    f.sun.setXY(i, sun, sky)
     if (f.lamps != null) f.lamps.setColorAt(i, _lampC.setRGB(lampFront, lampRear, frontIsHead))
     return true
   }
@@ -473,7 +522,7 @@ function putFleet(f: Fleet, m: Matrix4, col: Color, sun: number, near: boolean, 
     const i = f.n1++
     f.lod1.setMatrixAt(i, m)
     f.lod1.setColorAt(i, col)
-    f.sun1.setX(i, sun)
+    f.sun1.setXY(i, sun, sky)
     return true
   }
   return false
@@ -489,8 +538,10 @@ function flushFleet(f: Fleet): void {
 }
 
 // --- sky reflection map from the sky light probe ----------------------------------------------
-const ENV_W = 64, ENV_H = 32
-function buildEnv(probe: LightProbe, sunColor: Color, up: Vector3, data: Float32Array): void {
+export const ENV_W = 64, ENV_H = 32
+/** what the vehicles mirror: the sky by the light probe, the ground below. A plain sum over the probe's nine
+ *  coefficients, which the native export relies on (nativeTraffic.ts captureVehicleEnv). */
+export function buildEnv(probe: LightProbe, sunColor: Color, up: Vector3, data: Float32Array): void {
   const d = new Vector3(), irr = new Vector3()
   const sh = probe.sh
   const upIrr = sh.getIrradianceAt(up, new Vector3()).multiplyScalar(probe.intensity)
@@ -522,12 +573,19 @@ function buildEnv(probe: LightProbe, sunColor: Color, up: Vector3, data: Float32
 const _m = new Matrix4(), _s = new Matrix4(), _f = new Vector3(), _r = new Vector3(), _u = new Vector3(), _v = new Vector3(), _w = new Vector3()
 // group-local -> clip space, this frame: an export waits only for vehicles it will show
 const _clip = new Matrix4(), _cv = new Vector3()
+const _view = new Frustum(), _reach = new Sphere()
+/** Whether the light of a vehicle at p can fall inside the picture (with room for the lens's distortion). */
+const lightShows = (p: { x: number; y: number; z: number }, reach: number, dist: number): boolean => {
+  _reach.center.set(p.x, p.y, p.z)
+  _reach.radius = reach + 0.1 * dist
+  return _view.intersectsSphere(_reach)
+}
 const inFrame = (p: { x: number; y: number; z: number }): boolean => {
   _cv.set(p.x, p.y, p.z).applyMatrix4(_clip)
   return _cv.z > -1 && _cv.z < 1 && Math.abs(_cv.x) < 1.15 && Math.abs(_cv.y) < 1.15
 }
 const UP = new Vector3(0, 0, 1)
-const pA = { x: 0, y: 0, z: 0, sun: 1 }, pB = { x: 0, y: 0, z: 0, sun: 1 }
+const pA = { x: 0, y: 0, z: 0, sun: 1, sky: 1 }, pB = { x: 0, y: 0, z: 0, sun: 1, sky: 1 }
 
 /** Model matrix from a rear and a front point in the local ENU frame (z up). */
 function placeBetween(front: { x: number; y: number; z: number }, rear: { x: number; y: number; z: number }, curv: number, out: Matrix4): void {
@@ -562,7 +620,7 @@ function depthLift(d2Horizontal: number): number {
 }
 
 /** The vehicles' light sources, for the native renderer (nativeTraffic.ts). */
-export const vehicleLight: { sun: SunDirectionalLight | null; sky: SkyLightProbe | null; env: WebGLRenderTarget | null; envVersion: number } = { sun: null, sky: null, env: null, envVersion: 0 }
+export const vehicleLight: { sun: SunDirectionalLight | null; sky: SkyLightProbe | null; env: WebGLRenderTarget | null; up: Vector3 } = { sun: null, sky: null, env: null, up: new Vector3(0, 0, 1) }
 
 const NEAR_CAR = 320 // m: detailed models within this distance
 const NEAR_RAIL = 900
@@ -586,6 +644,7 @@ export const GroundTraffic: FC = () => {
     return { ao: mk(), sun: mk(), nAo: 0, nSun: 0 }
   }, [shadowMat, group])
   const pmrem = useMemo(() => new PMREMGenerator(gl), [gl])
+  const envOf = useRef([0, 1, 2, 3].map(() => new Vector3())) // the light the map was made from
   const envRT = useRef<WebGLRenderTarget | null>(null)
   const envData = useMemo(() => new Float32Array(ENV_W * ENV_H * 4), [])
   const envTex = useMemo(() => { const t = new DataTexture(envData, ENV_W, ENV_H, RGBAFormat, FloatType); t.mapping = EquirectangularReflectionMapping; return t }, [envData])
@@ -594,6 +653,17 @@ export const GroundTraffic: FC = () => {
   const lastSun = useRef(new Vector3())
   // which road points stand in the shade: `gen` counts the sun's moves, `left` points still to look at
   const shade = useRef({ gen: 0, at: 0, left: 0 })
+  // The editor's idle time. Measuring every road again without end, and placing every car again for a picture that
+  // hadn't changed, took over 40% of the main thread while paused: sliders and typing waited for it.
+  // `pass`: the tile changes seen when this pass over the road points began, `open`: it left points to try again
+  const rest = useRef({ pass: -1, open: true })
+  const placed = useRef<{ key: unknown[]; lights: number }>({ key: [], lights: 0 })
+  // counts changes to the road heights and their shade; the vehicles follow a few times a second where the
+  // picture shows the road, less often where it doesn't (there the first measuring of a city goes on for minutes)
+  const heights = useRef({ n: 0, seen: false, used: 0, at: 0 })
+  // how far lamps shine through the air: changes with every step of the haze slider
+  const clear = useRef({ vis: 0, at: 0 })
+  const changed = (s: Sample): void => { heights.current.n++; if (s.vis === true) heights.current.seen = true }
 
   const net = useRef<Network | null>(null)
   const cache = useRef(new Map<string, Network>())
@@ -675,6 +745,8 @@ export const GroundTraffic: FC = () => {
     // a render keeps the area it started with, but may still load it before its first frame (exporter.ts settleGround)
     const mayLoad = !runtime.exportMode || runtime.groundSnap
     const turnOff = (): void => {
+      placed.current.key = []
+      headlights.n = 0
       group.visible = false
       groundStatus.state = 'off'; groundStatus.cars = 0; groundStatus.trains = 0
       runtime.osmCredit = ''
@@ -753,12 +825,14 @@ export const GroundTraffic: FC = () => {
       }
     }
     const n = net.current
-    if (n == null) { group.visible = false; return }
+    if (n == null) { group.visible = false; headlights.n = 0; return }
     if (groundStatus.state === 'off') { groundStatus.state = 'ready'; runtime.osmCredit = '© OpenStreetMap contributors' }
     // with traffic off the road heights are still measured: the city lights stand on them
     // (without them the lit floors started at whatever the camera was over, a roof often enough)
     group.visible = on
     if (!on && !forLights) {
+      placed.current.key = []
+      headlights.n = 0
       // Fast mode by day, or traffic off: the network stays loaded for Final and exports, its heights are measured when they need them
       groundStatus.cars = 0; groundStatus.trains = 0; groundStatus.unplaced = 0; groundStatus.provisional = 0; groundStatus.refining = false
       groundStatus.hTotal = 0; groundStatus.hDone = 0; cursor.current = samples.current.length
@@ -786,7 +860,16 @@ export const GroundTraffic: FC = () => {
       sky.updateMatrixWorld()
       sky.update()
     }
-    if (sky != null && (runtime.frameCounter % 60 === 0 || envRT.current == null)) {
+    // the map the vehicles mirror follows the light: a sunrise in a timelapse doubles it within a few frames
+    let shifted = 1
+    if (sky != null && envRT.current != null) {
+      const c = sky.sh.coefficients, was = envOf.current
+      let sum = 0, off = 0
+      for (let k = 0; k < 4; k++) { sum += Math.abs(was[k].x) + Math.abs(was[k].y) + Math.abs(was[k].z); off += Math.abs(c[k].x - was[k].x) + Math.abs(c[k].y - was[k].y) + Math.abs(c[k].z - was[k].z) }
+      shifted = off / Math.max(sum, 1e-12)
+    }
+    if (sky != null && (shifted > 0.02 ? runtime.exportMode || runtime.frameCounter % 6 === 0 || envRT.current == null : shifted > 0.0005 && runtime.frameCounter % 60 === 0)) {
+      for (let k = 0; k < 4; k++) envOf.current[k].copy(sky.sh.coefficients[k])
       buildEnv(sky, sunL?.color ?? new Color(), upW, envData)
       envTex.needsUpdate = true
       const rt = pmrem.fromEquirectangular(envTex)
@@ -794,16 +877,15 @@ export const GroundTraffic: FC = () => {
       envRT.current?.dispose()
       envRT.current = rt
       for (const m of mats.lit) { m.envMap = rt.texture; if (first) m.needsUpdate = true }
-      vehicleLight.envVersion++
     }
-    vehicleLight.sun = sunL; vehicleLight.sky = sky; vehicleLight.env = envRT.current
+    vehicleLight.sun = sunL; vehicleLight.sky = sky; vehicleLight.env = envRT.current; vehicleLight.up.copy(upW)
     mats.litGlass.emissiveIntensity = runtime.sunElevation < 4 ? 60 * CD_TO_UNITS * Math.min(1, (4 - runtime.sunElevation) / 8) : 0
 
     // --- refine heights (and sun visibility) from the tiles: nearest vertices first ---
     const toLocal = (lon: number, lat: number): [number, number] => [(lon - n.lon0) * DEG * R_EARTH * Math.cos(n.lat0 * DEG), (lat - n.lat0) * DEG * R_EARTH]
     const [cx, cy] = toLocal(camGeo.lon, camGeo.lat)
     const sunMoved = lastSun.current.angleTo(sunDir) > 0.01
-    if (sunMoved) { lastSun.current.copy(sunDir); shade.current.gen++; shade.current.left = samples.current.length }
+    if (sunMoved) { lastSun.current.copy(sunDir); shade.current.gen++; shade.current.at = 0; shade.current.left = samples.current.length } // the roads in the picture first
     const busyNow = runtime.tilesBusy()
     if (runtime.tiles != null && changes.current.tiles !== runtime.tiles) {
       changes.current.off?.()
@@ -815,9 +897,14 @@ export const GroundTraffic: FC = () => {
       recheck.current = 1; cursor.current = samples.current.length
     }
     wasBusy.current = busyNow
+    const sh0 = shade.current
     if (runtime.tiles != null && samples.current.length > 0) {
       cam.getWorldDirection(_w)
-      if (cursor.current >= samples.current.length || Math.hypot(cx - sortCenter.current.x, cy - sortCenter.current.y) > 350 || sortHeading.current.dot(_w) < 0.85) {
+      const moved = Math.hypot(cx - sortCenter.current.x, cy - sortCenter.current.y) > 350 || sortHeading.current.dot(_w) < 0.85
+      const through = cursor.current >= samples.current.length
+      const resting = through && !runtime.exportMode && !busyNow && recheck.current === 0 && !rest.current.open && rest.current.pass === tileChanges.gen
+      if (moved || (through && !resting)) {
+        rest.current = { pass: tileChanges.gen, open: false }
         sortHeading.current.copy(_w)
         const toClip = _s.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).multiply(group.matrixWorld)
         const keyed = samples.current.map(s => {
@@ -834,6 +921,7 @@ export const GroundTraffic: FC = () => {
         keyed.sort((a, b) => Number(b.visible) - Number(a.visible) || a.d - b.d)
         samples.current = keyed.map(k => k.s)
         cursor.current = 0
+        if (sh0.left > 0) { sh0.at = 0; sh0.left = keyed.length } // a new order: from the start again, or points are missed
         // progress shown in the HUD: road points in frame within car range
         let nt = 0, nd = 0
         let pv = 0
@@ -847,16 +935,18 @@ export const GroundTraffic: FC = () => {
         provVis.current = pv
       }
       const t0 = performance.now()
+      const alone = runtime.exportMode || sh0.left === 0 || runtime.frameCounter % 2 === 1 || groundStatus.hDone < groundStatus.hTotal || provVis.current > 0
       // sample faster until the nearby roads are placed, then trickle
       // (an export waiting for heights gets most of the frame: its renders are thrown away)
-      const budget = runtime.exportMode ? (runtime.exportSettling ? 250 : 10) : groundStatus.hDone < groundStatus.hTotal || groundStatus.refining === true || provVis.current > 0 ? 8 : 3
+      const budget = runtime.exportMode ? (runtime.exportSettling ? 250 : 10) : inUse() ? 1 : groundStatus.hDone < groundStatus.hTotal || groundStatus.refining === true || provVis.current > 0 ? 8 : 3
       const cosLat = Math.cos(n.lat0 * DEG)
-      while (cursor.current < samples.current.length && performance.now() - t0 < budget) {
+      while (alone && cursor.current < samples.current.length && performance.now() - t0 < budget) {
         const s = samples.current[cursor.current++]
         const lon = n.lon0 + s.p.x[s.i] / (R_EARTH * cosLat) / DEG, lat = n.lat0 + s.p.y[s.i] / R_EARTH / DEG
         // re-measuring pass: only the points a tile changed over since (and any never measured)
         const stale = !Number.isNaN(s.p.raw[s.i]) && changedSince(lon, lat, s.g ?? 0)
-        if (recheck.current === 2 && !stale && !Number.isNaN(s.p.raw[s.i])) continue
+        // (in the editor every pass: nothing over the others has changed since they were measured)
+        if ((recheck.current === 2 || !runtime.exportMode) && !stale && !Number.isNaN(s.p.raw[s.i])) continue
         geoToECEF(lon, lat, 9000, _top); geoToECEF(lon, lat, -600, _bot)
         _ray.set(_top, _bot.sub(_top).normalize())
         _ray.far = 12000
@@ -873,6 +963,7 @@ export const GroundTraffic: FC = () => {
           if (s.bare !== true && Number.isNaN(s.p.raw[s.i]) && !runtime.tilesBusy()) { s.bare = true; if (s.vis === true) groundStatus.hDone++ }
           // nothing to re-measure against: counts as checked (an export would wait on it otherwise)
           if (stale) { s.g = tileChanges.gen; if (s.vis === true) provVis.current-- }
+          if (s.bare !== true && Number.isNaN(s.p.raw[s.i])) rest.current.open = true
           continue
         }
         if (s.bare === true) { s.bare = false; if (s.vis === true && Number.isNaN(s.p.raw[s.i])) groundStatus.hDone-- }
@@ -885,8 +976,10 @@ export const GroundTraffic: FC = () => {
         if (stale && s.vis === true) provVis.current--
         if (Math.abs(h - s.p.raw[s.i]) > 2.5) groundStatus.moves = (groundStatus.moves ?? 0) + 1
         s.g = tileChanges.gen
+        if (h === s.p.raw[s.i]) continue
         s.p.raw[s.i] = h
         dirty.current.add(s.p)
+        changed(s)
         s.sg = -1; shade.current.left = samples.current.length // look for its shade again, once its height is settled
       }
     }
@@ -896,11 +989,14 @@ export const GroundTraffic: FC = () => {
     // it used to be asked only along with the height, so after a new time of day cars shone in the shade.
     // In a render a moving sun is followed frame by frame for the points in the picture.
     const sh = shade.current
-    if (runtime.tiles != null && samples.current.length > 0 && sh.left > 0) {
+    // (in the editor in turns with the heights, not both in one frame)
+    const turn = runtime.exportMode || runtime.frameCounter % 2 === 0 || cursor.current >= samples.current.length
+    if (!turn) groundStatus.shading = sh.left > 0
+    else if (runtime.tiles != null && samples.current.length > 0 && sh.left > 0) {
       const list = samples.current, t0 = performance.now(), cosLat = Math.cos(n.lat0 * DEG)
       const whole = runtime.exportMode && !runtime.exportSettling
       if (whole) sh.at = 0
-      const budget = runtime.exportSettling ? 250 : whole ? 400 : 3
+      const budget = runtime.exportSettling ? 250 : whole ? 400 : inUse() ? 1 : 3
       groundStatus.shading = false
       while (sh.left > 0 && performance.now() - t0 < budget) {
         if (sh.at >= list.length) sh.at = 0
@@ -908,20 +1004,32 @@ export const GroundTraffic: FC = () => {
         if (whole && s.vis !== true) break
         sh.at++; sh.left--
         if (s.sg === sh.gen || Number.isNaN(s.p.raw[s.i])) continue
+        const near = Math.hypot(s.p.x[s.i] - cx, s.p.y[s.i] - cy) < 2500
+        // from just above the filtered surface
+        geoToECEF(n.lon0 + s.p.x[s.i] / (R_EARTH * cosLat) / DEG, n.lat0 + s.p.y[s.i] / R_EARTH / DEG, (Number.isFinite(s.p.h[s.i]) ? s.p.h[s.i] : s.p.raw[s.i]) + 2.0, _top)
+        // how much sky it sees: once for every height, wherever the sun is (every second point: a ray takes up to 1 ms)
+        if (near && s.i % 2 === 0 && (s.sg === -1 || Number.isNaN(s.p.skyRaw[s.i]))) {
+          const share = skyShare(_top, s.i, runtime.tiles.group)
+          if (share !== s.p.skyRaw[s.i]) { s.p.skyRaw[s.i] = share; spreadSky(s.p, s.i); changed(s) }
+        }
         s.sg = sh.gen
-        if (sunElev > 0 && Math.hypot(s.p.x[s.i] - cx, s.p.y[s.i] - cy) < 2500) {
-          // from just above the filtered surface
-          geoToECEF(n.lon0 + s.p.x[s.i] / (R_EARTH * cosLat) / DEG, n.lat0 + s.p.y[s.i] / R_EARTH / DEG, (Number.isFinite(s.p.h[s.i]) ? s.p.h[s.i] : s.p.raw[s.i]) + 2.0, _top)
+        if (sunElev > 0 && near) {
           _ray.firstHitOnly = true
           _ray.set(_top, sunDir)
           _ray.far = 2500
-          s.p.sun[s.i] = _ray.intersectObject(runtime.tiles.group, true).length > 0 ? 0 : 1
-        } else s.p.sun[s.i] = sunElev > 0 ? 1 : 0
+          const lit = _ray.intersectObject(runtime.tiles.group, true).length > 0 ? 0 : 1
+          if (lit !== s.p.sun[s.i]) { s.p.sun[s.i] = lit; changed(s) }
+        } else {
+          const lit = sunElev > 0 ? 1 : 0
+          if (lit !== s.p.sun[s.i]) { s.p.sun[s.i] = lit; changed(s) }
+        }
       }
       groundStatus.shading = sh.left > 0
     } else groundStatus.shading = false
     if (runtime.tiles == null) for (const p of [...n.roads, ...n.rails]) if (p.sampled === 0 && p.h[0] !== fallback) p.h.fill(fallback)
     if (!on) {
+      placed.current.key = []
+      headlights.n = 0
       groundStatus.cars = 0; groundStatus.trains = 0; groundStatus.unplaced = 0
       groundStatus.provisional = Math.max(0, provVis.current)
       groundStatus.refining = performance.now() - lastMoveAt < 1500
@@ -955,6 +1063,25 @@ export const GroundTraffic: FC = () => {
     const sunHLen = Math.hypot(sunHx, sunHy) || 1
     const shadowK = sunL != null ? Math.max(0, Math.min(1, sunElev * 180 / Math.PI / 6)) * sunL.intensity : 0
     let nL = skyTraffic.nLights
+    // the same moment from the same place: every vehicle, shadow and lamp is where the last frame put it
+    if (!runtime.exportMode) {
+      const hc = heights.current
+      if (hc.used !== hc.n && now - hc.at > (hc.seen ? 200 : 500)) { hc.used = hc.n; hc.seen = false; hc.at = now }
+      if (clear.current.vis !== vis && now - clear.current.at > 200) clear.current = { vis, at: now }
+      const key = [n, seed, runtime.tiles, hc.used, t, dCars, dTransit, dFreight, clear.current.vis, v.rain, v.fog, H, runtime.sunElevation, sunDir.x, sunDir.y, sunDir.z, sunL?.intensity, runtime.agl, cam.near, nL, ...cam.matrixWorld.elements, ...cam.projectionMatrix.elements]
+      const was = placed.current.key
+      if (was.length === key.length && key.every((k, i) => k === was[i])) {
+        skyTraffic.nLights = placed.current.lights
+        groundStatus.provisional = Math.max(0, provVis.current)
+        groundStatus.refining = performance.now() - lastMoveAt < 1500
+        return
+      }
+      placed.current.key = key
+    } else placed.current.key = []
+    headlights.n = 0
+    headlights.toWorld.copy(group.matrixWorld)
+    headlights.beta = beta
+    headlights.cdUnits = CD_TO_UNITS
     const lightsOn = (runtime.sunElevation < 8 || (v.rain ?? 0) > 0.3 || (v.fog ?? 0) > 0.3)
     const addLight = (lx: number, ly: number, lz: number, fx: number, fy: number, fz: number, I0: number, beam: number, I1: number, c: [number, number, number], back = false): void => {
       if (nL >= MAX_LIGHTS) return
@@ -1024,6 +1151,7 @@ export const GroundTraffic: FC = () => {
     let carsDrawn = 0
     let unplaced = 0
     _clip.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).multiply(group.matrixWorld)
+    _view.setFromProjectionMatrix(_clip)
     const LH = CD_TO_UNITS
     if (dCars > 0.001) {
       const dens = Math.pow(dCars, 1.2)
@@ -1069,6 +1197,17 @@ export const GroundTraffic: FC = () => {
               _laneS[nCars] = m.s; _laneB[nCars] = m.braking ? 1 : 0; _laneK[nCars] = m.k; nCars++
             }, _motion)
           }
+          // the room each car has ahead of it: its beam ends at the next one
+          if (lightsOn) {
+            const order = _order
+            order.length = 0
+            for (let ci = 0; ci < nCars; ci++) order.push(ci)
+            order.sort((a, b) => _laneS[a] - _laneS[b])
+            for (let q = 0; q < nCars; q++) {
+              const a = order[q], b = order[q + 1]
+              _laneGap[a] = b == null ? Infinity : _laneS[b] - _laneS[a] - (VEHICLES[lane.type[_laneK[a]]].len + VEHICLES[lane.type[_laneK[b]]].len) / 2
+            }
+          }
           for (let ci = 0; ci < nCars; ci++) {
             const s = _laneS[ci], braking = _laneB[ci] === 1, k = _laneK[ci]
             const ty = lane.type[k]
@@ -1097,9 +1236,13 @@ export const GroundTraffic: FC = () => {
             const headLum = (lightsOn ? 20000 : 6000) * LH * share
             const tailLum = (braking ? 3000 : lightsOn ? 350 : 0) * LH * share
             const fl = carFleets[ty]
-            if (!putFleet(fl, _m, col, sunVis, dist < NEAR_CAR, headLum, tailLum, 1)) continue
+            if (!putFleet(fl, _m, col, sunVis, (pA.sky + pB.sky) / 2, dist < NEAR_CAR, headLum, tailLum, 1)) continue
             carsDrawn++
             castShadows(_m, fl.length, fl.width, fl.height, sunVis, dist)
+            if (lightsOn && dist < 2500 && lightShows(pA, 45, dist)) {
+              const k = Math.min(1, (2500 - dist) / 500)
+              addBeam(_m, vt.width / 2 - 0.25, ty >= 5 ? 1.0 : 0.72, vt.len / 2 + 0.08, Math.max(0.5, Math.min(35, _laneGap[ci])), k, (braking ? 66 : 6) * k)
+            }
             if (dist < 2500) {
               spriteK = 1 - share
               const zF = -vt.len / 2 - 0.08, zR = vt.len / 2 + 0.08
@@ -1159,11 +1302,16 @@ export const GroundTraffic: FC = () => {
         const tailI = j === last ? 600 * LH * share : 0
         const sunVis = (pA.sun + pB.sun) / 2
         const fl = railFleets[ct]
-        if (!putFleet(fl, _m, col, sunVis, dist < NEAR_RAIL, flip ? tailI : headI, flip ? headI : tailI, flip ? 0 : 1)) continue
+        if (!putFleet(fl, _m, col, sunVis, (pA.sky + pB.sky) / 2, dist < NEAR_RAIL, flip ? tailI : headI, flip ? headI : tailI, flip ? 0 : 1)) continue
         castShadows(_m, fl.length, fl.width, fl.height, sunVis, dist)
+        if (flip) placeBetween(pA, pB, curv, _m)
+        // a train's headlights are several times a car's; its tail lamps are at the end of the last car
+        if (lightsOn && (j === 0 || j === last) && dist < 4000 && lightShows(pA, 90, dist)) {
+          const k = Math.min(1, (4000 - dist) / 1000)
+          addBeam(_m, 0.85, 1.2, len / 2 + 0.1, 60, j === 0 ? 3 * k : 0, j === last ? 40 * k : 0)
+        }
         if (dist < 5000) {
           spriteK = 1 - share
-          if (flip) placeBetween(pA, pB, curv, _m)
           const zF = -len / 2 - 0.1, zR = len / 2 + 0.1
           if (j === 0) {
             const hy = ct === 0 || ct === 7 ? 4.3 : ct === 9 ? 1.4 : 1.2
@@ -1186,6 +1334,7 @@ export const GroundTraffic: FC = () => {
     for (const m of [shadows.ao, shadows.sun]) { m.instanceMatrix.needsUpdate = true; if (m.instanceColor) m.instanceColor.needsUpdate = true }
     shadows.nAo = 0; shadows.nSun = 0
     skyTraffic.nLights = nL
+    placed.current.lights = nL
     groundStatus.cars = carsDrawn
     groundStatus.unplaced = unplaced
     groundStatus.provisional = Math.max(0, provVis.current)

@@ -12,7 +12,7 @@
 // or as a separate transparent PNG pass next to an image sequence (always so
 // for EXR and log, whose pixels are scene data).
 
-import { Raycaster, Vector3, type BufferGeometry, type Camera, type Mesh, type Object3D } from 'three'
+import { Raycaster, Vector3, type BufferGeometry, type Camera, type Matrix4, type Mesh, type Object3D } from 'three'
 import { ecefToGeo, geoToECEF } from '../lib/geo'
 import { overpass, type OsmEl, type OsmWay } from '../sim/ground'
 import { hashedName, readStored, writeStored } from '../lib/osmStore'
@@ -281,7 +281,11 @@ function mergeSegs(segs: Seg[], minLen: number, gap = 2): Seg[] {
  * the last frame, at reduced resolution: RGBA floats, row 0 at the bottom;
  * the red channel holds it (1e9 for sky). From runtime.readDepth.
  */
-export interface DepthMap { w: number; h: number; z: Float32Array; near: number }
+export interface DepthMap {
+  w: number; h: number; z: Float32Array; near: number
+  /** the camera it was drawn from, when that is an earlier frame's */
+  from?: { view: Matrix4; projection: Matrix4 }
+}
 
 /** what one projected point needs for drawing and the depth test */
 interface Proj { x: number; y: number; u: number; v: number; z: number }
@@ -334,6 +338,15 @@ function projectEcef(P: Vector3, cam: Camera, w: number, h: number, warp: LensWa
   return true
 }
 
+/** the same as `seen` for a point P, from where the map was drawn */
+function seenFrom(d: DepthMap, P: Vector3, p: Proj): boolean {
+  if (d.from == null) return seen(d, p.u, p.v, p.z)
+  const z = -_v.copy(P).applyMatrix4(d.from.view).z
+  if (z < 0.5) return true
+  _v.applyMatrix4(d.from.projection)
+  return seen(d, _v.x * 0.5 + 0.5, _v.y * 0.5 + 0.5, z)
+}
+
 /** false where the scene drew something nearer than depth z at uv (lenient: the farthest of the 4 nearest samples) */
 function seen(d: DepthMap, u: number, v: number, z: number): boolean {
   if (u < 0 || u > 1 || v < 0 || v > 1) return true
@@ -366,7 +379,7 @@ function ecefLine(ctx: Ctx, a: Vector3, b: Vector3, cam: Camera, w: number, h: n
   for (let i = 0; i <= n; i++) {
     const t = i / n
     _m.copy(a).lerp(b, t)
-    const ok = projectEcef(_m, cam, w, h, warp, _pm) && (depth == null || seen(depth, _pm.u, _pm.v, _pm.z))
+    const ok = projectEcef(_m, cam, w, h, warp, _pm) && (depth == null || seenFrom(depth, _m, _pm))
     if (!ok) { pen = false; continue }
     if (pen) ctx.lineTo(_pm.x, _pm.y)
     else { ctx.moveTo(_pm.x, _pm.y); pen = true }
@@ -426,7 +439,7 @@ function fillBox(ctx: Ctx, box: NonNullable<Annotation['box']>, cam: Camera, w: 
   if (depth != null) {
     // only where the scene is not nearer than the box's front (a box is convex: its nearest corner)
     cam.updateMatrixWorld()
-    const inv = cam.matrixWorldInverse
+    const inv = depth.from?.view ?? cam.matrixWorldInverse
     let near = Infinity
     for (const c of corners) for (const alt of [base, top]) near = Math.min(near, -geoToECEF(c[0], c[1], alt, _a).applyMatrix4(inv).z)
     const mask = new Path2D()

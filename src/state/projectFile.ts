@@ -232,10 +232,10 @@ export async function closeProject(): Promise<void> {
 }
 
 /** Window title: project, file and an unsaved-changes mark, like other desktop apps. */
-export function windowTitle(): string {
+export function windowTitle(dirty = isDirty()): string {
   const path = getState().filePath
   const name = currentProduction().name || 'Untitled Project'
-  return `${path != null ? fileName(path) : name}${isDirty() ? ' *' : ''} — DCLScape`
+  return `${path != null ? fileName(path) : name}${dirty ? ' *' : ''} — DCLScape`
 }
 
 let closeHooked = false

@@ -25,10 +25,11 @@
 
 import { Pass } from 'postprocessing'
 import {
-  AddEquation, BasicDepthPacking, CustomBlending, FloatType, GLSL3, Vector3, Vector4, HalfFloatType, InstancedBufferGeometry, LinearFilter, Mesh,
+  AddEquation, BasicDepthPacking, CustomBlending, FloatType, GLSL3, Vector3, Vector4, HalfFloatType, Matrix4, InstancedBufferGeometry, LinearFilter, Mesh,
   NearestFilter, OneFactor, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, Uniform, Vector2, WebGLRenderTarget,
   type DepthPackingStrategies, type PerspectiveCamera, type Texture, type WebGLRenderer,
 } from 'three'
+import type { DepthMap } from './annotations'
 
 const TILE = 16
 
@@ -503,9 +504,17 @@ uniform vec2 pickUv;
 ${fragOut}
 void main() { fragColor = vec4(texture(depthBuffer, pickUv).r); }`, { depthBuffer: new Uniform(null), pickUv: new Uniform(new Vector2()) })
   private pickPx = new Float32Array(4)
+  private pickLater = new Float32Array(4)
+  private pickCam = new Matrix4()
+  private picking = false
   // reduced-size map of scene depth, for labels hidden behind the scene
   private mapTarget = new WebGLRenderTarget(1, 1, { type: FloatType, depthBuffer: false, minFilter: NearestFilter, magFilter: NearestFilter })
   private mapPx = new Float32Array(4)
+  private mapGot: DepthMap | null = null
+  private mapSpare: Float32Array | null = null
+  private mapping = false
+  private mapAsked = 0
+  private mapRun = 0
   private mapMat = mat(/* glsl */ `
 #include <packing>
 uniform sampler2D depthBuffer;
@@ -674,8 +683,29 @@ void main() {
    * pixel.
    */
   distanceAt(renderer: WebGLRenderer, ndcX: number, ndcY: number): number | null {
+    if (!this.drawPick(renderer, ndcX, ndcY)) return null
+    renderer.readRenderTargetPixels(this.pickTarget, 0, 0, 1, 1, this.pickPx)
+    return this.pickedDistance(ndcX, ndcY)
+  }
+
+  /**
+   * The same for the live view, a few frames late: `got` hears the distance once the graphics card has it. Waiting
+   * for it on the spot held up the whole app, its panels too, for as long as the card needed for the frames before.
+   */
+  distanceLater(renderer: WebGLRenderer, ndcX: number, ndcY: number, got: (d: number) => void): boolean {
+    if (this.picking) return true
+    if (!this.drawPick(renderer, ndcX, ndcY)) return false
+    this.picking = true
+    this.pickCam.copy(this.viewCamera.projectionMatrixInverse)
+    const n = this.cocMat.uniforms.cameraNear.value as number, f = this.cocMat.uniforms.cameraFar.value as number
+    renderer.readRenderTargetPixelsAsync(this.pickTarget, 0, 0, 1, 1, this.pickLater)
+      .then(() => { this.picking = false; got(this.pickedDistance(ndcX, ndcY, this.pickLater[0], this.pickCam, n, f)) }, () => { this.picking = false })
+    return true
+  }
+
+  private drawPick(renderer: WebGLRenderer, ndcX: number, ndcY: number): boolean {
     const depth = this.cocMat.uniforms.depthBuffer.value as Texture | null
-    if (depth == null) return null
+    if (depth == null) return false
     const u = this.pickMat.uniforms
     u.depthBuffer.value = depth
     ;(u.pickUv.value as Vector2).set(ndcX * 0.5 + 0.5, ndcY * 0.5 + 0.5)
@@ -683,14 +713,16 @@ void main() {
     this.fullscreenMaterial = this.pickMat
     renderer.setRenderTarget(this.pickTarget)
     renderer.render(this.scene, this.camera)
-    renderer.readRenderTargetPixels(this.pickTarget, 0, 0, 1, 1, this.pickPx)
     renderer.setRenderTarget(prevRt)
     this.fullscreenMaterial = prevMat
-    const z = this.pickPx[0]
+    return true
+  }
+
+  private pickedDistance(ndcX: number, ndcY: number, z = this.pickPx[0], inverse = this.viewCamera.projectionMatrixInverse,
+    n = this.cocMat.uniforms.cameraNear.value as number, f = this.cocMat.uniforms.cameraFar.value as number): number {
     if (!(z < 0.99999)) return Infinity
-    const n = this.cocMat.uniforms.cameraNear.value as number, f = this.cocMat.uniforms.cameraFar.value as number
     const viewZ = (n * f) / ((f - n) * z - f) // negative, perspective depth
-    const d = this.pickDir.set(ndcX, ndcY, -1).applyMatrix4(this.viewCamera.projectionMatrixInverse)
+    const d = this.pickDir.set(ndcX, ndcY, -1).applyMatrix4(inverse)
     return -viewZ * d.length() / Math.max(1e-6, -d.z)
   }
 
@@ -699,23 +731,66 @@ void main() {
    * sky): RGBA floats, row 0 at the bottom, distance in red. A synchronous
    * readback, for labels that hide behind the scene.
    */
-  distanceMap(renderer: WebGLRenderer, w: number, h: number): { w: number; h: number; z: Float32Array; near: number } | null {
+  distanceMap(renderer: WebGLRenderer, w: number, h: number): DepthMap | null {
+    if (!this.drawMap(renderer, w, h)) return null
+    if (this.mapPx.length !== w * h * 4) this.mapPx = new Float32Array(w * h * 4)
+    renderer.readRenderTargetPixels(this.mapTarget, 0, 0, w, h, this.mapPx)
+    return { w, h, z: this.mapPx, near: this.viewCamera.near }
+  }
+
+  /**
+   * The same for the live view, without waiting for the graphics card: the newest map that has arrived, with the camera
+   * it was seen by, so that what it hides is worked out from there. The first one is waited for.
+   */
+  distanceMapLater(renderer: WebGLRenderer, w: number, h: number): DepthMap | null {
+    const now = performance.now()
+    let m = this.mapGot
+    if (m == null || now - this.mapAsked > 500) {
+      const seen = this.distanceMap(renderer, w, h)
+      m = this.mapGot = seen == null ? null : { ...seen, z: seen.z.slice(), from: this.eye() }
+      this.mapAsked = now
+      this.mapRun++
+      this.mapping = false
+      return m
+    }
+    this.mapAsked = now
+    if (!this.mapping && this.drawMap(renderer, w, h)) {
+      this.mapping = true
+      const run = this.mapRun, from = this.eye(), near = this.viewCamera.near
+      const z = this.mapSpare?.length === w * h * 4 ? this.mapSpare : new Float32Array(w * h * 4)
+      this.mapSpare = null
+      renderer.readRenderTargetPixelsAsync(this.mapTarget, 0, 0, w, h, z).then(() => {
+        if (run !== this.mapRun) return
+        this.mapping = false
+        this.mapSpare = this.mapGot?.z ?? null
+        this.mapGot = { w, h, z, near, from }
+      }, () => { if (run === this.mapRun) this.mapping = false })
+    }
+    return m
+  }
+
+  /** where the camera is now */
+  private eye(): NonNullable<DepthMap['from']> {
+    const c = this.viewCamera
+    c.updateMatrixWorld()
+    return { view: c.matrixWorldInverse.clone(), projection: c.projectionMatrix.clone() }
+  }
+
+  private drawMap(renderer: WebGLRenderer, w: number, h: number): boolean {
     const depth = this.cocMat.uniforms.depthBuffer.value as Texture | null
-    if (depth == null || w < 1 || h < 1) return null
+    if (depth == null || w < 1 || h < 1) return false
     const u = this.mapMat.uniforms
     u.depthBuffer.value = depth
     u.cameraNear.value = this.viewCamera.near
     u.cameraFar.value = this.viewCamera.far
     if (this.mapTarget.width !== w || this.mapTarget.height !== h) this.mapTarget.setSize(w, h)
-    if (this.mapPx.length !== w * h * 4) this.mapPx = new Float32Array(w * h * 4)
     const prevMat = this.fullscreenMaterial, prevRt = renderer.getRenderTarget()
     this.fullscreenMaterial = this.mapMat
     renderer.setRenderTarget(this.mapTarget)
     renderer.render(this.scene, this.camera)
-    renderer.readRenderTargetPixels(this.mapTarget, 0, 0, w, h, this.mapPx)
     renderer.setRenderTarget(prevRt)
     this.fullscreenMaterial = prevMat
-    return { w, h, z: this.mapPx, near: this.viewCamera.near }
+    return true
   }
 
   override dispose(): void {

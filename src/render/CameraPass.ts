@@ -203,22 +203,24 @@ vec3 falseColour(float stops) {
 }
 float lumA(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 // --- a real camera's own colour (src/lib/looks.ts) ---
-float lookKnot(int i) { return look[3 + i / 4][i - (i / 4) * 4]; }
+float lookKnot(int i) { return dot(look[3 + i / 4], vec4(equal(ivec4(i - (i / 4) * 4), ivec4(0, 1, 2, 3)))); }
 float lookStop(int i) { return i == 0 ? -9.0 : i == 1 ? -7.0 : i == 11 ? look[0].w : float(i) - 7.5; }
-float lookSlope(int i) {
-  if (i == 0) return (lookKnot(1) - lookKnot(0)) / (lookStop(1) - lookStop(0));
-  if (i == 11) return (lookKnot(11) - lookKnot(10)) / (lookStop(11) - lookStop(10));
-  float a = lookStop(i) - lookStop(i - 1), b = lookStop(i + 1) - lookStop(i);
-  return ((lookKnot(i) - lookKnot(i - 1)) / a * b + (lookKnot(i + 1) - lookKnot(i)) / b * a) / (a + b);
-}
+// (the four knots around v are read once each: read again wherever they are used, they made this pass the slowest of
+// all to build)
 float lookCurve(float v) {
   float x = clamp(log2(max(v, 1e-6) / 0.18), -9.0, look[0].w);
   int i = x < -7.0 ? 0 : x >= 2.5 ? 10 : min(9, int(floor(x + 5.5)) + 2);
   if (x >= -7.0 && x < -5.5) i = 1;
-  float h = lookStop(i + 1) - lookStop(i), t = (x - lookStop(i)) / h;
+  int before = max(i - 1, 0), after = min(i + 2, 11);
+  vec4 K = vec4(lookKnot(before), lookKnot(i), lookKnot(i + 1), lookKnot(after));
+  vec4 X = vec4(lookStop(before), lookStop(i), lookStop(i + 1), lookStop(after));
+  float h = X.z - X.y, t = (x - X.y) / h, d = (K.z - K.y) / h;
+  float a = i == 0 ? 1.0 : X.y - X.x, b = i == 10 ? 1.0 : X.w - X.z;
+  float s0 = i == 0 ? d : ((K.y - K.x) / a * h + d * a) / (a + h);
+  float s1 = i == 10 ? d : (d * b + (K.w - K.z) / b * h) / (h + b);
   float t2 = t * t, t3 = t2 * t;
-  float s = (2.0 * t3 - 3.0 * t2 + 1.0) * lookKnot(i) + (t3 - 2.0 * t2 + t) * h * lookSlope(i)
-          + (3.0 * t2 - 2.0 * t3) * lookKnot(i + 1) + (t3 - t2) * h * lookSlope(i + 1);
+  float s = (2.0 * t3 - 3.0 * t2 + 1.0) * K.y + (t3 - 2.0 * t2 + t) * h * s0
+          + (3.0 * t2 - 2.0 * t3) * K.z + (t3 - t2) * h * s1;
   s = clamp(s, 0.0, 1.0);
   return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4);
 }

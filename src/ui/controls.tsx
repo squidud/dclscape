@@ -72,7 +72,7 @@ export const Slider: FC<{
   }
   const apply = (v: number): void => onChange(Math.min(max, Math.max(min, step > 0 ? Math.round(v / step) * step : v)))
   return (
-    <div className="slider" title={reset != null && !disabled ? 'Double-click to reset' : undefined}>
+    <div className={fine != null ? 'slider angle' : 'slider'} title={reset != null && !disabled ? 'Double-click to reset' : undefined}>
       <input
         type="range" disabled={disabled} min={0} max={1} step={0.0005} value={pos} style={{ '--p': `${(pos * 100).toFixed(2)}%` } as React.CSSProperties}
         onChange={e => apply(fromPos(parseFloat(e.target.value)))}

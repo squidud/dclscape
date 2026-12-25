@@ -117,27 +117,50 @@ let studio: ReturnType<typeof makeStudio> | null = null
 function hull(model: Object3D): Vector3[] {
   const got = model.userData.hull as Vector3[] | undefined
   if (got != null) return got
-  const v = new Vector3(), best: { d: number; p: Vector3 }[] = Array.from({ length: 98 }, () => ({ d: -Infinity, p: new Vector3() }))
-  const dirs = best.map((_, i) => { const y = 1 - 2 * (i + 0.5) / 98, q = Math.sqrt(1 - y * y), a = i * 2.39996; return new Vector3(Math.cos(a) * q, y, Math.sin(a) * q) })
+  const N = 98, dirs = new Float64Array(N * 3), far = new Float64Array(N).fill(-Infinity), best = new Float64Array(N * 3)
+  for (let i = 0; i < N; i++) { const y = 1 - 2 * (i + 0.5) / N, q = Math.sqrt(1 - y * y), a = i * 2.39996; dirs.set([Math.cos(a) * q, y, Math.sin(a) * q], i * 3) }
   model.updateWorldMatrix(true, true)
   model.traverse(o => {
     if (!(o instanceof Mesh)) return
-    const p = o.geometry.getAttribute('position') as BufferAttribute, skip = Math.max(1, Math.floor(p.count / 600))
-    for (let i = 0; i < p.count; i += skip) {
-      v.fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld)
-      for (let k = 0; k < 98; k++) { const d = v.dot(dirs[k]); if (d > best[k].d) { best[k].d = d; best[k].p.copy(v) } }
+    const p = (o.geometry.getAttribute('position') as BufferAttribute), a = p.array, m = o.matrixWorld.elements, skip = Math.max(1, Math.floor(p.count / 600)) * 3
+    for (let i = 0; i < a.length; i += skip) {
+      const X = a[i], Y = a[i + 1], Z = a[i + 2]
+      const x = m[0] * X + m[4] * Y + m[8] * Z + m[12], y = m[1] * X + m[5] * Y + m[9] * Z + m[13], z = m[2] * X + m[6] * Y + m[10] * Z + m[14]
+      for (let k = 0, j = 0; k < N; k++, j += 3) {
+        const d = x * dirs[j] + y * dirs[j + 1] + z * dirs[j + 2]
+        if (d > far[k]) { far[k] = d; best[j] = x; best[j + 1] = y; best[j + 2] = z }
+      }
     }
   })
-  return model.userData.hull = best.map(b => b.p)
+  return model.userData.hull = Array.from(far, (_, k) => new Vector3().fromArray(best, k * 3))
+}
+
+/** how far a model reaches to each side as seen from here (for a single picture: `hull` is worth its time when it turns) */
+function reach(model: Object3D, right: Vector3, up: Vector3): [number, number, number, number] {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
+  model.updateWorldMatrix(true, true)
+  model.traverse(o => {
+    if (!(o instanceof Mesh)) return
+    const p = (o.geometry.getAttribute('position') as BufferAttribute), a = p.array, m = o.matrixWorld.elements, skip = Math.max(1, Math.floor(p.count / 600)) * 3
+    const row = (v: Vector3): number[] => [0, 4, 8, 12].map(c => m[c] * v.x + m[c + 1] * v.y + m[c + 2] * v.z)
+    const [ax, bx, cx, dx] = row(right), [ay, by, cy, dy] = row(up)
+    for (let i = 0; i < a.length; i += skip) {
+      const x = ax * a[i] + bx * a[i + 1] + cx * a[i + 2] + dx, y = ay * a[i] + by * a[i + 1] + cy * a[i + 2] + dy
+      if (x < x0) x0 = x
+      if (x > x1) x1 = x
+      if (y < y0) y0 = y
+      if (y > y1) y1 = y
+    }
+  })
+  return [x0, x1, y0, y1]
 }
 
 export interface GearView { yaw: number; pitch: number; zoom?: number }
 
 /** draws a centred model (millimetres, front along +Z) into a 2D canvas, w × h pixels */
-export function drawGear(model: Object3D, out: CanvasRenderingContext2D, w: number, h: number, view: GearView): void {
+export function drawGear(model: Object3D, out: CanvasRenderingContext2D, w: number, h: number, view: GearView, once = false): void {
   const { r, s, colour, shape, big, outline, lines, finish, quad, flat, cam } = studio ??= makeStudio()
   const { yaw, pitch, zoom = 1 } = view
-  const pts = hull(model)
   // no perspective: frame what is seen from here
   const dir = new Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch))
   cam.position.copy(dir).multiplyScalar(4000)
@@ -145,7 +168,8 @@ export function drawGear(model: Object3D, out: CanvasRenderingContext2D, w: numb
   cam.lookAt(0, 0, 0)
   const right = new Vector3().setFromMatrixColumn(cam.matrix.compose(cam.position, cam.quaternion, cam.scale), 0), up = new Vector3().setFromMatrixColumn(cam.matrix, 1)
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
-  for (const p of pts) {
+  if (once) [x0, x1, y0, y1] = reach(model, right, up)
+  else for (const p of hull(model)) {
     const x = p.dot(right), y = p.dot(up)
     x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
   }
@@ -182,12 +206,12 @@ export function drawGear(model: Object3D, out: CanvasRenderingContext2D, w: numb
   out.drawImage(r.domElement, 0, 0, w, h)
 }
 
-/** a picture of a centred model, as a PNG with a transparent background */
-export function photograph(model: Object3D, w: number, h: number, yaw: number, pitch: number): string {
+/** a picture of a centred model, with a transparent background */
+export function photograph(model: Object3D, w: number, h: number, yaw: number, pitch: number): HTMLCanvasElement {
   const cv = document.createElement('canvas')
   cv.width = w
   cv.height = h
-  drawGear(model, cv.getContext('2d')!, w, h, { yaw, pitch })
+  drawGear(model, cv.getContext('2d')!, w, h, { yaw, pitch }, true)
   disposeModel(model)
-  return cv.toDataURL('image/png')
+  return cv
 }

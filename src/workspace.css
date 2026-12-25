@@ -51,7 +51,7 @@
 .advanced-motion summary { padding-block: 8px; color: var(--muted); cursor: pointer; }
 .advanced-motion > .row { margin-block: 8px; }
 .slider .slider-angle { width: 60px; flex: 0 0 60px; padding: 3px 4px; text-align: right; font: 11px var(--mono); }
-.slider:has(.slider-angle) input[type=range], .ruler { touch-action: none; }
+.slider.angle input[type=range], .ruler { touch-action: none; }
 .slider input[type=range]::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(to right, var(--text-2) 0 var(--p, 0%), rgba(255,255,255,.1) var(--p, 0%) 100%); }
 .slider input[type=range]::-webkit-slider-thumb { width: 11px; height: 11px; margin-top: -4.5px; background: var(--text); box-shadow: 0 0 0 3px var(--bg1); }
 .keybtn { display: inline-flex; align-items: center; color: #47464a; padding: 0 3px; }

@@ -842,8 +842,15 @@ impl Gpu {
             if p.indices.is_empty() {
                 continue;
             }
-            let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &p.vertices, usage: wgpu::BufferUsages::VERTEX });
-            let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&p.indices), usage: wgpu::BufferUsages::INDEX });
+            // not create_buffer_init: with the card full it panics on the buffer it didn't get (wgpu 25,
+            // Buffer::get_mapped_range), before `upload` can free memory and try again
+            let filled = |b: &[u8], usage: wgpu::BufferUsages| {
+                let r = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: b.len() as u64, usage: usage | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                self.queue.write_buffer(&r, 0, b);
+                r
+            };
+            let vbuf = filled(&p.vertices, wgpu::BufferUsages::VERTEX);
+            let ibuf = filled(bytemuck::cast_slice(&p.indices), wgpu::BufferUsages::INDEX);
             bytes += (p.vertices.len() + p.indices.len() * 4) as u64;
             let view = p.image.and_then(|i| views.get(i).and_then(|v| v.as_ref())).unwrap_or(&white_view);
             let wrap = p.wrap[0].min(2) as usize;
@@ -1360,6 +1367,9 @@ impl Gpu {
                 rp.set_bind_group(0, &light_bind, &[]);
                 rp.set_bind_group(1, &clouds_bind, &[]);
                 rp.draw(0..3, 0..1);
+            }
+            if let (Some(t), false) = (self.traffic.as_ref().filter(|t| t.has_beams(s)), atmos.unlit) {
+                t.draw_beams(&self.device, &self.queue, &mut enc, s, &accum_view, [&color, &normal, &depth], [piece.x, piece.y, piece.w, piece.h], MARGIN, (atmos.pre_exposure / n as f64) as f32);
             }
             if let (Some((buf, ns)), Some(_)) = (&self.stars, atmos.stars) {
                 let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &accum_view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })], depth_stencil_attachment: None, timestamp_writes: None, occlusion_query_set: None });

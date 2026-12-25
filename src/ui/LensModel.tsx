@@ -1,6 +1,6 @@
 // Pictures and live models of the lenses and cameras (geometry in ./gear).
 
-import { useEffect, useState, type FC } from 'react'
+import { useEffect, useRef, useState, type FC } from 'react'
 import { Box3, Group, Plane, Vector3 } from 'three'
 
 import type { CameraBody } from '../lib/bodies'
@@ -41,8 +41,8 @@ export const cameraView = (id: string): [number, number] => CAMERA_VIEW[id] ?? [
 // --- pictures ------------------------------------------------------------------
 // One at a time, a frame apart, so opening the library doesn't freeze the view.
 
-const pictures = new Map<string, string>()
-const waiting = new Map<string, { make: () => string; done: Set<(url: string) => void> }>()
+const pictures = new Map<string, HTMLCanvasElement>()
+const waiting = new Map<string, { make: () => HTMLCanvasElement; done: Set<(p: HTMLCanvasElement) => void> }>()
 let busy = false
 
 function work(): void {
@@ -51,45 +51,70 @@ function work(): void {
   const [key, job] = next
   waiting.delete(key)
   try {
-    const url = job.make()
-    pictures.set(key, url)
-    job.done.forEach(f => f(url))
+    const p = job.make()
+    pictures.set(key, p)
+    job.done.forEach(f => f(p))
   } catch (e) { console.warn('gear picture failed', key, e) }
   setTimeout(work, 30)
 }
 
-function usePicture(key: string, make: () => string): string | null {
-  const [got, setGot] = useState<{ key: string; url: string } | null>(null)
+function usePicture(key: string, make: () => HTMLCanvasElement): HTMLCanvasElement | null {
+  const [got, setGot] = useState<{ key: string; p: HTMLCanvasElement } | null>(null)
   useEffect(() => {
     if (pictures.has(key)) return
     let job = waiting.get(key)
     if (job == null) waiting.set(key, job = { make, done: new Set() })
-    const f = (url: string): void => setGot({ key, url })
+    const f = (p: HTMLCanvasElement): void => setGot({ key, p })
     job.done.add(f)
     if (!busy) { busy = true; setTimeout(work, 30) }
     return () => { job.done.delete(f) }
   }, [key]) // eslint-disable-line react-hooks/exhaustive-deps
-  return pictures.get(key) ?? (got?.key === key ? got.url : null)
+  return pictures.get(key) ?? (got?.key === key ? got.p : null)
 }
 
-export function lensPicture(spec: LensSpec, size: number): string {
+/** shows one of the pictures, drawn over at the size it has on screen (turning each into a PNG first cost more than drawing it) */
+const Picture: FC<{ of: HTMLCanvasElement; name: string }> = ({ of, name }) => {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const cv = ref.current
+    if (cv == null) return
+    const draw = (): void => {
+      const w = Math.min(of.width, Math.round(cv.clientWidth * devicePixelRatio)), h = Math.round(w * of.height / of.width)
+      if (w < 1 || (cv.width === w && cv.height === h && cv.dataset.drawn != null)) return
+      cv.width = w
+      cv.height = h
+      cv.dataset.drawn = ''
+      const c = cv.getContext('2d')!
+      c.imageSmoothingQuality = 'high'
+      c.drawImage(of, 0, 0, w, h)
+    }
+    delete cv.dataset.drawn
+    draw()
+    const size = new ResizeObserver(draw)
+    size.observe(cv)
+    return () => size.disconnect()
+  }, [of])
+  return <canvas ref={ref} role="img" aria-label={name} />
+}
+
+export function lensPicture(spec: LensSpec, size: number): HTMLCanvasElement {
   const k = new Kit()
   if (!buildBuiltIn(k, spec.id)) buildLens(k, spec)
   // lying on its side, front towards the viewer
   return photograph(centred(k.root), size, Math.round(size * 0.62), 0.72, 0.2)
 }
 
-export function cameraPicture(body: CameraBody, size: number): string {
+export function cameraPicture(body: CameraBody, size: number): HTMLCanvasElement {
   const [yaw, pitch] = cameraView(body.id)
   return photograph(buildCameraModel(body), size, Math.round(size * 0.62), yaw, pitch)
 }
 
 export const LensThumb: FC<{ spec: LensSpec; size?: number }> = ({ spec, size = 220 }) => {
-  const url = usePicture('lens' + JSON.stringify(spec) + size, () => lensPicture(spec, size * 2))
-  return <div className="lens-thumb">{url != null && <img src={url} alt={spec.name} draggable={false} />}</div>
+  const p = usePicture('lens' + JSON.stringify(spec) + size, () => lensPicture(spec, size * 2))
+  return <div className="lens-thumb">{p != null && <Picture of={p} name={spec.name} />}</div>
 }
 
 export const CameraThumb: FC<{ body: CameraBody; size?: number }> = ({ body, size = 220 }) => {
-  const url = usePicture('body' + body.id + size, () => cameraPicture(body, size * 2))
-  return <div className="lens-thumb">{url != null && <img src={url} alt={body.name} draggable={false} />}</div>
+  const p = usePicture('body' + body.id + size, () => cameraPicture(body, size * 2))
+  return <div className="lens-thumb">{p != null && <Picture of={p} name={body.name} />}</div>
 }

@@ -1,8 +1,8 @@
 import { useEffect, useState, type FC } from 'react'
 import { getState, useStore } from '../state/store'
 import { isTauri } from '../lib/native'
-import { addShot, currentProduction, deleteShot, selectShot, signature } from '../state/production'
-import { clearRecent, closeProject, loadRecent, newProject, openProject, openProjectPath, openRecent, packageProject, revertProject, saveCopy, saveProject, windowTitle } from '../state/projectFile'
+import { addShot, currentProduction, deleteShot, selectShot } from '../state/production'
+import { clearRecent, closeProject, isDirty, loadRecent, newProject, openProject, openProjectPath, openRecent, packageProject, revertProject, saveCopy, saveProject, windowTitle } from '../state/projectFile'
 import { ProjectsDialog } from './ProjectsDialog'
 import { CircleHelp, MapPin, Settings } from 'lucide-react'
 import { openContextMenu, isContextMenuOpen, closeContextMenu, type MenuEntry } from './ContextMenu'
@@ -14,6 +14,21 @@ import { ContextMenuHost } from './ContextMenu'
 import { ConfirmHost } from './confirm'
 import { applyUiScale, getSettings } from '../state/settings'
 import { useAutosave } from '../state/autosave'
+
+/** Unsaved changes? The check writes out the whole project, so it runs a moment after a change, not at every step of a drag. */
+function useDirty(): boolean {
+  const [dirty, setDirty] = useState(isDirty)
+  useEffect(() => {
+    let timer = 0
+    const check = (): void => { timer = 0; setDirty(isDirty()) }
+    const off = useStore.subscribe((s, p) => {
+      if (timer === 0 && (s.project !== p.project || s.production !== p.production || s.savedSignature !== p.savedSignature)) timer = window.setTimeout(check, 250)
+    })
+    check()
+    return () => { off(); clearTimeout(timer) }
+  }, [])
+  return dirty
+}
 
 export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onTour, onTutorial }) => {
   const name = useStore(s => s.project.name)
@@ -42,11 +57,8 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
   useStore(s => s.production)
-  useStore(s => s.project)
-  const savedSignature = useStore(s => s.savedSignature)
   const locked = useStore(s => s.ui.exporting || s.ui.recording)
-  const production = currentProduction()
-  const dirty = savedSignature !== signature(production)
+  const dirty = useDirty()
 
   useEffect(() => {
     const on = (): void => setRecent(loadRecent())
@@ -54,7 +66,7 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
     return () => window.removeEventListener('dclscape-recent', on)
   }, [])
   // window title: "file.dclscape.json * — DCLScape"
-  const title = windowTitle()
+  const title = windowTitle(dirty)
   useEffect(() => {
     document.title = title
     if (isTauri()) void import('@tauri-apps/api/window').then(m => m.getCurrentWindow().setTitle(title)).catch(() => {})
@@ -78,7 +90,7 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
       { label: 'Save', shortcut: 'Ctrl+S', disabled: locked || saving, onSelect: () => void save() },
       { label: 'Save As…', shortcut: 'Ctrl+Shift+S', disabled: locked || saving, onSelect: () => void save(true) },
       { label: 'Save a Copy…', shortcut: 'Ctrl+Alt+S', disabled: locked || !desktop, onSelect: () => void saveCopy() },
-      { label: 'Revert', disabled: locked || filePath == null || !dirty, onSelect: () => void revertProject() },
+      { label: 'Revert', disabled: locked || filePath == null || !isDirty(), onSelect: () => void revertProject() },
       'sep',
       { label: 'Package Project…', disabled: locked || !desktop, onSelect: () => void packageProject() },
       { label: 'Auto-Save Now', disabled: locked || !desktop, onSelect: () => void autosaveNow().then(f => getState().setUI({ status: f != null ? `Auto-saved to ${f}` : 'Nothing new to auto-save' })) },

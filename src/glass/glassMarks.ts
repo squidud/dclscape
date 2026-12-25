@@ -218,6 +218,8 @@ export class GlassMarksPass extends Pass {
 
   /** the model runs and its map can be used */
   get ready(): boolean { return this.on && this.net != null }
+  /** it runs, or will in a moment: what the shaders are built for, so that they aren't built a second time then */
+  get coming(): boolean { return this.on && (this.net != null || this.stats.state === 'loading') }
 
   private quad(m: ShaderMaterial): Scene { const s = new Scene(), q = new Mesh(full, m); q.frustumCulled = false; s.add(q); return s }
 

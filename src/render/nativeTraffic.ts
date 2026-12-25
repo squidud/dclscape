@@ -7,6 +7,7 @@
 //    atmosphere like the terrain; 'lit': vehicles with their physical materials;
 //    'lamp': vehicle lamp lenses; 'decal': contact / sun shadows under vehicles),
 //    with world matrices in float64;
+//  - 'beam': what headlamps and tail lamps throw on the road (HeadlightPass.ts);
 //  - the aircraft and vehicle point lights and the contrails of SkyTrafficPass,
 //    in world space;
 //  - the vehicles' light sources (sun light, sky light probe, the PMREM
@@ -18,11 +19,12 @@
 // same layout.
 
 import {
-  BufferGeometry, Camera, Color, FloatType, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Object3D, OrthographicCamera,
-  PerspectiveCamera, PlaneGeometry, RGBAFormat, Scene, ShaderMaterial, Uniform, Vector3, WebGLRenderTarget, type WebGLRenderer,
+  BufferGeometry, Camera, Color, DataTexture, EquirectangularReflectionMapping, FloatType, InstancedMesh, LightProbe, Matrix4, Mesh, MeshStandardMaterial, Object3D, OrthographicCamera,
+  PMREMGenerator, PerspectiveCamera, PlaneGeometry, RGBAFormat, Scene, ShaderMaterial, Uniform, Vector3, WebGLRenderTarget, type Texture, type WebGLRenderer,
 } from 'three'
 import { skyTraffic } from './SkyTrafficPass'
-import { vehicleLight } from './GroundTraffic'
+import { ENV_H, ENV_W, buildEnv, vehicleLight } from './GroundTraffic'
+import { beamBox, headlights } from './HeadlightPass'
 import { runtime } from '../state/runtime'
 
 type Kind = 'albedo' | 'lit' | 'lamp' | 'decal'
@@ -140,15 +142,29 @@ export function captureTraffic(scene: Scene, camera: PerspectiveCamera): Uint8Ar
     }
     const geo = o.geometry as BufferGeometry
     const sunAttr = geo.attributes.sunVis
-    const sun = new Float32Array(n).fill(1)
-    if (sunAttr != null) for (let i = 0; i < n; i++) sun[i] = sunAttr.getX(i)
+    const sun = new Float32Array(n).fill(1), sky = new Float32Array(n).fill(1)
+    if (sunAttr != null) for (let i = 0; i < n; i++) { sun[i] = sunAttr.getX(i); sky[i] = sunAttr.getY(i) }
     const matList = (Array.isArray(o.material) ? o.material : [o.material]) as MeshStandardMaterial[]
     draws.push({
-      kind, geometry: geoId(geo), instances: n, matrices: b.add(mats), colors: b.add(cols), sunVis: b.add(sun),
+      kind, geometry: geoId(geo), instances: n, matrices: b.add(mats), colors: b.add(cols), sunVis: b.add(sun), ...(sunAttr != null ? { skyVis: b.add(sky) } : {}),
       materials: kind === 'lit' ? matList.map(materialParams) : [],
       vertexColors: (matList[0] as { vertexColors?: boolean }).vertexColors === true,
     })
   })
+
+  const nB = headlights.n
+  if (nB > 0) {
+    const mats = new Float64Array(nB * 12), cols = new Float32Array(nB * 3)
+    for (let i = 0; i < nB; i++) {
+      const e = _w.multiplyMatrices(headlights.toWorld, _m.fromArray(headlights.matrix, i * 16)).elements
+      mats.set([e[0], e[4], e[8], e[12], e[1], e[5], e[9], e[13], e[2], e[6], e[10], e[14]], i * 12)
+      cols.set([headlights.light[i * 4], headlights.light[i * 4 + 1], 0], i * 3)
+    }
+    draws.push({
+      kind: 'beam', geometry: geoId(beamBox), instances: nB, matrices: b.add(mats), colors: b.add(cols), lamp: b.add(headlights.lamp.slice(0, nB * 4)),
+      materials: [], vertexColors: false, beta: headlights.beta, cdUnits: headlights.cdUnits,
+    })
+  }
 
   // point lights and contrails (view space in skyTraffic) -> world
   const cw = camera.matrixWorld
@@ -179,7 +195,6 @@ export function captureTraffic(scene: Scene, camera: PerspectiveCamera): Uint8Ar
     light = {
       sunDir: d.toArray(), sunColor: sun.color.clone().multiplyScalar(sun.intensity).toArray(),
       sh: sky.sh.coefficients.flatMap(c => c.clone().multiplyScalar(sky.intensity).toArray()),
-      envVersion: vehicleLight.envVersion,
     }
   }
   return b.finish({
@@ -191,17 +206,21 @@ export function captureTraffic(scene: Scene, camera: PerspectiveCamera): Uint8Ar
 
 // --- the PMREM reflection map ---------------------------------------------------------------
 /**
- * Every mip level of the vehicles' PMREM cube map, sampled at its own texel centres
- * (faces in the GL order +x -x +y -y +z -z, rows from t = 0). Null without one.
+ * What the vehicles mirror, in nine parts: the map of each light probe coefficient alone, every mip level of the PMREM
+ * cube, sampled at its own texel centres (faces in the GL order +x -x +y -y +z -z, rows from t = 0). The map is a plain
+ * sum over the coefficients (GroundTraffic.tsx buildEnv) and red, green and blue are alike, so with the coefficients
+ * every time sample records, the engine makes each frame's own map. One finished map for the whole shot was the last
+ * frame's: in a timelapse into the day all vehicles of the night shone white (2026-12-24). Null without vehicles.
  */
 export function captureVehicleEnv(renderer: WebGLRenderer): Uint8Array | null {
-  const rt = vehicleLight.env
-  if (rt == null) return null
-  const size = rt.width
-  // only the prefiltered levels exist (PMREMGenerator: log2(size) - LOD_MIN + 1); ENVMAP_MAX_LOD = levels - 1
-  const levels = Math.max(1, rt.texture.mipmaps.length)
+  if (vehicleLight.env == null || vehicleLight.sky == null) return null
+  const pmrem = new PMREMGenerator(renderer)
+  const probe = new LightProbe()
+  const sky = new Float32Array(ENV_W * ENV_H * 4)
+  const tex = new DataTexture(sky, ENV_W, ENV_H, RGBAFormat, FloatType)
+  tex.mapping = EquirectangularReflectionMapping
   const mat = new ShaderMaterial({
-    uniforms: { envMap: new Uniform(rt.texture), face: new Uniform(0), lod: new Uniform(0), size: new Uniform(1) },
+    uniforms: { envMap: new Uniform<Texture | null>(null), face: new Uniform(0), lod: new Uniform(0), size: new Uniform(1) },
     vertexShader: 'void main() { gl_Position = vec4(position.xy * 2.0, 0.0, 1.0); }',
     fragmentShader: `
       uniform samplerCube envMap; uniform int face; uniform float lod; uniform float size;
@@ -218,21 +237,36 @@ export function captureVehicleEnv(renderer: WebGLRenderer): Uint8Array | null {
   const cam = new OrthographicCamera()
   const b = new Blob()
   const prev = renderer.getRenderTarget()
-  const out: { off: number; n: number }[] = []
-  for (let l = 0; l < levels; l++) {
-    const s = Math.max(1, size >> l)
-    const t = new WebGLRenderTarget(s, s, { type: FloatType, format: RGBAFormat, depthBuffer: false })
-    const data = new Float32Array(6 * s * s * 4)
-    for (let f = 0; f < 6; f++) {
-      mat.uniforms.face.value = f; mat.uniforms.lod.value = l; mat.uniforms.size.value = s
-      renderer.setRenderTarget(t)
-      renderer.render(sc, cam as Camera)
-      renderer.readRenderTargetPixels(t, 0, 0, s, s, data.subarray(f * s * s * 4, (f + 1) * s * s * 4))
+  const parts: { off: number; n: number }[][] = []
+  let size = 1
+  for (let k = 0; k < 9; k++) {
+    probe.sh.coefficients.forEach((c, i) => c.setScalar(i === k ? 1 : 0))
+    buildEnv(probe, new Color(), vehicleLight.up, sky)
+    tex.needsUpdate = true
+    const rt = pmrem.fromEquirectangular(tex)
+    size = rt.width
+    // only the prefiltered levels exist (PMREMGenerator: log2(size) - LOD_MIN + 1); ENVMAP_MAX_LOD = levels - 1
+    const levels = Math.max(1, rt.texture.mipmaps.length)
+    mat.uniforms.envMap.value = rt.texture
+    const out: { off: number; n: number }[] = []
+    for (let l = 0; l < levels; l++) {
+      const s = Math.max(1, size >> l)
+      const t = new WebGLRenderTarget(s, s, { type: FloatType, format: RGBAFormat, depthBuffer: false })
+      const data = new Float32Array(s * s * 4), red = new Float32Array(6 * s * s)
+      for (let f = 0; f < 6; f++) {
+        mat.uniforms.face.value = f; mat.uniforms.lod.value = l; mat.uniforms.size.value = s
+        renderer.setRenderTarget(t)
+        renderer.render(sc, cam as Camera)
+        renderer.readRenderTargetPixels(t, 0, 0, s, s, data)
+        for (let i = 0; i < s * s; i++) red[f * s * s + i] = data[i * 4]
+      }
+      t.dispose()
+      out.push(b.add(red))
     }
-    t.dispose()
-    out.push(b.add(data))
+    rt.dispose()
+    parts.push(out)
   }
   renderer.setRenderTarget(prev)
-  mat.dispose(); quad.geometry.dispose()
-  return b.finish({ size, levels: out, version: vehicleLight.envVersion })
+  mat.dispose(); quad.geometry.dispose(); tex.dispose(); pmrem.dispose()
+  return b.finish({ size, parts })
 }

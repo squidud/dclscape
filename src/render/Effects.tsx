@@ -20,6 +20,7 @@ import { LightningPass } from './LightningPass'
 import { LightingMaskPass } from '@takram/three-atmosphere'
 import { K_CAL } from '../lib/exposure'
 import { SkyTrafficPass, skyTraffic } from './SkyTrafficPass'
+import { HeadlightPass, headlights } from './HeadlightPass'
 import { coatingFor, computePSF, dirtTexture, dropletTexture, ghostTint } from '../lib/optics'
 import { MeterPass } from './MeterPass'
 import { LIGHTING_MASK_LAYER } from './World'
@@ -34,6 +35,9 @@ import { packedLook } from '../lib/looks'
 import { CURVE_INDEX, LOG_FORMATS, rec709To, whiteBalanceGains } from '../lib/color'
 import { distanceMeters, ecefToGeo, enu } from '../lib/geo'
 import { stableGround } from '../lib/stableGround'
+import { boot } from '../lib/boot'
+import { buildFirst } from './buildFirst'
+import { pace } from './pace'
 
 
 // the clouds' shadow maps as the aerial perspective has them, for the water's sun glint
@@ -107,6 +111,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   useEffect(() => () => { waterMask.dispose(); waterPass.dispose() }, [waterMask, waterPass])
   // the window model finds the glass (its code and files load after the app is up)
   const [glassMarks, setGlassMarks] = useState<GlassMarksPass | null>(null)
+  const glassTried = useRef(false), cloudsIn = useRef(false)
   useEffect(() => {
     let pass: GlassMarksPass | null = null, gone = false
     void import('../glass/glassMarks').then(m => {
@@ -115,7 +120,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       ;(window as unknown as { __dclGlass?: GlassMarksPass }).__dclGlass = pass
       runtime.glass = pass
       setGlassMarks(pass)
-    }).catch((e: unknown) => { console.warn('glass model: could not load', e) })
+    }).catch((e: unknown) => { console.warn('glass model: could not load', e) }).finally(() => { glassTried.current = true })
     return () => { gone = true; if (runtime.glass === pass) runtime.glass = null; pass?.dispose(); setGlassMarks(null) }
   }, [camera])
   // fallen snow: whitens the tiles' colours before they are lit
@@ -131,6 +136,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   useEffect(() => () => cityLights.dispose(), [cityLights])
   const precip = useMemo(() => new PrecipPass(camera), [camera])
   const skyPass = useMemo(() => new SkyTrafficPass(camera), [camera])
+  const beamPass = useMemo(() => new HeadlightPass(camera), [camera])
   const precipState = useMemo(() => ({ prevT: 0, anchor: new Vector3(), has: false, prev: new Vector3(), vel: new Vector3(), clock: 0, local: new Vector3(), basis: new Matrix3(), inv: new Matrix3() }), [])
   const opticsKey = useRef('')
   const fogState = useRef<{ ground: number | null; camAlt: number }>({ ground: null, camAlt: 0 })
@@ -151,7 +157,9 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   useEffect(() => {
     runtime.pickDistance = (x, y) => dof.distanceAt(gl, x, y)
     runtime.readDepth = (w, h) => dof.distanceMap(gl, w, h)
-    return () => { runtime.pickDistance = () => null; runtime.readDepth = () => null }
+    runtime.pickLater = (x, y, got) => dof.distanceLater(gl, x, y, got)
+    runtime.readDepthLater = (w, h) => dof.distanceMapLater(gl, w, h)
+    return () => { runtime.pickDistance = () => null; runtime.readDepth = () => null; runtime.pickLater = () => false; runtime.readDepthLater = () => null }
   }, [dof, gl])
 
   // half-float normals for the atmosphere's post-process lighting
@@ -193,6 +201,13 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   useFrame((_st, delta) => {
     const composer = composerRef.current
     if (composer != null) {
+      // the first pictures wait until everything they are made of is there and built
+      cloudsIn.current = !showClouds || clouds != null
+      buildFirst(composer, gl, scene,
+        () => cloudsIn.current && glassTried.current && (runtime.glass == null || composer.passes.some(p => p === (runtime.glass as unknown))),
+        () => composer.passes.filter(p => p === meter || p === dof || p === (runtime.glass as unknown)),
+        c => { const g = runtime.glass as unknown as GlassMarksPass | null; if (g?.sky != null) g.mirror.render(gl, c, g.sky, new Matrix3()) })
+      if (boot.state === 'done') pace(composer)
       if (runtime.composer !== composer) {
         runtime.composer = composer
         const np = composer.passes.find(p => p instanceof NormalPass) as (NormalPass & { renderTarget: WebGLRenderTarget }) | undefined
@@ -253,7 +268,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         const lights = getSettings().glassLights && (project.cityLights ?? 1) > 0 && runtime.sunElevation < 6
         glassMarks.mirrors = (v.glassReflect ?? 1) > 0
         glassMarks.on = getSettings().glassModel && !debugView && (glassMarks.mirrors || lights)
-        cityLights.useGlass(glassMarks.ready && lights ? { map: glassMarks.target.texture, panes: glassMarks.panes, reach: glassMarks.reach } : null)
+        cityLights.useGlass(glassMarks.coming && lights ? { map: glassMarks.target.texture, panes: glassMarks.panes, reach: glassMarks.reach } : null)
         glassMarks.normals = np?.renderTarget.texture ?? null
         glassMarks.sky = (composer?.passes.flatMap(ps => (ps as unknown as { effects?: { name: string }[] }).effects ?? []).find(e => e.name === 'AerialPerspectiveEffect') ?? null) as unknown as SkySource | null
       }
@@ -268,7 +283,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         time: t * (v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1,
         strength: (project.liveWater ?? true) && np != null ? 1 : 0,
         normalBuffer: debugView ? null : np?.renderTarget.texture ?? null, glass: v.glassReflect ?? 1,
-        glassMix: [v.glassGlint ?? 1, v.glassMirror ?? 1, v.glassFar ?? 1], glassMap: glassMarks?.ready === true ? { map: glassMarks.target.texture, sky: glassMarks.city.target.texture, toView: glassMarks.toView, reach: glassMarks.reach, gain: (1 - 0.7 * (v.fog ?? 0)) * (1 - 0.5 * (v.rain ?? 0)) * (1 - 0.35 * cov * cov) } : null, glassShow: getSettings().glassModelShow && !runtime.exportMode,
+        glassMix: [v.glassGlint ?? 1, v.glassMirror ?? 1, v.glassFar ?? 1], glassMap: glassMarks?.coming === true ? { map: glassMarks.target.texture, sky: glassMarks.city.target.texture, toView: glassMarks.toView, reach: glassMarks.reach, gain: (1 - 0.7 * (v.fog ?? 0)) * (1 - 0.5 * (v.rain ?? 0)) * (1 - 0.35 * cov * cov) } : null, glassShow: getSettings().glassModelShow && !runtime.exportMode,
         sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
         shadow: (project.sunShadows ?? true) ? sunShadows.uniforms : null,
         clouds: cloudShadowSource(composerRef.current),
@@ -607,6 +622,9 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     meter.sync = runtime.exportMode
     if (sd != null) skyTraffic.sunView.copy(sd).transformDirection(camera.matrixWorldInverse)
     skyPass.enabled = !debugView && (skyTraffic.nLights > 0 || skyTraffic.nTrail > 0)
+    beamPass.enabled = !debugView && headlights.n > 0
+    beamPass.normalBuffer = (composer?.passes.find(ps => ps instanceof NormalPass) as (NormalPass & { renderTarget: WebGLRenderTarget }) | undefined)?.renderTarget.texture ?? null
+    beamPass.albedoBuffer = unlitCopy.target.texture
     if (sd != null) {
       const { up } = enu(camera.position)
       runtime.sunElevation = Math.asin(Math.max(-1, Math.min(1, sd.dot(up)))) * 180 / Math.PI
@@ -672,6 +690,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         />}
         {!debugView && <AerialPerspective sky sunLight skyLight correctGeometricError albedoScale={2 / Math.PI} stbnTexture="/assets/core/stbn.bin" />}
         {!debugView && <primitive object={cityLightsPass} />}
+        {!debugView && <primitive object={beamPass} />}
         {!debugView && <primitive object={lightning} />}
         {!debugView && <primitive object={waterPass} />}
         {!debugView && <primitive object={lightning.boltsPass} />}

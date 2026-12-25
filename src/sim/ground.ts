@@ -31,6 +31,8 @@ export interface Path {
   raw: Float32Array // ray-sampled surface heights (ellipsoidal m), NaN = not sampled yet
   h: Float32Array // filtered heights vehicles actually use
   sun: Float32Array // 1 = direct sun reaches this vertex, 0 = in a building's shadow
+  sky: Float32Array // how much of the sky's light reaches this vertex (0..1), evened out along the road
+  skyRaw: Float32Array // the same as measured, NaN = not yet
   sampled: number // vertices with a raw height
   minX: number; minY: number; maxX: number; maxY: number
 }
@@ -345,7 +347,7 @@ function profileTimeAt(p: Profile, s: number): number {
 
 // --- path geometry --------------------------------------------------------------------
 /** Position along a path at arc a (clamped), with lateral offset to the right of `dir`. */
-export function pathPoint(p: Path, a: number, dir: number, lateral: number, out: { x: number; y: number; z: number; sun?: number }): boolean {
+export function pathPoint(p: Path, a: number, dir: number, lateral: number, out: { x: number; y: number; z: number; sun?: number; sky?: number }): boolean {
   const n = p.x.length
   if (a <= 0) a = 0
   if (a >= p.len) a = p.len - 1e-3
@@ -361,6 +363,7 @@ export function pathPoint(p: Path, a: number, dir: number, lateral: number, out:
   out.y = p.y[lo] + dy * f - tx * lateral
   out.z = p.h[lo] + (p.h[hi] - p.h[lo]) * f
   out.sun = p.sun[lo] + (p.sun[hi] - p.sun[lo]) * f
+  out.sky = p.sky[lo] + (p.sky[hi] - p.sky[lo]) * f
   return Number.isFinite(p.raw[lo]) && Number.isFinite(p.raw[hi])
 }
 
@@ -381,7 +384,7 @@ function makePath(id: number, pts: number[][], elev: number[], maxSeg: number): 
   for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1])
   const raw = new Float32Array(n).fill(NaN)
   return {
-    id, x: Float32Array.from(xs), y: Float32Array.from(ys), cum, len: cum[n - 1], elev: Uint8Array.from(es), raw, h: new Float32Array(n), sun: new Float32Array(n).fill(1), sampled: 0,
+    id, x: Float32Array.from(xs), y: Float32Array.from(ys), cum, len: cum[n - 1], elev: Uint8Array.from(es), raw, h: new Float32Array(n), sun: new Float32Array(n).fill(1), sky: new Float32Array(n).fill(0.75), skyRaw: new Float32Array(n).fill(NaN), sampled: 0,
     minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys),
   }
 }
@@ -1160,7 +1163,7 @@ function buildRoute(src: Rail, seed: number, k: number): RailRoute {
 }
 
 /** Point at arc s along a route (see pathPoint); false if the track height there isn't measured yet. */
-export function routePoint(route: RailRoute, s: number, lateral: number, out: { x: number; y: number; z: number; sun?: number }): boolean {
+export function routePoint(route: RailRoute, s: number, lateral: number, out: { x: number; y: number; z: number; sun?: number; sky?: number }): boolean {
   const segs = route.segs
   let g = segs[segs.length - 1]
   for (const h of segs) if (s <= h.off + (h.u1 - h.u0)) { g = h; break }

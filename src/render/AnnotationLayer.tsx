@@ -56,7 +56,7 @@ export const AnnotationUpdater: FC = () => {
     let depth = null
     if (needsDepth(list, ui.time)) {
       const dw = Math.min(640, Math.max(1, Math.round(W / 2)))
-      depth = runtime.readDepth(dw, Math.max(1, Math.round(dw * H / W)))
+      depth = runtime.readDepthLater(dw, Math.max(1, Math.round(dw * H / W)))
     }
     drawAnnotations(ctx, W, H, cam, currentWarp(), ui.time, list, ui.selectedAnnotation, depth, getState().project.outlineLook)
   }, 2)

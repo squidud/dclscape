@@ -6,7 +6,7 @@
 import { ChevronDown, ChevronLeft, ChevronRight, Circle, Diamond, Pause, Play, Repeat, SkipBack, SkipForward, StepBack, StepForward, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type FC } from 'react'
 
-import { getState, useStore } from '../state/store'
+import { beginGesture, getState, useStore } from '../state/store'
 import { PARAMS, PARAM_MAP, dragHandle, evaluateTrack, formatTimecode, joinHandles, segmentHandles, type Interp, type Keyframe } from '../lib/timeline'
 import { cameraKeyTimes, jumpToKey, keyCameraPose } from './RightPanel'
 import { runtime } from '../state/runtime'
@@ -108,7 +108,7 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
     else if (!sel.includes(ref)) sel = [ref]
     st.setUI({ selectedKeys: sel, selectedParam: param })
     if (!sel.includes(ref)) return
-    st.set(() => ({}), true) // snapshot for undo
+    beginGesture() // one undo step for the whole drag
     const tracks = st.project.tracks
     const orig = sel.map(r => { const [p, id] = r.split(':'); const kk = tracks[p]?.find(q => q.id === id); return kk != null ? { p, id, t: kk.t, v: kk.v } : null }).filter(o => o != null)
     const sx = e.clientX, sy = e.clientY

@@ -7,6 +7,7 @@
 //    aerial perspective (the app's lighting mask)
 //  - lamp: the vehicles' lamp lenses (GroundTraffic.tsx lampMaterial), finished radiance
 //  - decal: the contact / sun shadows under vehicles, darkening the albedo before lighting
+//  - beam: what the lamps throw on the road, added after the light pass (HeadlightPass.ts)
 
 struct TU {
   vp: mat4x4<f32>,
@@ -38,6 +39,7 @@ const EPSILON: f32 = 1e-6;
 struct VIn {
   @location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec3<f32>,
   @location(3) r0: vec4<f32>, @location(4) r1: vec4<f32>, @location(5) r2: vec4<f32>, @location(6) ic: vec4<f32>,
+  @location(7) x: vec4<f32>,   // vehicles: the share of the sky's light in x; beams: where the lamps are
 }
 struct VO {
   @builtin(position) pos: vec4<f32>,
@@ -47,6 +49,7 @@ struct VO {
   @location(3) ic: vec4<f32>,
   @location(4) fwd: vec3<f32>, // the model's -z in the world (lamps)
   @location(5) uv: vec2<f32>,  // PlaneGeometry's uv from its position (decals)
+  @location(6) sky: f32,       // the share of the sky's light that gets down to a vehicle
 }
 @vertex fn vs(i: VIn) -> VO {
   var o: VO;
@@ -61,6 +64,7 @@ struct VO {
   o.c = i.c;
   o.ic = i.ic;
   o.fwd = -a[2];
+  o.sky = i.x.x;
   return o;
 }
 
@@ -86,8 +90,8 @@ struct FO { @location(0) c: vec4<f32>, @location(1) n: vec4<f32>, @location(2) i
   let head_end = mix(1.0 - i.ic.b, i.ic.b, front);
   let on = mix(1.0 - head_end, head_end, white);
   let out_dir = normalize(i.fwd) * select(-1.0, 1.0, front > 0.5);
-  let cos_a = max(dot(out_dir, normalize(u.cam.xyz - i.w)), 0.0);
-  let lobe = select(1.0, 0.032 + 0.968 * pow(cos_a, 13.0), white > 0.5);
+  let cos_a = dot(out_dir, normalize(u.cam.xyz - i.w));
+  let lobe = select(smoothstep(-0.2, 0.2, cos_a), 0.032 * smoothstep(0.0, 0.25, cos_a) + 0.968 * pow(max(cos_a, 0.0), 13.0), white > 0.5);
   o.c = vec4<f32>(mix(vec3<f32>(4.1, 0.16, 0.04), vec3<f32>(1.0, 0.93, 0.84), white) * I * on * lobe, 1.0);
   o.n = vec4<f32>(normalize(i.n), 2.0);
   o.id = 0u;
@@ -226,15 +230,14 @@ fn ibl_radiance(v: vec3<f32>, n: vec3<f32>, rough: f32) -> vec3<f32> {
   direct_diffuse += irr * diffuse_contrib * RECIPROCAL_PI * (vec3<f32>(1.0) - F);
 
   // indirect: the sky light probe and the reflection map (world directions)
-  let irradiance = sh_irradiance(wn);
+  let irradiance = sh_irradiance(wn) * i.sky;
   let wv = normalize(u.cam.xyz - i.w);
-  let ibl_irr = PI * env_at(wn, u.misc.x) * m.emissive.w;
-  let radiance = ibl_radiance(wv, wn, rough);
-  let cc_radiance = ibl_radiance(wv, wn, cc_rough);
+  let radiance = ibl_radiance(wv, wn, rough) * i.sky;
+  let cc_radiance = ibl_radiance(wv, wn, cc_rough) * i.sky;
   // RE_IndirectDiffuse_Physical
   var ss = vec3<f32>(0.0); var ms = vec3<f32>(0.0);
   multiscatter(fab, spec_color, f90, &ss, &ms);
-  var indirect_diffuse = irradiance * diffuse_contrib * RECIPROCAL_PI * (vec3<f32>(1.0) - ss - ms);
+  let indirect_diffuse = irradiance * diffuse_contrib * RECIPROCAL_PI * (vec3<f32>(1.0) - ss - ms);
   // RE_IndirectSpecular_Physical
   var cc_indirect = vec3<f32>(0.0);
   if (cc > 0.0) {
@@ -245,11 +248,8 @@ fn ibl_radiance(v: vec3<f32>, n: vec3<f32>, rough: f32) -> vec3<f32> {
   multiscatter(fab, spec_color, f90, &ss_d, &ms_d);
   multiscatter(fab, diffuse, f90, &ss_m, &ms_m);
   let ss2 = mix(ss_d, ss_m, metal);
-  let ms2 = mix(ms_d, ms_m, metal);
-  let dif2 = diffuse_contrib * (vec3<f32>(1.0) - (ss_d + ms_d));
-  let cwi = ibl_irr * RECIPROCAL_PI;
-  let indirect_spec = radiance * ss2 + ms2 * cwi;
-  indirect_diffuse += dif2 * cwi;
+  // (the map's own diffuse light is left out: it is the probe's once more, GroundTraffic.tsx patch)
+  let indirect_spec = radiance * ss2;
 
   var outgoing = direct_diffuse + indirect_diffuse + direct_spec + indirect_spec + m.emissive.rgb;
   if (cc > 0.0) {
@@ -260,4 +260,88 @@ fn ibl_radiance(v: vec3<f32>, n: vec3<f32>, rough: f32) -> vec3<f32> {
   o.n = vec4<f32>(wn, 2.0);
   o.id = 0u;
   return o;
+}
+
+// --- what the lamps throw on the road ---------------------------------------------------------
+// Same as src/render/HeadlightPass.ts: a box round the space each vehicle's lamps reach; every pixel in it finds
+// the surface there from the depth and adds albedo * E / pi.
+struct BeamU {
+  piece: vec4<f32>, // the piece in the frame: left, top (with the margin); its G-buffer's size
+  scale: vec4<f32>, // G-buffer size / piece size (x, y), extinction (1/m), light per cd/m2
+}
+@group(1) @binding(0) var<uniform> b: BeamU;
+@group(1) @binding(1) var b_albedo: texture_2d<f32>;
+@group(1) @binding(2) var b_normal: texture_2d<f32>;
+@group(1) @binding(3) var b_depth: texture_depth_2d;
+struct BO {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) p: vec3<f32>,                          // in the vehicle's frame: x right, y up, -z ahead
+  @location(1) z: f32,                                // along the view axis
+  @location(2) @interpolate(flat) cam: vec3<f32>,     // the camera in the vehicle's frame
+  @location(3) @interpolate(flat) lamp: vec4<f32>,    // half the lamps' distance, their height, half the length, reach
+  @location(4) @interpolate(flat) light: vec4<f32>,   // headlamps (1 = low beam), tail lamps (cd)
+  @location(5) @interpolate(flat) ax: vec3<f32>,      // the vehicle's axes in the world
+  @location(6) @interpolate(flat) ay: vec3<f32>,
+  @location(7) @interpolate(flat) az: vec3<f32>,
+}
+@vertex fn vs_beam(i: VIn) -> BO {
+  var o: BO;
+  let p = vec3<f32>(i.p.x * 24.0, i.p.y * 8.0, mix(-i.x.z - i.x.w, i.x.z + 7.0 * step(0.01, i.ic.y), i.p.z + 0.5));
+  let t = vec3<f32>(i.r0.w, i.r1.w, i.r2.w);
+  o.ax = vec3<f32>(i.r0.x, i.r1.x, i.r2.x);
+  o.ay = vec3<f32>(i.r0.y, i.r1.y, i.r2.y);
+  o.az = vec3<f32>(i.r0.z, i.r1.z, i.r2.z);
+  let w = t + o.ax * p.x + o.ay * p.y + o.az * p.z;
+  let c = u.cam.xyz - t;
+  o.cam = vec3<f32>(dot(o.ax, c), dot(o.ay, c), dot(o.az, c));
+  o.p = p;
+  o.z = -(u.view * vec4<f32>(w - u.cam.xyz, 0.0)).z;
+  o.lamp = i.x;
+  o.light = i.ic;
+  // the camera covers the piece with its margin, the viewport the piece alone
+  let q = u.vp * vec4<f32>(w, 1.0);
+  o.pos = vec4<f32>(q.xy * b.scale.xy, q.zw);
+  return o;
+}
+fn low_beam(h: f32, v: f32) -> f32 {
+  let below = 1.0 / (1.0 + exp((v + 0.01) / 0.004));
+  let k = max(-v - 0.01, 0.0);
+  return (18000.0 * exp(-h * h / 0.045 - k / 0.06) + 2500.0 * exp(-h * h / 0.3 - k / 0.22)) * below + 120.0 * exp(-h * h / 0.5 - abs(v) / 0.3);
+}
+@fragment fn fs_beam(i: BO) -> @location(0) vec4<f32> {
+  let px = vec2<i32>(floor(i.pos.xy - b.piece.xy));
+  let d = textureLoad(b_depth, px, 0);
+  let nn = textureLoad(b_normal, px, 0);
+  if (d <= 0.0 || nn.w > 1.5) { discard; } // the sky, or a vehicle: finished light, not a colour
+  let albedo = textureLoad(b_albedo, px, 0).rgb;
+  let p = i.cam + (i.p - i.cam) * (0.5 / d / i.z); // reversed infinite z, near 0.5
+  let ahead = -p.z - i.lamp.z;
+  let behind = p.z - i.lamp.z;
+  if (abs(p.x) > 12.0 || abs(p.y) > 4.0 || (ahead < 0.02 && behind < 0.02) || ahead > i.lamp.w || behind > 7.0) { discard; }
+  var n = vec3<f32>(0.0, 1.0, 0.0);
+  if (nn.w > 0.5) { n = normalize(vec3<f32>(dot(i.ax, nn.xyz), dot(i.ay, nn.xyz), dot(i.az, nn.xyz))); }
+  let ground = smoothstep(0.7, 0.9, n.y);
+  let slack = 0.5 + 0.04 * max(ahead, 0.0);
+  let y = mix(p.y, sign(p.y) * max(abs(p.y) - slack, 0.0), ground);
+  var E = vec3<f32>(0.0);
+  for (var k = 0; k < 2; k++) {
+    let x = p.x - select(i.lamp.x, -i.lamp.x, k == 0);
+    if (ahead > 0.02 && i.light.x > 0.0) {
+      let to = vec3<f32>(x, y - i.lamp.y, -ahead);
+      let r2 = max(dot(to, to), 0.2);
+      let r = sqrt(r2);
+      let c = mix(max(-dot(n, to), 0.0), max(-to.y, 0.0), ground) / r;
+      E += vec3<f32>(1.0, 0.93, 0.84) * (i.light.x * low_beam(atan2(x, ahead), atan2(to.y, length(to.xz))) * c / r2 * (1.0 - smoothstep(0.7 * i.lamp.w, i.lamp.w, ahead)));
+    } else if (behind > 0.02 && i.light.y > 0.0) {
+      let to = vec3<f32>(x, y - i.lamp.y - 0.2, behind);
+      let r2 = max(dot(to, to), 0.2);
+      let r = sqrt(r2);
+      let c = mix(max(-dot(n, to), 0.0), max(-to.y, 0.0), ground) / r;
+      E += vec3<f32>(4.1, 0.16, 0.04) * (i.light.y * (behind / r) * c / r2 * (1.0 - smoothstep(4.0, 7.0, behind)));
+    }
+  }
+  // the map was photographed by day: road in the shade is blue from the sky, which lamplight isn't
+  let grey = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let a = mix(albedo, vec3<f32>(grey), clamp(3.0 * (albedo.b - albedo.r) / max(albedo.b, 1e-4), 0.0, 1.0));
+  return vec4<f32>(a * E * (b.scale.w * exp(-b.scale.z * length(p - i.cam)) / PI), 0.0);
 }

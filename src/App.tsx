@@ -22,6 +22,9 @@ import { jumpToKey, keyCameraPose } from './ui/RightPanel'
 import { Onboarding, onboardingKey } from './ui/Onboarding'
 import { Tutorial } from './ui/Tutorial'
 
+// made once, so that they aren't redrawn whenever the window's own layout changes (dragging a panel's edge)
+const LEFT = <LeftPanel />, RIGHT = <RightPanel />, TOOLS = <ViewportToolbar />, VIEW = <Viewport><Hud /><CoverageNotice /></Viewport>, TIMELINE = <Timeline />
+
 const App: FC = () => {
   const lensEditor = useStore(s => s.ui.lensEditor)
   const cameraLibrary = useStore(s => s.ui.cameraLibrary)
@@ -142,19 +145,19 @@ const App: FC = () => {
   }, [])
 
   return (
-    <div className="app" style={{ '--left-w': `${sizes.left}px`, '--right-w': `${sizes.right}px`, '--tl-h': `${sizes.timeline}px` } as React.CSSProperties}>
+    <div className="app">
       <TopBar onTour={() => setTourOpen(true)} onTutorial={startTutorial} />
       <div className="main">
-        <LeftPanel />
+        <div className="pane" style={{ width: sizes.left }}>{LEFT}</div>
         <Splitter axis="x" sign={1} value={sizes.left} onChange={v => setSizes({ left: v })} onReset={() => setSizes({ left: DEFAULT_SIZES.left })} />
         <div className="center">
-          <ViewportToolbar />
-          <Viewport><Hud /><CoverageNotice /></Viewport>
+          {TOOLS}
+          {VIEW}
           <Splitter axis="y" sign={-1} value={sizes.timeline} onChange={v => setSizes({ timeline: v })} onReset={() => setSizes({ timeline: DEFAULT_SIZES.timeline })} />
-          <Timeline />
+          <div className="pane" style={{ height: sizes.timeline }}>{TIMELINE}</div>
         </div>
         <Splitter axis="x" sign={-1} value={sizes.right} onChange={v => setSizes({ right: v })} onReset={() => setSizes({ right: DEFAULT_SIZES.right })} />
-        <RightPanel />
+        <div className="pane" style={{ width: sizes.right }}>{RIGHT}</div>
       </div>
       {lensEditor && <LensEditor />}
       {cameraLibrary && <CameraLibrary />}
