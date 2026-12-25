@@ -390,15 +390,27 @@ fn rotate_out(d: &std::path::Path) {
 
 /// Each engine uses a port of its own, and names its folders after it. Uploads of engines that no longer run are
 /// deleted (a long shot leaves 10-20 GB); their finished frames and logs go once they are `keep` old.
+/// A job's downloaded map goes by itself when the job ends or is killed (engine.rs Disk): this is for what a power cut
+/// leaves on Windows, and for the folder that all jobs shared in versions up to 0.7.8.
 fn sweep_old(temp: &std::path::Path, keep: std::time::Duration, running: impl Fn(u16) -> bool) {
     let Ok(rd) = std::fs::read_dir(temp) else { return };
+    let day = keep.min(std::time::Duration::from_secs(86400));
+    let unused = |p: &std::path::Path, long: std::time::Duration| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > long);
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         // tile addresses of a render that was killed, from versions before they went by themselves (up to 4 GB each)
         if name.starts_with("dcl-engine-urls-") && name.ends_with(".bin") && e.file_type().is_ok_and(|t| t.is_file()) {
-            if e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > keep.min(std::time::Duration::from_secs(86400))) {
-                let _ = std::fs::remove_file(e.path());
-            }
+            if unused(&e.path(), day) { let _ = std::fs::remove_file(e.path()); }
+            continue;
+        }
+        if name.starts_with(engine::TILE_CACHE) && name.ends_with(".bin") && e.file_type().is_ok_and(|t| t.is_file()) {
+            if !fsx::in_use(&e.path()) { let _ = std::fs::remove_file(e.path()); }
+            continue;
+        }
+        if name == "dcl-engine-cache" && e.file_type().is_ok_and(|t| t.is_dir()) {
+            // a job of such a version may still run, on any port: its folder stays until a day after the last tile came
+            let Ok(files) = std::fs::read_dir(e.path()) else { continue };
+            if files.flatten().all(|f| unused(&f.path(), day) && !fsx::in_use(&f.path())) { let _ = std::fs::remove_dir_all(e.path()); }
             continue;
         }
         let (rest, uploads) = match (name.strip_prefix("dcl-engine-up-"), name.strip_prefix("dcl-engine-out-")) {
@@ -410,8 +422,7 @@ fn sweep_old(temp: &std::path::Path, keep: std::time::Duration, running: impl Fn
         if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) { continue; }
         // out-<port>-1 and -2 hold the logs of the runs before
         let Some(port) = rest.split('-').next().and_then(|p| p.parse::<u16>().ok()) else { continue };
-        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > keep);
-        if (uploads || old) && !running(port) { let _ = std::fs::remove_dir_all(e.path()); }
+        if (uploads || unused(&e.path(), keep)) && !running(port) { let _ = std::fs::remove_dir_all(e.path()); }
     }
 }
 
@@ -462,7 +473,83 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         super::sweep_old(&base, std::time::Duration::ZERO, |p| p == 5002);
         assert!(!urls.exists());
-        assert_eq!(left(&base), ["dcl-engine-up-5002", "dcl-engine-cache", "dcl-engine-up-mine", "other"]);
+        assert_eq!(left(&base), ["dcl-engine-up-5002", "dcl-engine-up-mine", "other"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// a folder of its own for one test
+    fn folder(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("dcl-{name}-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn sweep_clears_dead_jobs_maps_but_not_a_running_ones() {
+        use crate::fsx::FileExt;
+        let base = folder("sweep-map");
+        // what a power cut leaves: a file that nobody has open, however new
+        let dead = base.join(format!("{}4242-1798142462664-0.bin", crate::engine::TILE_CACHE));
+        std::fs::write(&dead, b"x").unwrap();
+        let live = base.join(format!("{}4243-1798142462664-0.bin", crate::engine::TILE_CACHE));
+        let job = crate::fsx::scratch_file(&live).unwrap();
+        job.seek_write(b"a tile", 0).unwrap();
+        // not ours: a folder of that name, and another ending
+        std::fs::create_dir(base.join("dcl-engine-tiles-mine.bin")).unwrap();
+        std::fs::write(base.join("dcl-engine-tiles-1.txt"), b"x").unwrap();
+        let had_name = live.exists();
+        // no engine answers on any port: that must not matter to a job that is running
+        super::sweep_old(&base, std::time::Duration::ZERO, |_| false);
+        assert!(!dead.exists());
+        // (on Windows it keeps its name; elsewhere it never had one that anybody could delete)
+        assert_eq!((live.exists(), had_name), (cfg!(windows), cfg!(windows)));
+        job.seek_write(b"another", 6).unwrap();
+        let mut b = [0u8; 13];
+        assert_eq!(job.seek_read(&mut b, 0).unwrap(), 13);
+        assert_eq!(&b, b"a tileanother");
+        assert!(base.join("dcl-engine-tiles-mine.bin").exists() && base.join("dcl-engine-tiles-1.txt").exists());
+        drop(job);
+        assert!(!live.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sweep_clears_the_old_shared_map_once_nobody_writes_to_it() {
+        let base = folder("sweep-shared");
+        let shared = base.join("dcl-engine-cache");
+        std::fs::create_dir(&shared).unwrap();
+        let ago = |h: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(h * 3600);
+        let file = |n: &str, h: u64| {
+            let f = std::fs::File::create(shared.join(n)).unwrap();
+            f.set_modified(ago(h)).unwrap();
+        };
+        let sweep = || super::sweep_old(&base, std::time::Duration::from_secs(14 * 86400), |_| false);
+        // a job of an earlier version got a tile an hour ago: it may still run
+        file("tiles.idx", 40);
+        file("tiles.bin", 1);
+        sweep();
+        assert!(shared.join("tiles.bin").exists() && shared.join("tiles.idx").exists());
+        file("tiles.bin", 25);
+        sweep();
+        assert!(!shared.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Windows says who has a file open: an old version's job keeps its map there, however long ago the last tile came
+    #[cfg(windows)]
+    #[test]
+    fn sweep_leaves_an_open_shared_map() {
+        let base = folder("sweep-open");
+        let shared = base.join("dcl-engine-cache");
+        std::fs::create_dir(&shared).unwrap();
+        let f = std::fs::File::create(shared.join("tiles.bin")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        super::sweep_old(&base, std::time::Duration::ZERO, |_| false);
+        assert!(shared.join("tiles.bin").exists());
+        drop(f);
+        super::sweep_old(&base, std::time::Duration::ZERO, |_| false);
+        assert!(!shared.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 

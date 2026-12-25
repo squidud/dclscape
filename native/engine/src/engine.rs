@@ -442,73 +442,35 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// downloaded tiles in one file on disk for the length of a run (kept at most 4 h).
+/// how the names of the downloaded maps in the temp folder start
+pub const TILE_CACHE: &str = "dcl-engine-tiles-";
+
+/// Downloaded tiles in one file on disk for the length of a run (kept at most 4 h). Each job has a file of its own that
+/// goes with it, killed or not (fsx::scratch_file). Until 2026-12-25 all jobs shared one: a second one started on the
+/// same computer emptied it, and the first drew frames without buildings.
 /// Not reused across runs: Google gives every tile a new URL each session (measured
-/// 2026-12-10: 0 of 866k URLs repeated across 3 runs), so the file starts empty each run.
-/// (an index file maps each tile's URL to where its bytes are and when it came)
+/// 2026-12-10: 0 of 866k URLs repeated across 3 runs).
 struct Disk {
     file: std::fs::File,
-    idx: std::fs::File,
     len: u64,
     /// node -> (offset, length, downloaded at)
     at: HashMap<u32, (u64, u32, u64)>,
-    /// url -> (offset, length, downloaded at), from earlier runs
-    cached: HashMap<String, (u64, u32, u64)>,
 }
 
 impl Disk {
-    fn open() -> anyhow::Result<Disk> {
-        use std::io::BufRead;
-        let dir = std::env::temp_dir().join("dcl-engine-cache");
-        std::fs::create_dir_all(&dir)?;
-        let (bin, idxp) = (dir.join("tiles.bin"), dir.join("tiles.idx"));
-        let now = now_ms();
-        let mut cached = HashMap::new();
-        let file_len = std::fs::metadata(&bin).map(|m| m.len()).unwrap_or(0);
-        if let Ok(f) = std::fs::File::open(&idxp) {
-            for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
-                let mut it = line.splitn(4, ' ');
-                let (Some(o), Some(l), Some(t), Some(u)) = (it.next(), it.next(), it.next(), it.next()) else { continue };
-                let (Ok(o), Ok(l), Ok(t)) = (o.parse::<u64>(), l.parse::<u32>(), t.parse::<u64>()) else { continue };
-                if now.saturating_sub(t) < KEEP_MS && o + l as u64 <= file_len {
-                    cached.insert(u.to_string(), (o, l, t));
-                }
-            }
-        }
-        // nothing still fresh: start the files over
-        // (URLs never repeat across sessions: see above)
-        cached.clear();
-        let fresh = false;
-        let file = std::fs::File::options().read(true).write(true).create(true).truncate(!fresh).open(&bin)?;
-        if !fresh {
-            std::fs::write(&idxp, b"")?;
-        }
-        let idx = std::fs::File::options().append(true).create(true).open(&idxp)?;
-        let len = if fresh { file_len } else { 0 };
-        Ok(Disk { file, idx, len, at: HashMap::new(), cached })
+    fn open(temp: &std::path::Path) -> anyhow::Result<Disk> {
+        let file = crate::fsx::scratch_file(&crate::fsx::own_name(temp, TILE_CACHE)).map_err(|e| anyhow::anyhow!("could not make a file for the downloaded map in the temporary folder: {e}"))?;
+        Ok(Disk { file, len: 0, at: HashMap::new() })
     }
-    fn put(&mut self, node: u32, url: &str, b: &[u8]) -> std::io::Result<()> {
-        use std::io::Write;
+    fn put(&mut self, node: u32, b: &[u8]) -> std::io::Result<()> {
         use crate::fsx::FileExt;
         let mut done = 0;
         while done < b.len() {
             done += self.file.seek_write(&b[done..], self.len + done as u64)?;
         }
-        let t = now_ms();
-        writeln!(self.idx, "{} {} {} {}", self.len, b.len(), t, url)?;
-        self.at.insert(node, (self.len, b.len() as u32, t));
+        self.at.insert(node, (self.len, b.len() as u32, now_ms()));
         self.len += b.len() as u64;
         Ok(())
-    }
-    /// use an earlier run's copy of this tile if it is still fresh
-    fn adopt(&mut self, node: u32, url: &str) -> bool {
-        match self.cached.get(url) {
-            Some(e) if now_ms().saturating_sub(e.2) < KEEP_MS => {
-                self.at.insert(node, *e);
-                true
-            }
-            _ => false,
-        }
     }
     /// tiles past 4 h: forget them (they download again when needed)
     fn expire(&mut self) -> Vec<u32> {
@@ -517,25 +479,35 @@ impl Disk {
         for k in &old {
             self.at.remove(k);
         }
-        self.cached.retain(|_, e| now.saturating_sub(e.2) < KEEP_MS);
         old
     }
-    fn get(&self, node: u32) -> Option<Vec<u8>> {
+    fn get(&self, node: u32) -> std::io::Result<Vec<u8>> {
         use crate::fsx::FileExt;
-        let (off, len, _) = *self.at.get(&node)?;
+        let (off, len, _) = *self.at.get(&node).ok_or_else(|| std::io::Error::other("it is not in the tile cache"))?;
         let mut v = vec![0u8; len as usize];
         let mut done = 0;
         while done < v.len() {
-            let n = self.file.seek_read(&mut v[done..], off + done as u64).ok()?;
+            let n = self.file.seek_read(&mut v[done..], off + done as u64)?;
             if n == 0 {
-                return None;
+                return Err(std::io::Error::other("the tile cache ends before it"));
             }
             done += n;
         }
-        Some(v)
+        Ok(v)
     }
     fn size_of(&self, node: u32) -> u64 {
         self.at.get(&node).map_or(0, |x| x.1 as u64)
+    }
+}
+
+/// a downloaded tile, unpacked by `f`; or why it can't be
+fn unpack<T>(disk: &Disk, tree: &Tree, i: u32, f: impl FnOnce(&[u8], &DMat4) -> anyhow::Result<T>) -> Result<T, String> {
+    let b = disk.get(i).map_err(|e| e.to_string())?;
+    let xf = tree.xfs[tree.nodes[i as usize].xf as usize];
+    // a crash in it is as good as an error: the tile comes again
+    match spared(format!("map tile {i}"), || f(&b, &xf)) {
+        Some(r) => r.map_err(|e| format!("{e:#}")),
+        None => Err("the decoder crashed on it".into()),
     }
 }
 
@@ -553,6 +525,9 @@ impl std::fmt::Display for MapLost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
 }
 impl std::error::Error for MapLost {}
+
+/// downloads of one tile that may turn out unreadable before the job gives up
+const DOWNLOADS: u32 = 3;
 
 /// Is the session over? One refusal says so once Google's guaranteed three hours are nearly up; before that, a
 /// tile may just be missing, and only a long row of refusals does.
@@ -574,6 +549,8 @@ struct Store {
     failed: usize,
     /// tiles that failed for a passing reason and went back in the queue
     retried: usize,
+    /// how often a tile came but could not be read (see fetch_again)
+    unreadable: HashMap<u32, u32>,
     index_only: bool,
     /// decoded mip chains kept between frames (only the levels in use)
     mips: HashMap<u32, Vec<Option<decode::MipChain>>>,
@@ -589,6 +566,7 @@ struct Store {
     ram_budget: u64,
     /// cache bytes freed since the allocator last gave memory back (see collect_if_due)
     freed_since_collect: usize,
+    status: Status,
 }
 
 pub type Status = Arc<Mutex<String>>;
@@ -636,7 +614,7 @@ pub fn report_crashes() {
         let at = info.location().map(|l| format!("{}:{}", l.file().rsplit(['/', '\\']).next().unwrap_or(""), l.line())).unwrap_or_default();
         let what: String = what.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect();
         match SPARED.with(|s| s.borrow().clone()) {
-            Some(name) => note(&format!("{name} could not be read and was left out: {what} ({at})")),
+            Some(name) => note(&format!("{name} could not be read: {what} ({at})")),
             None => fatal(&format!("the engine crashed: {what} ({at})")),
         }
     }));
@@ -715,7 +693,7 @@ fn render_shadows(st: &mut Store, g: &mut Gpu, sh: &gpu::ShadowFrame, view: &dyn
         for group in off.chunks(1024) {
             st.guard.ok()?;
             g.relieve(&HashSet::new());
-            let shapes = st.shapes_of(group, frame);
+            let shapes = st.shapes_of(group, frame, net, ch)?;
             g.shadow_shapes(k, &shapes, &vp);
         }
         g.flush();
@@ -804,14 +782,10 @@ fn hidden(obb: &tileset::Obb, vps: &[DMat4], hiz: &[Hiz], pw: u32, ph: u32) -> b
 }
 
 impl Store {
-    /// start loading a tile; one still on disk from an earlier render is ready at once
+    /// start loading a tile
     fn begin(&mut self, i: u32, net: &Net, ch: &Chans) {
         if self.tree.nodes[i as usize].state != State::Unloaded { return; }
         let url = self.tree.url(i);
-        if self.tree.nodes[i as usize].kind == Kind::Glb && self.disk.adopt(i, &url) {
-            self.tree.nodes[i as usize].state = State::Ready;
-            return;
-        }
         self.tree.nodes[i as usize].state = State::Loading;
         self.loading += 1;
         net.fetch(i, &url, ch.dl_tx.clone());
@@ -819,7 +793,7 @@ impl Store {
 
     /// Takes in what arrived. While it waits (`block`) it starts the next of `more` for every one that is done, so
     /// `cap` are always on their way: asking again only once all had come left the connections idle half the time.
-    fn pump(&mut self, net: &Net, ch: &Chans, block: bool, cap: usize, more: &mut dyn Iterator<Item = u32>) {
+    fn pump(&mut self, net: &Net, ch: &Chans, block: bool, cap: usize, more: &mut dyn Iterator<Item = u32>) -> anyhow::Result<()> {
         let timeout = std::time::Duration::from_millis(if block { 20 } else { 0 });
         let started = Instant::now();
         loop {
@@ -844,11 +818,9 @@ impl Store {
                                 });
                             } else {
                                 self.loading -= 1;
-                                let url = self.tree.url(d.node);
-                                match self.disk.put(d.node, &url, &bytes) {
-                                    Ok(()) => { self.refused = 0; self.tree.nodes[d.node as usize].state = State::Ready; }
-                                    Err(e) => { self.failed += 1; eprintln!("disk write failed: {e}"); self.tree.nodes[d.node as usize].state = State::Failed; }
-                                }
+                                self.disk.put(d.node, &bytes).map_err(|e| anyhow::anyhow!("render stopped: the downloaded map could not be stored in the temporary folder ({e})"))?;
+                                self.refused = 0;
+                                self.tree.nodes[d.node as usize].state = State::Ready;
                             }
                         }
                     }
@@ -886,6 +858,44 @@ impl Store {
             // keep draining for up to half a second: re-walking the tree after
             // every tile starves the decoders and queues downloads in memory
             if self.loading == 0 || started.elapsed().as_millis() > 500 { break; }
+        }
+        Ok(())
+    }
+
+    /// Downloads tiles again that came but can't be read back or unpacked (each with why), and returns them. Drawn
+    /// without them a frame has holes and nothing says so: one that can't be read after DOWNLOADS tries ends the job.
+    fn fetch_again(&mut self, bad: Vec<(u32, String)>, net: &Net, ch: &Chans) -> anyhow::Result<Vec<u32>> {
+        if bad.is_empty() { return Ok(Vec::new()); }
+        for (i, why) in &bad {
+            let n = self.unreadable.entry(*i).or_insert(0);
+            *n += 1;
+            anyhow::ensure!(*n < DOWNLOADS, "render stopped: a piece of the map was downloaded {DOWNLOADS} times and could not be read ({why}); the picture would have a hole there");
+        }
+        log(&self.status, format!("{} map tiles could not be read, downloading them again ({})", bad.len(), bad[0].1));
+        let ids: Vec<u32> = bad.into_iter().map(|b| b.0).collect();
+        for i in &ids {
+            self.disk.at.remove(i);
+            if let Some((d, _)) = self.dec.remove(i) { self.dec_bytes -= d.ram_bytes; }
+            self.tree.nodes[*i as usize].state = State::Unloaded;
+        }
+        let mut last_log = Instant::now();
+        loop {
+            self.guard.ok()?;
+            let in_state = |s: State| -> Vec<u32> { ids.iter().copied().filter(|i| self.tree.nodes[*i as usize].state == s).collect() };
+            let (todo, coming, refused) = (in_state(State::Unloaded), in_state(State::Loading).len(), in_state(State::Failed).len());
+            // it gave them out before
+            if refused > 0 { return Err(MapLost(format!("The map refused {refused} tiles it had given out before: it needs a new session")).into()); }
+            if todo.is_empty() && coming == 0 { return Ok(ids); }
+            if last_log.elapsed().as_secs_f64() > 2.0 {
+                last_log = Instant::now();
+                log(&self.status, format!("downloading {} map tiles again", todo.len() + coming));
+            }
+            let mut todo = todo.into_iter();
+            while self.loading < self.max_loading {
+                let Some(i) = todo.next() else { break };
+                self.begin(i, net, ch);
+            }
+            self.pump(net, ch, true, self.max_loading, &mut todo)?;
         }
     }
 
@@ -959,33 +969,20 @@ impl Store {
             let mut pending = 0;
             let mut later = Vec::new();
             for i in need {
-                let state = self.tree.nodes[i as usize].state;
-                // the URL is read from disk only for a tile about to load
-                let url = if state == State::Unloaded && (self.loading < cap || !self.disk.cached.is_empty()) { self.tree.url(i) } else { String::new() };
-                let n = &mut self.tree.nodes[i as usize];
+                let n = &self.tree.nodes[i as usize];
                 if self.index_only && n.kind == Kind::Glb {
                     draw.push(i);
                     continue;
                 }
-                if n.state == State::Unloaded && n.kind == Kind::Glb && !url.is_empty() && self.disk.adopt(i, &url) {
-                    n.state = State::Ready;
-                    continue;
-                }
                 if n.state == State::Unloaded {
-                    if self.loading < cap {
-                        n.state = State::Loading;
-                        self.loading += 1;
-                        net.fetch(i, &url, ch.dl_tx.clone());
-                    } else {
-                        later.push(i);
-                    }
+                    if self.loading < cap { self.begin(i, net, ch); } else { later.push(i); }
                 }
                 pending += 1;
             }
             if pending == 0 {
                 return Ok(draw);
             }
-            self.pump(net, ch, true, cap, &mut later.into_iter());
+            self.pump(net, ch, true, cap, &mut later.into_iter())?;
             if session_over(self.refused, self.born.elapsed()) {
                 let h = self.born.elapsed().as_secs_f64() / 3600.0;
                 return Err(MapLost(format!("The map refused {} tiles after {h:.1} h: it needs a new session", self.refused)).into());
@@ -998,26 +995,53 @@ impl Store {
         }
     }
 
-    /// decode (from disk, on all cores) whichever of these aren't decoded yet
-    fn ensure_decoded(&mut self, ids: &[u32], frame: u64) -> usize {
+    /// decode (from disk, on all cores) whichever of these aren't decoded yet: all of them are after
+    fn ensure_decoded(&mut self, ids: &[u32], frame: u64, net: &Net, ch: &Chans) -> anyhow::Result<usize> {
         let missing: Vec<u32> = ids.iter().copied().filter(|i| !self.dec.contains_key(i)).collect();
-        let (disk, tree) = (&self.disk, &self.tree);
-        let got: Vec<(u32, Decoded)> = missing.par_iter().filter_map(|i| {
-            let b = disk.get(*i)?;
-            let xf = tree.xfs[tree.nodes[*i as usize].xf as usize];
-            // one odd tile must not end a long render
-            spared(format!("map tile {i}"), || decode::decode_glb(&b, &xf).ok())?.map(|d| (*i, d))
-        }).collect();
-        for (i, d) in got {
-            self.dec_bytes += d.ram_bytes;
-            self.dec.insert(i, (Arc::new(d), frame));
+        let mut left = missing.clone();
+        while !left.is_empty() {
+            let (disk, tree) = (&self.disk, &self.tree);
+            let got: Vec<(u32, Result<Decoded, String>)> = left.par_iter().map(|i| (*i, unpack(disk, tree, *i, decode::decode_glb))).collect();
+            let mut bad = Vec::new();
+            for (i, d) in got {
+                match d {
+                    Ok(d) => {
+                        self.dec_bytes += d.ram_bytes;
+                        self.dec.insert(i, (Arc::new(d), frame));
+                    }
+                    Err(why) => bad.push((i, why)),
+                }
+            }
+            left = self.fetch_again(bad, net, ch)?;
         }
         for i in ids {
             if let Some(e) = self.dec.get_mut(i) {
                 e.1 = frame;
             }
         }
-        missing.len()
+        Ok(missing.len())
+    }
+
+    /// The pictures of these (decoded) tiles with their mip chains, from the levels asked for. Not those of tiles whose
+    /// kept ones will do.
+    fn chains_of(&mut self, ids: &[u32], levels: &mut HashMap<u32, Vec<u32>>, lv_of: &(dyn Fn(&Decoded, u32) -> Vec<u32> + Sync), frame: u64, net: &Net, ch: &Chans) -> anyhow::Result<Vec<(u32, Vec<Option<decode::MipChain>>)>> {
+        let mut built = Vec::new();
+        let mut left = ids.to_vec();
+        while !left.is_empty() {
+            let made: Vec<(u32, Vec<Option<decode::MipChain>>)> = left.par_iter().filter_map(|m| {
+                let lv = &levels[m];
+                let fine_enough = self.mips.get(m).is_some_and(|c| c.len() == lv.len() && c.iter().zip(lv).all(|(ch, l)| ch.as_ref().is_none_or(|ch| ch.base <= *l)));
+                if fine_enough { return None; }
+                Some((*m, self.dec[m].0.images.iter().zip(lv).map(|(im, l)| spared(format!("a picture of map tile {m}"), || decode::build_chain(&im.bytes, *l))?).collect()))
+            }).collect();
+            // walls whose picture can't be read would be drawn white
+            let (bad, good): (Vec<_>, Vec<_>) = made.into_iter().partition(|(m, c)| c.iter().zip(&self.dec[m].0.images).any(|(c, im)| c.is_none() && !im.bytes.is_empty()));
+            built.extend(good);
+            left = self.fetch_again(bad.into_iter().map(|(m, _)| (m, "one of its pictures is damaged".into())).collect(), net, ch)?;
+            self.ensure_decoded(&left, frame, net, ch)?;
+            for m in &left { levels.insert(*m, lv_of(&self.dec[m].0, *m)); }
+        }
+        Ok(built)
     }
 
     /// everything kept in RAM to save decoding it again
@@ -1048,23 +1072,33 @@ impl Store {
     }
 
     /// the shapes of these tiles, unpacked on all cores where they aren't kept
-    fn shapes_of(&mut self, ids: &[u32], frame: u64) -> Vec<Arc<decode::Shape>> {
-        let (disk, tree, dec, kept) = (&self.disk, &self.tree, &self.dec, &self.shapes);
-        let got: Vec<(u32, Arc<decode::Shape>, bool)> = ids.par_iter().filter_map(|i| {
-            if let Some((s, _)) = kept.get(i) { return Some((*i, s.clone(), false)); }
-            if let Some((d, _)) = dec.get(i) { return Some((*i, Arc::new(decode::Shape::of(d)), true)); }
-            let b = disk.get(*i)?;
-            let xf = tree.xfs[tree.nodes[*i as usize].xf as usize];
-            spared(format!("map tile {i}"), || decode::decode_shape(&b, &xf).ok())?.map(|d| (*i, Arc::new(d), true))
-        }).collect();
+    fn shapes_of(&mut self, ids: &[u32], frame: u64, net: &Net, ch: &Chans) -> anyhow::Result<Vec<Arc<decode::Shape>>> {
         let cap = self.ram_budget as usize / 4;
-        for (i, s, new) in &got {
-            if *new && self.shape_bytes + s.bytes() <= cap {
-                self.shape_bytes += s.bytes();
-                self.shapes.insert(*i, (s.clone(), frame));
+        let mut shapes = Vec::with_capacity(ids.len());
+        let mut left = ids.to_vec();
+        while !left.is_empty() {
+            let (disk, tree, dec, kept) = (&self.disk, &self.tree, &self.dec, &self.shapes);
+            let got: Vec<(u32, Result<(Arc<decode::Shape>, bool), String>)> = left.par_iter().map(|i| {
+                if let Some((s, _)) = kept.get(i) { return (*i, Ok((s.clone(), false))); }
+                if let Some((d, _)) = dec.get(i) { return (*i, Ok((Arc::new(decode::Shape::of(d)), true))); }
+                (*i, unpack(disk, tree, *i, decode::decode_shape).map(|d| (Arc::new(d), true)))
+            }).collect();
+            let mut bad = Vec::new();
+            for (i, s) in got {
+                match s {
+                    Ok((s, new)) => {
+                        if new && self.shape_bytes + s.bytes() <= cap {
+                            self.shape_bytes += s.bytes();
+                            self.shapes.insert(i, (s.clone(), frame));
+                        }
+                        shapes.push(s);
+                    }
+                    Err(why) => bad.push((i, why)),
+                }
             }
+            left = self.fetch_again(bad, net, ch)?;
         }
-        got.into_iter().map(|x| x.1).collect()
+        Ok(shapes)
     }
 
     /// rough GPU bytes for a tile (decoded: exact at its levels; else from its download size)
@@ -1146,11 +1180,11 @@ struct Times {
 /// was only applied at the end of a frame.)
 /// With `stop_if_full`, returns Ok(false) as soon as the set will not fit in the GPU budget
 /// (nothing in `keep` can be evicted), so the caller splits the piece instead of overfilling.
-fn ensure_on_gpu(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u32, Vec<u32>>, lv_of: &(dyn Fn(&Decoded, u32) -> Vec<u32> + Sync), mip_skip: bool, frame: u64, keep: &HashSet<u32>, tm: &mut Times, stop_if_full: bool, status: &Status, what: &str) -> anyhow::Result<bool> {
+fn ensure_on_gpu(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u32, Vec<u32>>, lv_of: &(dyn Fn(&Decoded, u32) -> Vec<u32> + Sync), mip_skip: bool, frame: u64, keep: &HashSet<u32>, tm: &mut Times, stop_if_full: bool, net: &Net, ch: &Chans, status: &Status, what: &str) -> anyhow::Result<bool> {
     st.guard.ok()?;
     let t0 = Instant::now();
     for (n, part) in ids.chunks(256).enumerate() {
-        if !ensure_part(st, g, part, levels, lv_of, mip_skip, frame, keep, tm, stop_if_full)? {
+        if !ensure_part(st, g, part, levels, lv_of, mip_skip, frame, keep, tm, stop_if_full, net, ch)? {
             return Ok(false);
         }
         if n % 8 == 7 {
@@ -1163,7 +1197,7 @@ fn ensure_on_gpu(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<
     Ok(true)
 }
 
-fn ensure_part(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u32, Vec<u32>>, lv_of: &(dyn Fn(&Decoded, u32) -> Vec<u32> + Sync), mip_skip: bool, frame: u64, keep: &HashSet<u32>, tm: &mut Times, stop_if_full: bool) -> anyhow::Result<bool> {
+fn ensure_part(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u32, Vec<u32>>, lv_of: &(dyn Fn(&Decoded, u32) -> Vec<u32> + Sync), mip_skip: bool, frame: u64, keep: &HashSet<u32>, tm: &mut Times, stop_if_full: bool, net: &Net, ch: &Chans) -> anyhow::Result<bool> {
     st.guard.ok()?;
     // already on the GPU at fine enough levels: nothing to decode
     let todo: Vec<u32> = ids.iter().copied().filter(|d| !levels.get(d).is_some_and(|lv| g.has_at(*d, lv))).collect();
@@ -1171,7 +1205,7 @@ fn ensure_part(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u3
         return Ok(true);
     }
     let t = Instant::now();
-    tm.decoded += st.ensure_decoded(&todo, frame);
+    tm.decoded += st.ensure_decoded(&todo, frame, net, ch)?;
     tm.decode += t.elapsed().as_secs_f64();
     let new_lv: Vec<(u32, Vec<u32>)> = todo.par_iter().filter(|i| !levels.contains_key(i)).filter_map(|i| Some((*i, lv_of(&st.dec.get(i)?.0, *i)))).collect();
     levels.extend(new_lv);
@@ -1185,12 +1219,7 @@ fn ensure_part(st: &mut Store, g: &mut Gpu, ids: &[u32], levels: &mut HashMap<u3
         st.guard.ok()?;
         g.relieve(keep);
         let tb = Instant::now();
-        let built: Vec<(u32, Vec<Option<decode::MipChain>>)> = chunk.par_iter().filter_map(|m| {
-            let lv = &levels[m];
-            let fine_enough = st.mips.get(m).is_some_and(|c| c.len() == lv.len() && c.iter().zip(lv).all(|(ch, l)| ch.as_ref().is_none_or(|ch| ch.base <= *l)));
-            if fine_enough { return None; }
-            Some((*m, st.dec[m].0.images.iter().zip(lv).map(|(im, l)| spared(format!("a picture of map tile {m}"), || decode::build_chain(&im.bytes, *l))?).collect()))
-        }).collect();
+        let built = st.chains_of(chunk, levels, lv_of, frame, net, ch)?;
         tm.build += tb.elapsed().as_secs_f64();
         let tu = Instant::now();
         let mut tmp: HashMap<u32, Vec<Option<decode::MipChain>>> = HashMap::new();
@@ -1270,7 +1299,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     let root = tree.add_tileset(&serde_json::from_slice(&root_bytes)?, &url::Url::parse(root_url)?, NONE)?;
     let ram_budget = tile_cache(job.ram_budget_mb << 20, job.max_ram_mb == 0, guard.limit, guard.last.lock().1);
     log(&status, format!("map tiles kept in RAM: up to {} MB", ram_budget >> 20));
-    let mut st = Store { born: Instant::now(), refused: 0, tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget, freed_since_collect: 0 };
+    let mut st = Store { born: Instant::now(), refused: 0, tree, root, disk: Disk::open(&std::env::temp_dir())?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, unreadable: HashMap::new(), index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget, freed_since_collect: 0, status: status.clone() };
     let (dl_tx, dl_rx) = unbounded();
     let (rd_tx, rd_rx) = unbounded();
     let ch = Chans { dl_tx, dl_rx, rd_tx, rd_rx };
@@ -1570,7 +1599,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             let mut est: u64;
             if !job.cull {
                 draw = cand.clone();
-                st.ensure_decoded(&draw, frame);
+                st.ensure_decoded(&draw, frame, &net, &ch)?;
                 let new_lv: Vec<(u32, Vec<u32>)> = draw.par_iter().filter(|i| !levels.contains_key(i)).filter_map(|i| Some((*i, lv_of(&st.dec.get(i)?.0, *i)))).collect();
                 levels.extend(new_lv);
                 est = draw.iter().map(|d| st.est(*d, &levels)).sum();
@@ -1610,7 +1639,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                                 if group.is_empty() { break; }
                                 st.guard.ok()?;
                                 g.relieve(&HashSet::new());
-                                st.ensure_decoded(&group, frame);
+                                st.ensure_decoded(&group, frame, &net, &ch)?;
                                 let mut fills = Vec::new();
                                 for t in &group {
                                     if let Some((d, _)) = st.dec.remove(t) {
@@ -1642,7 +1671,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                     }
                 };
                 let keep: HashSet<u32> = occl.iter().copied().collect();
-                if !ensure_on_gpu(&mut st, g, &occl, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm, splittable, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()))? {
+                if !ensure_on_gpu(&mut st, g, &occl, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm, splittable, &net, &ch, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()))? {
                     log(&status, format!("frame {f} piece {}/{}: {} occluders do not fit the GPU budget ({} MB), splitting", i + 1, pieces.len(), occl.len(), g.limit() >> 20));
                     split_piece(&mut pieces, i, &mut vis, &mut parent_of, &occl);
                     continue;
@@ -1665,7 +1694,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             }
             piece_est.insert(p, est);
             let keep: HashSet<u32> = draw.iter().copied().collect();
-            if !ensure_on_gpu(&mut st, g, &draw, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm, splittable, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()))? {
+            if !ensure_on_gpu(&mut st, g, &draw, &mut levels, &lv_of, job.mip_skip, frame, &keep, &mut tm, splittable, &net, &ch, &status, &format!("frame {f} piece {}/{}", i + 1, pieces.len()))? {
                 log(&status, format!("frame {f} piece {}/{}: {} tiles to draw do not fit the GPU budget ({} MB), splitting", i + 1, pieces.len(), draw.len(), g.limit() >> 20));
                 piece_est.remove(&p);
                 split_piece(&mut pieces, i, &mut vis, &mut parent_of, &inherit);
@@ -1919,5 +1948,193 @@ mod tests {
         // little of it free right now, or a limit set by hand
         assert_eq!(super::tile_cache(8000 << 20, true, gb(38.0), gb(6.0)) >> 20, 8000);
         assert_eq!(super::tile_cache(3000 << 20, false, gb(38.0), gb(44.0)) >> 20, 3000);
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    /// one triangle with a picture, as a GLB
+    fn glb(picture: &[u8]) -> Vec<u8> {
+        let mut bin: Vec<u8> = Vec::new();
+        bin.extend_from_slice(bytemuck::cast_slice(&[0f32, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0]));
+        bin.extend_from_slice(bytemuck::cast_slice(&[0f32, 0.0, 1.0, 0.0, 0.0, 1.0]));
+        bin.extend_from_slice(picture);
+        while bin.len() % 4 != 0 { bin.push(0); }
+        let mut json = serde_json::json!({
+            "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "mesh": 0 }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0, "TEXCOORD_0": 1 }, "material": 0 }] }],
+            "materials": [{ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }],
+            "textures": [{ "source": 0 }], "images": [{ "bufferView": 2, "mimeType": "image/png" }],
+            "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }, { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2" }],
+            "bufferViews": [{ "byteOffset": 0, "byteLength": 36 }, { "byteOffset": 36, "byteLength": 24 }, { "byteOffset": 60, "byteLength": picture.len() }],
+        }).to_string().into_bytes();
+        while json.len() % 4 != 0 { json.push(b' '); }
+        let mut b = b"glTF".to_vec();
+        for n in [2, (28 + json.len() + bin.len()) as u32, json.len() as u32, 0x4e4f534a] { b.extend_from_slice(&n.to_le_bytes()); }
+        b.extend_from_slice(&json);
+        for n in [bin.len() as u32, 0x004e4942] { b.extend_from_slice(&n.to_le_bytes()); }
+        b.extend_from_slice(&bin);
+        b
+    }
+
+    fn png() -> Vec<u8> {
+        let mut b = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 100, 50, 255])).write_to(&mut b, image::ImageFormat::Png).unwrap();
+        b.into_inner()
+    }
+
+    /// a picture whose header reads well and whose texels don't
+    fn torn_png() -> Vec<u8> {
+        let mut b = png();
+        b.truncate(45);
+        b.resize(80, 0);
+        b
+    }
+
+    struct Rig { st: Store, net: Net, ch: Chans, _watch: crate::guard::JobGuard }
+
+    /// A job over a map of `tiles` tiles on a server of our own, which answers the nth request for a tile with
+    /// `answer(tile, n)`: a status and a body.
+    fn rig(tiles: usize, answer: impl Fn(usize, usize) -> (u16, Vec<u8>) + Send + 'static) -> Rig {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = url::Url::parse(&format!("http://{}/root.json", server.local_addr().unwrap())).unwrap();
+        let answer = Mutex::new((answer, vec![0; tiles]));
+        std::thread::spawn(move || std::thread::scope(|s| for c in server.incoming() {
+            let (Ok(mut c), answer) = (c, &answer) else { continue };
+            s.spawn(move || {
+                let (mut q, mut b) = (Vec::new(), [0u8; 4096]);
+                while !q.ends_with(b"\r\n\r\n") {
+                    match c.read(&mut b) { Ok(n) if n > 0 => q.extend_from_slice(&b[..n]), _ => return }
+                }
+                let t: usize = String::from_utf8_lossy(&q).split(['/', '.']).nth(1).unwrap().parse().unwrap();
+                let (code, body) = { let (f, asked) = &mut *answer.lock(); asked[t] += 1; f(t, asked[t]) };
+                let _ = c.write_all(format!("HTTP/1.1 {code} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).and_then(|_| c.write_all(&body));
+            });
+        }));
+        let volume = serde_json::json!({ "sphere": [0.0, 0.0, 0.0, 100.0] });
+        let children: Vec<_> = (0..tiles).map(|t| serde_json::json!({ "boundingVolume": volume, "geometricError": 0, "content": { "uri": format!("{t}.glb") } })).collect();
+        let j = serde_json::json!({ "root": { "boundingVolume": volume, "geometricError": 1000, "refine": "REPLACE", "children": children } });
+        let mut tree = Tree::new().unwrap();
+        let root = tree.add_tileset(&serde_json::from_value(j).unwrap(), &base, NONE).unwrap();
+        let guard = Guard::start(0);
+        let (dl_tx, dl_rx) = unbounded();
+        let (rd_tx, rd_rx) = unbounded();
+        Rig {
+            _watch: crate::guard::JobGuard(guard.clone()),
+            st: Store {
+                born: Instant::now(), refused: 0, tree, root, disk: Disk::open(&std::env::temp_dir()).unwrap(), dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0,
+                unreadable: HashMap::new(), index_only: false, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: 8, ram_budget: 1 << 30,
+                freed_since_collect: 0, status: Default::default(),
+            },
+            net: Net::new(String::new(), 8),
+            ch: Chans { dl_tx, dl_rx, rd_tx, rd_rx },
+        }
+    }
+
+    impl Rig {
+        /// the tiles a camera that sees everything needs, loaded
+        fn load(&mut self) -> Vec<u32> {
+            let all = [DVec4::new(0.0, 0.0, 0.0, 1.0); 6];
+            let cam = CamInfo { position: DVec3::new(0.0, 0.0, 500.0), sse_den: 1e-3, planes: all, ortho_px: 0.0, enough: 0.0 };
+            let mut v = self.st.settle(&[cam], 1.0, &self.net, &self.ch, &Status::default(), "test").unwrap();
+            v.sort_unstable();
+            v
+        }
+        fn decode(&mut self, ids: &[u32]) -> anyhow::Result<usize> {
+            self.st.ensure_decoded(ids, 1, &self.net, &self.ch)
+        }
+    }
+
+    #[test]
+    fn jobs_keep_their_maps_apart() {
+        let dir = std::env::temp_dir().join(format!("dcl-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut a = Disk::open(&dir).unwrap();
+        a.put(1, b"first job, tile 1").unwrap();
+        // a second job starts in the same folder and stores its own tiles; both go on
+        let mut b = Disk::open(&dir).unwrap();
+        b.put(1, b"SECOND").unwrap();
+        a.put(2, b"first job, tile 2").unwrap();
+        b.put(2, b"SECOND too").unwrap();
+        assert_eq!((a.get(1).unwrap(), a.get(2).unwrap()), (b"first job, tile 1".to_vec(), b"first job, tile 2".to_vec()));
+        drop(a);
+        assert_eq!((b.get(1).unwrap(), b.get(2).unwrap()), (b"SECOND".to_vec(), b"SECOND too".to_vec()));
+        assert!(b.get(3).is_err());
+        // nothing is left of a job that ended
+        drop(b);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lost_cache_is_downloaded_again() {
+        let mut r = rig(40, |_, _| (200, glb(&png())));
+        let ids = r.load();
+        assert_eq!(ids.len(), 40);
+        // what another job's start did to the shared file
+        r.st.disk.file.set_len(0).unwrap();
+        assert_eq!(r.decode(&ids[..30]).unwrap(), 30);
+        assert!(ids[..30].iter().all(|i| r.st.dec.contains_key(i)));
+        // shadows take only the shape
+        assert_eq!(r.st.shapes_of(&ids, 1, &r.net, &r.ch).unwrap().len(), 40);
+        assert_eq!(r.net.requests.load(Ordering::Relaxed), 80);
+        assert_eq!(r.st.loading, 0);
+    }
+
+    #[test]
+    fn a_damaged_tile_is_downloaded_again() {
+        // tile 1 comes damaged twice, tile 2 with half a picture once
+        let mut r = rig(3, |t, n| (200, match (t, n) { (1, 1 | 2) => b"not a tile".to_vec(), (2, 1) => glb(&torn_png()), _ => glb(&png()) }));
+        let ids = r.load();
+        assert_eq!(r.decode(&ids).unwrap(), 3);
+        let mut levels: HashMap<u32, Vec<u32>> = ids.iter().map(|i| (*i, vec![0])).collect();
+        let c = r.st.chains_of(&ids, &mut levels, &|_, _| vec![0], 1, &r.net, &r.ch).unwrap();
+        assert_eq!(c.len(), 3);
+        assert!(c.iter().all(|(_, c)| c.len() == 1 && c[0].as_ref().is_some_and(|c| (c.w, c.h) == (8, 8))));
+        assert_eq!(r.net.requests.load(Ordering::Relaxed), 3 + 2 + 1);
+        assert_eq!(r.st.dec_bytes, r.st.dec.values().map(|d| d.0.ram_bytes).sum::<usize>());
+    }
+
+    #[test]
+    fn a_tile_that_stays_unreadable_ends_the_job() {
+        let mut r = rig(2, |t, _| (200, if t == 1 { b"not a tile".to_vec() } else { glb(&png()) }));
+        let ids = r.load();
+        let e = r.decode(&ids).unwrap_err();
+        assert!(!e.is::<MapLost>() && e.to_string().contains("downloaded 3 times") && e.to_string().contains("not a GLB"), "{e}");
+        // the same for a picture, and for a shape
+        let mut r = rig(1, |_, _| (200, glb(&torn_png())));
+        let ids = r.load();
+        r.decode(&ids).unwrap();
+        let e = r.st.chains_of(&ids, &mut HashMap::from([(ids[0], vec![0])]), &|_, _| vec![0], 1, &r.net, &r.ch).err().unwrap();
+        assert!(e.to_string().contains("pictures"), "{e}");
+        let mut r = rig(1, |_, _| (200, Vec::new()));
+        let ids = r.load();
+        assert!(r.st.shapes_of(&ids, 1, &r.net, &r.ch).is_err());
+    }
+
+    #[test]
+    fn a_tile_refused_the_second_time_asks_for_a_new_session() {
+        let mut r = rig(1, |_, n| if n == 1 { (200, b"not a tile".to_vec()) } else { (403, Vec::new()) });
+        let ids = r.load();
+        assert!(r.decode(&ids).unwrap_err().is::<MapLost>());
+    }
+
+    #[test]
+    fn a_full_disk_ends_the_job() {
+        let p = std::env::temp_dir().join(format!("dcl-cache-readonly-{}.bin", std::process::id()));
+        std::fs::write(&p, b"").unwrap();
+        let mut r = rig(1, |_, _| (200, glb(&png())));
+        // a file that takes no more, as on a full disk
+        r.st.disk.file = std::fs::File::open(&p).unwrap();
+        r.st.begin(r.st.tree.nodes[r.st.root as usize].first_child, &r.net, &r.ch);
+        let mut e = Ok(());
+        while e.is_ok() && r.st.loading > 0 { e = r.st.pump(&r.net, &r.ch, true, 1, &mut std::iter::empty()); }
+        assert!(e.unwrap_err().to_string().contains("could not be stored"));
+        drop(r);
+        std::fs::remove_file(&p).unwrap();
     }
 }

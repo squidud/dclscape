@@ -219,8 +219,7 @@ impl Drop for Urls {
 
 impl Tree {
     pub fn new() -> anyhow::Result<Tree> {
-        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-        let path = std::env::temp_dir().join(format!("dcl-engine-urls-{}-{ms}.bin", std::process::id()));
+        let path = crate::fsx::own_name(&std::env::temp_dir(), "dcl-engine-urls-");
         let file = crate::fsx::scratch_file(&path)?;
         Ok(Tree { nodes: Nodes::new(), xfs: vec![DMat4::IDENTITY], urls: Urls { file, path, len: 0, buf: Vec::new() } })
     }
