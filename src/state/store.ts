@@ -5,6 +5,10 @@ import { persist, type PersistStorage, type StorageValue } from 'zustand/middlew
 // localStorage on almost every change (every frame while flying). Coalesce
 // writes: stringify and store at most every 400 ms, and always flush when the
 // page hides or closes.
+let flushPending: () => void = () => {}
+/** Put changes still waiting for the throttle into localStorage now. */
+export const flushStore = (): void => flushPending()
+
 function throttledStorage<S>(): PersistStorage<S> {
   const pending = new Map<string, StorageValue<S>>()
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -13,6 +17,7 @@ function throttledStorage<S>(): PersistStorage<S> {
     for (const [k, v] of pending) { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* quota: keep the last good copy */ } }
     pending.clear()
   }
+  flushPending = flush
   if (typeof window !== 'undefined') {
     window.addEventListener('pagehide', flush)
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush() })

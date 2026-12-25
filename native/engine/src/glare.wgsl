@@ -86,10 +86,46 @@ fn func_in(uv: vec2<f32>) -> vec3<f32> {
 
 fn pyr(uv: vec2<f32>, lod: f32) -> vec3<f32> { return textureSampleLevel(pyramid, smp, flip(uv), lod).rgb; }
 
-fn restoreHDR(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-  let l = max(max(c.r, c.g), c.b);
-  let nearSun = 1.0 - smoothstep(u.g1.z, u.g1.z * 1.6, length((uv - u.g1.xy) * vec2<f32>(u.g0.z, 1.0)));
-  return c * (1.0 + u.g0.w * nearSun * smoothstep(300.0, 2500.0, l));
+// Where a cell's light is (as lightOf in GlarePass.ts): read in taps of 4 px, so a flare moves with the sun
+// instead of standing still until the sun reaches the next cell of the grid.
+struct Light {
+  c: vec3<f32>,   // mean colour of the cell
+  at: vec2<f32>,  // where its light is, in cells from its middle
+  yy: f32,        // mean square of that height, for the spread
+}
+fn peak(c: vec3<f32>) -> f32 { return max(max(c.r, c.g), c.b); }
+fn light_of(cell: vec2<f32>, size: vec2<f32>, n: i32) -> Light {
+  let sun = u.g1.xy;
+  let sunR = u.g1.z;
+  let asp = vec2<f32>(u.g0.z, 1.0);
+  // the sun's clipped energy comes back by the light in a window of one cell around it: the same wherever it stands
+  var win = 1.0;
+  var boost = 0.0;
+  if (length((cell - sun) * asp) < sunR * 1.6 + size.y) {
+    var w = vec3<f32>(0.0);
+    for (var k = 0; k < 16; k++) { w += pyr(sun + ((vec2<f32>(f32(k % 4), f32(k / 4)) + 0.5) / 4.0 - 0.5) * size, 0.0); }
+    win = max(peak(w) / 16.0, 1e-6);
+    boost = u.g0.w * smoothstep(300.0, 2500.0, 0.8 * win);
+  }
+  var o: Light;
+  var sum = 0.0;
+  let nf = f32(n);
+  for (var k = 0; k < n * n; k++) {
+    let d = (vec2<f32>(f32(k % n), f32(k / n)) + 0.5) / nf - 0.5;
+    let uv = cell + d * size;
+    var c = pyr(uv, 0.0);
+    let nearSun = 1.0 - smoothstep(sunR, sunR * 1.6, length((uv - sun) * asp));
+    c *= 1.0 + boost * nearSun * smoothstep(0.3, 1.0, peak(c) / win);
+    let l = peak(c);
+    o.c += c;
+    o.at += d * l;
+    o.yy += d.y * d.y * l;
+    sum += l;
+  }
+  o.c /= nf * nf;
+  o.at /= max(sum, 1e-9);
+  o.yy /= max(sum, 1e-9);
+  return o;
 }
 
 // quad corner for vertex i of two triangles, -1..1
@@ -114,14 +150,16 @@ struct PsfOut {
 @vertex fn vs_psf(@builtin(vertex_index) vi: u32, @builtin(instance_index) id: u32) -> PsfOut {
   var o: PsfOut;
   let cell = cell_of(id, u.g11.z, u.g11.w);
-  let c = restoreHDR(pyr(cell, 1.0), cell);
-  let I = max(max(c.r, c.g), c.b);
+  let size = 1.0 / u.g11.zw;
+  let li = light_of(cell, size, 2);
+  let c = li.c;
+  let I = peak(c);
   let threshold = u.g1.w;
   if (I < threshold) { o.pos = OFF; return o; }
   let fr = clamp(0.1 * pow(I / threshold, 0.3333), 0.04, 1.0);
   let half_ = vec2<f32>(u.g2.y * fr * 0.5 / u.g0.z * u.g2.z, u.g2.y * fr * 0.5);
   let q = corner(vi);
-  let pos = cell + q * half_;
+  let pos = cell + li.at * size + q * half_;
   o.pos = vec4<f32>(pos * 2.0 - 1.0, 0.0, 1.0);
   o.uv = 0.5 + q * 0.5 * fr;
   o.frac_ = fr;
@@ -170,8 +208,10 @@ fn ghost_vertex(vi: u32, gi: i32, sp: vec2<f32>, c: vec3<f32>) -> GhostOut {
 @vertex fn vs_ghost(@builtin(vertex_index) vi: u32, @builtin(instance_index) id: u32) -> GhostOut {
   let gi = i32(id % 12u);
   let cell = cell_of(id / 12u, u.g12.x, u.g12.y);
-  let c = restoreHDR(pyr(cell, 2.0), cell);
-  return ghost_vertex(vi, gi, cell, c);
+  if (f32(gi) >= u.g2.w) { var o: GhostOut; o.pos = OFF; return o; }
+  let size = 1.0 / u.g12.xy;
+  let li = light_of(cell, size, 4);
+  return ghost_vertex(vi, gi, cell + li.at * size, li.c);
 }
 @vertex fn vs_sun_ghost(@builtin(vertex_index) vi: u32, @builtin(instance_index) id: u32) -> GhostOut {
   return ghost_vertex(vi, i32(id), u.g6.xy, u.g9.xyz * u.g13.z);
@@ -226,30 +266,42 @@ struct StreakOut {
   var o: StreakOut;
   let cell = cell_of(id, u.g12.x, u.g12.y);
   let cellArea2 = 1.0 / u.g12.xy;
-  let c = restoreHDR(pyr(cell, 2.0), cell);
-  let lu = max(max(c.r, c.g), c.b);
-  let up = cell + vec2<f32>(0.0, cellArea2.y);
-  let dn = cell - vec2<f32>(0.0, cellArea2.y);
-  let ua = restoreHDR(pyr(up, 2.0), up);
-  let da = restoreHDR(pyr(dn, 2.0), dn);
-  let lA = max(max(ua.r, ua.g), ua.b);
-  let lB = max(max(da.r, da.g), da.b);
-  let iso = lu / max(lu + 0.5 * (lA + lB), 1e-6);
-  let hy = mix(cellArea2.y * 2.2, 0.0022, smoothstep(0.6, 0.85, iso));
+  let up = vec2<f32>(0.0, cellArea2.y);
+  let li = light_of(cell, cellArea2, 4);
+  let la = light_of(cell + up, cellArea2, 4);
+  let lb = light_of(cell - up, cellArea2, 4);
+  let c = li.c;
+  let lu = peak(c);
+  let lA = peak(la.c);
+  let lB = peak(lb.c);
+  let all_ = max(lu + lA + lB, 1e-6);
+  let mid = (li.at * lu + (la.at + vec2<f32>(0.0, 1.0)) * lA + (lb.at - vec2<f32>(0.0, 1.0)) * lB) / all_;
+  let yy = (li.yy * lu + (la.yy + 2.0 * la.at.y + 1.0) * lA + (lb.yy - 2.0 * lb.at.y + 1.0) * lB) / all_;
+  let spread = sqrt(max(yy - mid.y * mid.y, 0.0));
+  let hy = mix(0.0022, cellArea2.y * 2.2, smoothstep(0.586, 0.81, spread));
   let half_ = vec2<f32>(u.g4.y * 0.5, max(hy, 0.0022));
   let area = 4.0 * half_.x * half_.y * 0.165;
   let e = c * u.g4.z * (cellArea2.x * cellArea2.y) / area;
   if (max(max(e.r, e.g), e.b) < 0.002 * 0.0022 / half_.y) { o.pos = OFF; return o; }
-  let centre = cell + vec2<f32>(0.0, cellArea2.y * (lA - lB) / max(lA + lB + lu, 1e-6));
-  let q = corner(vi);
+  let centre = cell + mid * cellArea2;
+  // one pixel of the glare target more above and below: the line is thinner than that
+  let q = corner(vi) * vec2<f32>(1.0, 1.0 + 1.0 / u.g12.w / half_.y);
   o.pos = vec4<f32>((centre + q * half_) * 2.0 - 1.0, 0.0, 1.0);
   o.local = q;
   o.color = e;
   return o;
 }
+fn erf(x: f32) -> f32 {
+  let q = x * x;
+  return sign(x) * sqrt(1.0 - exp(-q * (1.2732 + 0.147 * q) / (1.0 + 0.147 * q)));
+}
 @fragment fn fs_streak(in: StreakOut) -> @location(0) vec4<f32> {
   let x = abs(in.local.x);
-  let s = exp(-x * 3.0) * exp(-in.local.y * in.local.y * 9.0) * (1.0 - x);
+  // the line's profile exp(-9 y^2) averaged over the pixel: read at its middle, a line this thin
+  // flickered as it slid from one row of pixels to the next
+  let p = max(fwidth(in.local.y), 1e-4);
+  let across = 0.2954 * (erf(3.0 * (in.local.y + 0.5 * p)) - erf(3.0 * (in.local.y - 0.5 * p))) / p;
+  let s = exp(-x * 3.0) * across * (1.0 - x);
   let tint = mix(u.g5.xyz, vec3<f32>(1.0), exp(-x * 30.0) * 0.6);
   return vec4<f32>(in.color * tint * s, 1.0);
 }

@@ -66,6 +66,8 @@ fn job_child() -> i32 {
     // run() logs every line (stdout included), its error too
     match engine::run(run.job, engine::Auth { key: run.key, ion_token: run.ion_token, ion_asset: run.ion_asset }, status) {
         Ok(()) => 0,
+        // not 1: worth another try, with a new session (run_child)
+        Err(e) if e.is::<engine::MapLost>() => 4,
         Err(_) => 1,
     }
 }

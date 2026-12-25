@@ -14,10 +14,11 @@
 // same file after the app restarts. In a plain browser (dev) there are no paths:
 // Save downloads a copy.
 
+import { flushDurableStorage } from '../lib/durableStorage'
 import { isTauri, nativeOpenPath, nativeSaveAs, readBytes, writeBytes } from '../lib/native'
 import { packProject, unpackProject } from '../lib/projectArchive'
 import { currentProduction, newProduction, openProduction, parseProduction, serializeProduction, signature } from './production'
-import { getState, useStore, type Production } from './store'
+import { flushStore, getState, useStore, type Production } from './store'
 
 export interface RecentProject { key: string; label: string; path?: string; text?: string }
 const RECENT_KEY = 'dclscape-recent-productions'
@@ -246,8 +247,10 @@ export async function hookWindowClose(): Promise<void> {
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
   await getCurrentWindow().onCloseRequested(async e => {
     try {
-      if (locked() || !isDirty()) return
-      if (!(await confirmDiscard('closing'))) e.preventDefault()
+      if (!locked() && isDirty() && !(await confirmDiscard('closing'))) { e.preventDefault(); return }
+      // the last second of changes, and the mark that the project was just saved, are still in memory
+      flushStore()
+      await Promise.race([flushDurableStorage(), new Promise(r => setTimeout(r, 2000))])
     } catch {
       // never trap the user in the app because a dialog failed
     }

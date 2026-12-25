@@ -30,6 +30,10 @@ export async function restoreDurableStorage(): Promise<void> {
   }
 }
 
+let writeNow: () => Promise<void> = () => Promise.resolve()
+/** Write what localStorage holds now and wait for it (before the window closes). */
+export const flushDurableStorage = (): Promise<void> => writeNow()
+
 /** Mirror every later localStorage change into the state file. */
 export function mirrorDurableStorage(): void {
   if (!isTauri()) return
@@ -45,6 +49,13 @@ export function mirrorDurableStorage(): void {
     invoke('save_state', { text }).then(() => { last = text }, e => console.warn('Could not save app state', e)).finally(() => { writing = false })
   }
   const schedule = (): void => { if (timer == null) timer = window.setTimeout(flush, FLUSH_MS) }
+  writeNow = async () => {
+    while (writing) await new Promise(r => setTimeout(r, 20))
+    const text = snapshot()
+    if (text === last) return
+    writing = true
+    try { await invoke('save_state', { text }); last = text } finally { writing = false }
+  }
   const { setItem, removeItem, clear } = Storage.prototype
   Storage.prototype.setItem = function (k: string, v: string) { setItem.call(this, k, v); if (this === localStorage) schedule() }
   Storage.prototype.removeItem = function (k: string) { removeItem.call(this, k); if (this === localStorage) schedule() }

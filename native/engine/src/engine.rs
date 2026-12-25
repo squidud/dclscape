@@ -544,7 +544,26 @@ enum Ready {
     Failed(u32, String),
 }
 
+/// The map stopped giving out tiles. Google ends a session after some hours; tiles kept longer than it allows
+/// are dropped then, and none came back: a 5 h render lost its nearest ground at 4 h (2026-12-25). A new job
+/// process starts with a new session at the same frame (run_child).
+#[derive(Debug)]
+pub struct MapLost(String);
+impl std::fmt::Display for MapLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+impl std::error::Error for MapLost {}
+
+/// Is the session over? One refusal says so once Google's guaranteed three hours are nearly up; before that, a
+/// tile may just be missing, and only a long row of refusals does.
+fn session_over(refused: usize, age: std::time::Duration) -> bool {
+    refused >= 50 || (refused > 0 && age.as_secs() >= 9000)
+}
+
 struct Store {
+    /// when the map session began, and the tiles refused since the last one that came
+    born: Instant,
+    refused: usize,
     tree: Tree,
     root: u32,
     disk: Disk,
@@ -827,7 +846,7 @@ impl Store {
                                 self.loading -= 1;
                                 let url = self.tree.url(d.node);
                                 match self.disk.put(d.node, &url, &bytes) {
-                                    Ok(()) => self.tree.nodes[d.node as usize].state = State::Ready,
+                                    Ok(()) => { self.refused = 0; self.tree.nodes[d.node as usize].state = State::Ready; }
                                     Err(e) => { self.failed += 1; eprintln!("disk write failed: {e}"); self.tree.nodes[d.node as usize].state = State::Failed; }
                                 }
                             }
@@ -842,6 +861,7 @@ impl Store {
                         Ready::Json(i, v, u) => {
                             let _ = self.tree.add_tileset(&v, &u, i);
                             self.tree.nodes[i as usize].state = State::Ready;
+                            self.refused = 0;
                         }
                         // rate-limited or a server hiccup even after net's back-off: try it again later
                         Ready::Failed(i, e) if e.contains("429") || e.contains("HTTP 5") || !e.starts_with("HTTP") => {
@@ -850,6 +870,7 @@ impl Store {
                         }
                         Ready::Failed(i, e) => {
                             self.failed += 1;
+                            if e.starts_with("HTTP 4") { self.refused += 1; }
                             if self.failed < 20 { eprintln!("tile failed: {} ({})", net::bare(&self.tree.url(i)), e); }
                             self.tree.nodes[i as usize].state = State::Failed;
                         }
@@ -965,6 +986,10 @@ impl Store {
                 return Ok(draw);
             }
             self.pump(net, ch, true, cap, &mut later.into_iter());
+            if session_over(self.refused, self.born.elapsed()) {
+                let h = self.born.elapsed().as_secs_f64() / 3600.0;
+                return Err(MapLost(format!("The map refused {} tiles after {h:.1} h: it needs a new session", self.refused)).into());
+            }
             if last_log.elapsed().as_secs_f64() > 2.0 {
                 last_log = Instant::now();
                 let (live, _) = crate::mem::live_and_peak();
@@ -1245,7 +1270,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     let root = tree.add_tileset(&serde_json::from_slice(&root_bytes)?, &url::Url::parse(root_url)?, NONE)?;
     let ram_budget = tile_cache(job.ram_budget_mb << 20, job.max_ram_mb == 0, guard.limit, guard.last.lock().1);
     log(&status, format!("map tiles kept in RAM: up to {} MB", ram_budget >> 20));
-    let mut st = Store { tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget, freed_since_collect: 0 };
+    let mut st = Store { born: Instant::now(), refused: 0, tree, root, disk: Disk::open()?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget, freed_since_collect: 0 };
     let (dl_tx, dl_rx) = unbounded();
     let (rd_tx, rd_rx) = unbounded();
     let ch = Chans { dl_tx, dl_rx, rd_tx, rd_rx };
@@ -1875,6 +1900,16 @@ fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame,
 
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
+    #[test]
+    fn one_refusal_ends_only_an_old_session() {
+        let h = |h: f64| std::time::Duration::from_secs_f64(h * 3600.0);
+        assert!(!super::session_over(0, h(5.0)));
+        assert!(!super::session_over(1, h(0.1)));
+        assert!(!super::session_over(49, h(2.0)));
+        assert!(super::session_over(50, h(0.1)));
+        assert!(super::session_over(1, h(2.6)));
+    }
+
     #[test]
     fn tile_cache_grows_only_where_there_is_room() {
         let gb = |x: f64| (x * (1u64 << 30) as f64) as u64;

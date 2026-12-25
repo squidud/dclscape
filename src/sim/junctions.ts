@@ -545,8 +545,10 @@ function nextGap(c: LaneControl, line: StopLine, t0: number): number {
       if (pc.rank >= c.rank) continue
       ensureLane(pc, t + before + 1)
       const P = st.passes
+      // compared the way t is set below: with P[m] <= t - after, rounding kept the car that had just passed in the way
+      // when t crossed a power of two (4095.2 + 3.5 s), and this went on for ever
       let lo = 0, hi = P.length
-      while (lo < hi) { const m = (lo + hi) >> 1; if (P[m] <= t - after) lo = m + 1; else hi = m }
+      while (lo < hi) { const m = (lo + hi) >> 1; if (P[m] + after <= t) lo = m + 1; else hi = m }
       for (; lo < P.length && P[lo] < t + before; lo++) { t = P[lo] + after; again = true }
     }
   }

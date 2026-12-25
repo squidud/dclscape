@@ -66,11 +66,61 @@ void main() {
 }
 `
 
+// --- light sources ------------------------------------------------------------
+// The sprites below take their light from a grid of cells (8 or 16 px). Placed at the middle of its cell, a flare
+// stood still until the sun reached the next cell (3 frames on, 3 off at 60 fps), and pulsed on the way. Each cell
+// is read in taps of 4 px instead, and its light sits where the taps put it. The same in the engine's glare.wgsl.
+const lightGLSL = /* glsl */ `
+uniform float hdrRestore;
+// The sky renderer and half-float buffers clip the sun disc at a few thousand
+// times sky brightness; the real sun is ~10^5x. Restore that energy for
+// near-clipped sources so ghosts/streaks have physically plausible strength.
+uniform vec2 sunCellUv;   // sun position in uv (may be off-frame)
+uniform float sunCellR;   // sun disc radius + one source cell, frame-height units
+struct Light {
+  vec3 c;    // mean colour of the cell
+  vec2 at;   // where its light is, in cells from its middle
+  float yy;  // mean square of that height, for the spread
+};
+float peak(vec3 c) { return max(max(c.r, c.g), c.b); }
+vec3 tap(vec2 uv) { return textureLod(src, uv, 0.0).rgb; }
+Light lightOf(vec2 cell, vec2 size, int n) {
+  // Only the sun disc is clipped by the sky renderer. Headlights, glints and
+  // lamps are rendered at their true luminance and must not be boosted.
+  // How far: from the light in a window of one cell around the sun, so it stays the same as the sun crosses cells.
+  float win = 1.0, boost = 0.0;
+  if (length((cell - sunCellUv) * vec2(aspect, 1.0)) < sunCellR * 1.6 + size.y) {
+    vec3 w = vec3(0.0);
+    for (int k = 0; k < 16; k++) w += tap(sunCellUv + ((vec2(k % 4, k / 4) + 0.5) / 4.0 - 0.5) * size);
+    win = max(peak(w) / 16.0, 1e-6);
+    boost = hdrRestore * smoothstep(300.0, 2500.0, 0.8 * win);
+  }
+  Light o = Light(vec3(0.0), vec2(0.0), 0.0);
+  float sum = 0.0;
+  for (int k = 0; k < n * n; k++) {
+    vec2 d = (vec2(k % n, k / n) + 0.5) / float(n) - 0.5;
+    vec2 uv = cell + d * size;
+    vec3 c = tap(uv);
+    float nearSun = 1.0 - smoothstep(sunCellR, sunCellR * 1.6, length((uv - sunCellUv) * vec2(aspect, 1.0)));
+    c *= 1.0 + boost * nearSun * smoothstep(0.3, 1.0, peak(c) / win);
+    float l = peak(c);
+    o.c += c;
+    o.at += d * l;
+    o.yy += d.y * d.y * l;
+    sum += l;
+  }
+  o.c /= float(n * n);
+  o.at /= max(sum, 1e-9);
+  o.yy /= max(sum, 1e-9);
+  return o;
+}
+`
+
 // --- diffraction PSF sprites -------------------------------------------------
 const psfVert = /* glsl */ `
 attribute vec2 cell;
 uniform sampler2D src;
-uniform float srcLod;
+uniform vec2 cellArea2; // uv size of one source cell
 uniform float threshold;
 uniform float aspect;
 uniform float spriteFull; // full PSF size as a fraction of frame height
@@ -78,27 +128,15 @@ uniform float squeeze;
 varying vec3 vColor;
 varying vec2 vUv;
 varying float vFrac;
-uniform float hdrRestore;
-// The sky renderer and half-float buffers clip the sun disc at a few thousand
-// times sky brightness; the real sun is ~10^5x. Restore that energy for
-// near-clipped sources so ghosts/streaks have physically plausible strength.
-uniform vec2 sunCellUv;   // sun position in uv (may be off-frame)
-uniform float sunCellR;   // sun disc radius + one source cell, frame-height units
-// Only the sun disc is clipped by the sky renderer. Headlights, glints and
-// lamps are rendered at their true luminance and must not be boosted.
-vec3 restoreHDR(vec3 c, vec2 uv) {
-  float l = max(max(c.r, c.g), c.b);
-  float nearSun = 1.0 - smoothstep(sunCellR, sunCellR * 1.6, length((uv - sunCellUv) * vec2(aspect, 1.0)));
-  return c * (1.0 + hdrRestore * nearSun * smoothstep(300.0, 2500.0, l));
-}
-void main() {
-  vec3 c = restoreHDR(textureLod(src, cell, srcLod).rgb, cell);
-  float I = max(max(c.r, c.g), c.b);
+${lightGLSL}void main() {
+  Light li = lightOf(cell, cellArea2, 2);
+  vec3 c = li.c;
+  float I = peak(c);
   if (I < threshold) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vColor = vec3(0.0); vUv = vec2(0.0); vFrac = 1.0; return; }
   // visible extent of the PSF tail ~ cube root of brightness (tail ~ r^-3)
   float frac = clamp(0.1 * pow(I / threshold, 0.3333), 0.04, 1.0);
   vec2 halfSize = vec2(spriteFull * frac * 0.5 / aspect * squeeze, spriteFull * frac * 0.5);
-  vec2 pos = cell + position.xy * halfSize;
+  vec2 pos = cell + li.at * cellArea2 + position.xy * halfSize;
   gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
   vUv = 0.5 + position.xy * 0.5 * frac;
   vFrac = frac;
@@ -127,7 +165,6 @@ const ghostVert = /* glsl */ `
 attribute vec2 cell;
 attribute float ghost;
 uniform sampler2D src;
-uniform float srcLod;
 uniform vec2 cellArea2; // uv size of one source cell
 uniform float aspect;
 uniform float squeeze;
@@ -139,20 +176,7 @@ uniform float ghostGain;
 varying vec3 vColor;
 varying vec2 vLocal;
 varying float vSeed;
-uniform float hdrRestore;
-// The sky renderer and half-float buffers clip the sun disc at a few thousand
-// times sky brightness; the real sun is ~10^5x. Restore that energy for
-// near-clipped sources so ghosts/streaks have physically plausible strength.
-uniform vec2 sunCellUv;   // sun position in uv (may be off-frame)
-uniform float sunCellR;   // sun disc radius + one source cell, frame-height units
-// Only the sun disc is clipped by the sky renderer. Headlights, glints and
-// lamps are rendered at their true luminance and must not be boosted.
-vec3 restoreHDR(vec3 c, vec2 uv) {
-  float l = max(max(c.r, c.g), c.b);
-  float nearSun = 1.0 - smoothstep(sunCellR, sunCellR * 1.6, length((uv - sunCellUv) * vec2(aspect, 1.0)));
-  return c * (1.0 + hdrRestore * nearSun * smoothstep(300.0, 2500.0, l));
-}
-uniform float useSun;      // 1 = this draw is the single off-frame sun source
+${lightGLSL}uniform float useSun;      // 1 = this draw is the single off-frame sun source
 uniform vec2 sunCell;      // its uv (outside 0..1)
 uniform vec3 sunColor;     // its energy in pyramid units, already attenuated by the hood
 uniform sampler2D sunVis;  // 1x1 cloud transmittance toward the sun
@@ -160,8 +184,14 @@ varying vec2 vDir;
 varying float vOff;
 void main() {
   int gi = int(ghost);
-  vec2 sp = useSun > 0.5 ? sunCell : cell;
-  vec3 c = useSun > 0.5 ? sunColor * texture2D(sunVis, vec2(0.5)).r : restoreHDR(textureLod(src, cell, srcLod).rgb, cell);
+  vec2 sp = sunCell;
+  vec3 c = vec3(0.0);
+  if (useSun > 0.5) c = sunColor * texture2D(sunVis, vec2(0.5)).r;
+  else if (ghost < ghostCount) {
+    Light li = lightOf(cell, cellArea2, 4);
+    sp = cell + li.at * cellArea2;
+    c = li.c;
+  }
   vec2 offset = (sp - 0.5) * vec2(aspect, 1.0);
   float offAxis = length(offset);
   float size = ghostSize[gi] * (1.0 + min(offAxis, 1.2) * 0.3);
@@ -241,50 +271,39 @@ void main() {
 const streakVert = /* glsl */ `
 attribute vec2 cell;
 uniform sampler2D src;
-uniform float srcLod;
 uniform vec2 cellArea2;
 uniform float streakLen;
 uniform float streakGain;
 uniform float aspect;
 varying vec3 vColor;
 varying vec2 vLocal;
-uniform float hdrRestore;
-// The sky renderer and half-float buffers clip the sun disc at a few thousand
-// times sky brightness; the real sun is ~10^5x. Restore that energy for
-// near-clipped sources so ghosts/streaks have physically plausible strength.
-uniform vec2 sunCellUv;   // sun position in uv (may be off-frame)
-uniform float sunCellR;   // sun disc radius + one source cell, frame-height units
-// Only the sun disc is clipped by the sky renderer. Headlights, glints and
-// lamps are rendered at their true luminance and must not be boosted.
-vec3 restoreHDR(vec3 c, vec2 uv) {
-  float l = max(max(c.r, c.g), c.b);
-  float nearSun = 1.0 - smoothstep(sunCellR, sunCellR * 1.6, length((uv - sunCellUv) * vec2(aspect, 1.0)));
-  return c * (1.0 + hdrRestore * nearSun * smoothstep(300.0, 2500.0, l));
-}
-void main() {
-  vec3 c = restoreHDR(textureLod(src, cell, srcLod).rgb, cell);
-  float lu = max(max(c.r, c.g), c.b);
-  vec3 ua = restoreHDR(textureLod(src, cell + vec2(0.0, cellArea2.y), srcLod).rgb, cell + vec2(0.0, cellArea2.y));
-  vec3 da = restoreHDR(textureLod(src, cell - vec2(0.0, cellArea2.y), srcLod).rgb, cell - vec2(0.0, cellArea2.y));
-  float lA = max(max(ua.r, ua.g), ua.b), lB = max(max(da.r, da.g), da.b);
+${lightGLSL}void main() {
+  vec2 up = vec2(0.0, cellArea2.y);
+  Light li = lightOf(cell, cellArea2, 4), la = lightOf(cell + up, cellArea2, 4), lb = lightOf(cell - up, cellArea2, 4);
+  vec3 c = li.c;
+  float lu = peak(c), lA = peak(la.c), lB = peak(lb.c), all = max(lu + lA + lB, 1e-6);
+  // where the light of this cell and the ones above and below sits (in cells), and how far it spreads in height
+  vec2 mid = (li.at * lu + (la.at + vec2(0.0, 1.0)) * lA + (lb.at - vec2(0.0, 1.0)) * lB) / all;
+  float yy = (li.yy * lu + (la.yy + 2.0 * la.at.y + 1.0) * lA + (lb.yy - 2.0 * lb.at.y + 1.0) * lB) / all;
+  float spread = sqrt(max(yy - mid.y * mid.y, 0.0));
   // A lone point source (lamp, headlight, sun glint) gives a thin line. A
   // field of them (glitter on night water, a lit facade) gives one per cell
   // row, and thin lines stacked a cell apart read as a striped pattern no
   // lens makes: there the streak spreads over about two cell rows so the
   // rows merge into the soft horizontal smear real anamorphics show.
   // Same energy either way (area below).
-  float iso = lu / max(lu + 0.5 * (lA + lB), 1e-6); // 1 alone, ~0.5 in a field
-  float hy = mix(cellArea2.y * 2.2, 0.0022, smoothstep(0.6, 0.85, iso));
+  float hy = mix(0.0022, cellArea2.y * 2.2, smoothstep(0.586, 0.81, spread)); // a point < 0.3, a field ~0.87
   vec2 halfSize = vec2(streakLen * 0.5, max(hy, 0.0022));
   // ∫ exp(-3|x|) * gauss over the sprite ≈ 0.66 * 0.25 of its area
   float area = 4.0 * halfSize.x * halfSize.y * 0.165;
   vec3 e = c * streakGain * (cellArea2.x * cellArea2.y) / area;
   if (max(max(e.r, e.g), e.b) < 0.002 * 0.0022 / halfSize.y) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vColor = vec3(0.0); vLocal = vec2(0.0); return; }
-  // snap to the brightness centroid of the vertical neighbourhood so a
-  // source spanning two cell rows gives one streak, not two
-  vec2 centre = cell + vec2(0.0, cellArea2.y * (lA - lB) / max(lA + lB + lu, 1e-6));
-  gl_Position = vec4((centre + position.xy * halfSize) * 2.0 - 1.0, 0.0, 1.0);
-  vLocal = position.xy;
+  // at the brightness centroid of the vertical neighbourhood, so a source
+  // spanning two cell rows gives one streak, not two
+  vec2 centre = cell + mid * cellArea2;
+  // one pixel of the glare buffer (twice the size of src) more above and below: the line is thinner than that
+  vLocal = position.xy * vec2(1.0, 1.0 + 0.5 / float(textureSize(src, 0).y) / halfSize.y);
+  gl_Position = vec4((centre + vLocal * halfSize) * 2.0 - 1.0, 0.0, 1.0);
   vColor = e;
 }
 `
@@ -292,9 +311,17 @@ const streakFrag = /* glsl */ `
 uniform vec3 streakColor;
 varying vec3 vColor;
 varying vec2 vLocal;
+float erf(float x) {
+  float q = x * x;
+  return sign(x) * sqrt(1.0 - exp(-q * (1.2732 + 0.147 * q) / (1.0 + 0.147 * q)));
+}
 void main() {
   float x = abs(vLocal.x);
-  float s = exp(-x * 3.0) * exp(-vLocal.y * vLocal.y * 9.0) * (1.0 - x);
+  // the line's profile exp(-9 y^2) averaged over the pixel: read at its middle, a line this thin
+  // flickered as it slid from one row of pixels to the next
+  float p = max(fwidth(vLocal.y), 1e-4);
+  float across = 0.2954 * (erf(3.0 * (vLocal.y + 0.5 * p)) - erf(3.0 * (vLocal.y - 0.5 * p))) / p;
+  float s = exp(-x * 3.0) * across * (1.0 - x);
   // core of the streak is hotter / whiter
   vec3 tint = mix(streakColor, vec3(1.0), exp(-x * 30.0) * 0.6);
   gl_FragColor = vec4(vColor * tint * s, 1.0);
@@ -658,7 +685,7 @@ export class GlarePass extends Pass {
         sunUv: new Uniform(new Vector2()), sunAmt: new Uniform(0), sunTint: new Uniform(new Vector3(1, 1, 1)), aspect: new Uniform(1.78), veil: new Uniform(0), veilTint: new Uniform(new Vector3(1, 1, 1)), sunVeil: new Uniform(0), sunVis: new Uniform(this.sunVisTarget.texture), hasDirt: new Uniform(0), drops: new Uniform(null), hasDrops: new Uniform(0), dropBlur: new Uniform(0), dropAmount: new Uniform(0), dropOffsetMax: new Uniform(DROP_OFFSET_MAX), dirtBlades: new Uniform(9), dirtBladeCurve: new Uniform(0.5),
       },
     })
-    const srcU = (): Record<string, Uniform> => ({ hdrRestore: new Uniform(25), sunCellUv: this.sunCellUv, sunCellR: this.sunCellR, src: new Uniform(this.pyramid.texture), srcLod: new Uniform(1), aspect: new Uniform(1.78), cellArea2: new Uniform(new Vector2()) })
+    const srcU = (): Record<string, Uniform> => ({ hdrRestore: new Uniform(25), sunCellUv: this.sunCellUv, sunCellR: this.sunCellR, src: new Uniform(this.pyramid.texture), aspect: new Uniform(1.78), cellArea2: new Uniform(new Vector2()) })
     this.psfMat = new ShaderMaterial({
       ...common, vertexShader: psfVert, fragmentShader: psfFrag, blending: AdditiveBlending, transparent: true,
       uniforms: { ...srcU(), threshold: new Uniform(2), spriteFull: new Uniform(0.9), squeeze: new Uniform(1), psf: new Uniform(null), gain: new Uniform(0) },
@@ -728,9 +755,6 @@ export class GlarePass extends Pass {
       this.psfMat.uniforms.cellArea2.value.set(1 / l1[0], 1 / l1[1])
       this.ghostMat.uniforms.cellArea2.value.set(1 / l2[0], 1 / l2[1])
       this.streakMat.uniforms.cellArea2.value.set(1 / l2[0], 1 / l2[1])
-      this.psfMat.uniforms.srcLod.value = 1
-      this.ghostMat.uniforms.srcLod.value = 2
-      this.streakMat.uniforms.srcLod.value = 2
     }
   }
 
