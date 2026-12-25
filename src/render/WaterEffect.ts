@@ -187,6 +187,7 @@ uniform float waveHeight; // user scale: 0 calm mirror, 1 natural for the wind, 
 uniform float reflectK;   // user scale of the reflection (sky, scene and sun): 1 physical
 uniform float pxAngle;
 uniform float strength;
+uniform int waterRays;     // reflected rays per pixel of water
 uniform float shadowOn;
 uniform sampler2D dclShadow;
 uniform mat4 dclShadowView0;
@@ -586,6 +587,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   vec3 upV = enuToView * vec3(0.0, 0.0, 1.0);
   // A level blue patch alone could be a roof. Look for the same surface
   // extending across the scene at the same elevation, including at shores.
+  // (Far out the map's sea has steps of a few metres, and may.)
   float support = 0.0;
   for (int i = 0; i < 8; ++i) {
     float angle = float(i) * 0.78539816;
@@ -602,7 +604,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
     float z = readDepth(probe);
     if (z >= 0.9999999) continue;
     vec3 separation = viewAt(probe, z) - viewPos;
-    float level = 1.0 - smoothstep(0.6, 2.0, abs(dot(separation, upV)));
+    float level = 1.0 - smoothstep(0.6, 2.0, abs(dot(separation, upV)) / (1.0 + dist * 0.001));
     support += level * texture(waterMask, probe).r * smoothstep(1.0, 6.0, length(separation));
   }
   m *= smoothstep(1.0, 2.8, support);
@@ -715,30 +717,22 @@ const float WAVE_PH[24] = float[24](0.00000, 4.43424, 5.34110, 3.76211, 4.17471,
   // Each pixel of water holds many tiny facets whose slopes scatter around the
   // drawn normal (Gaussian, the unresolved slope variance split over the two
   // horizontal axes). The reflection is the average of what the rays off those
-  // facets see. Sample that distribution with four rays: radius by inverse
+  // facets see. Sample that distribution with a few rays: radius by inverse
   // Gaussian, stratified so some stay near the mirror direction, tilting the
   // normal across the water surface (not an arbitrary frame) so the spread
   // stretches reflections vertically into streaks as on real water. Each ray
   // meets a bridge, hill or building on screen (short trace), else the sky.
   float sgA = sqrt(0.5 * unresolved + 0.0002);
-  // per-pixel random numbers from an integer hash: interleaved gradient noise
-  // drew diagonal hatching here (its rows line up), and a sin() hash shows
-  // rings at large pixel coordinates
-  uvec2 fc = uvec2(gl_FragCoord.xy);
-  uint h = fc.x * 1973u + fc.y * 9277u;
-  h = (h ^ (h >> 16)) * 0x7feb352du; h = (h ^ (h >> 15)) * 0x846ca68bu; h ^= h >> 16;
-  float rot = float(h) * (6.2831 / 4294967296.0);
-  h = (h ^ (h >> 15)) * 0x2c1b3c6du; h ^= h >> 12;
-  float r2 = float(h) / 4294967296.0;
+  // The same even spread of facets in every pixel. Drawn at random per pixel they left a grain
+  // that stayed put on the screen while the camera moved.
   vec3 eV = enuToView * vec3(1.0, 0.0, 0.0);
   vec3 nV = enuToView * vec3(0.0, 1.0, 0.0);
   vec3 p0 = viewPos + upV * 0.3;
   vec3 refl = vec3(0.0);
   float seenW = 0.0;
-  for (int j = 0; j < 4; j++) {
-    float a = rot + float(j) * 1.5708;
-    // stratified: ray j draws its radius from the j-th quarter of the distribution
-    float u = (float(j) + fract(r2 + float(j) * 0.618)) / 4.0;
+  for (int j = 0; j < waterRays; j++) {
+    float a = float(j) * 2.39996323; // golden angle, and an even share of the distribution each
+    float u = (float(j) + 0.5) / float(waterRays);
     float rad = sgA * sqrt(-2.0 * log(max(1.0 - u, 1e-4)));
     vec3 nj = normalize(n - (eV * cos(a) + nV * sin(a)) * rad);
     vec3 Rj = reflect(V, nj);
@@ -844,6 +838,7 @@ export class WaterEffect extends Effect {
         ['reflectK', new Uniform(1)],
         ['pxAngle', new Uniform(0.001)],
         ['strength', new Uniform(1)],
+        ['waterRays', new Uniform(16)],
         ['shadowOn', new Uniform(0)],
         ['dclShadow', new Uniform(null)],
         ['dclShadowView0', new Uniform(new Matrix4())],
@@ -889,6 +884,8 @@ export class WaterEffect extends Effect {
   sync(o: {
     camera: Camera & { projectionMatrix: Matrix4; projectionMatrixInverse: Matrix4; fov?: number }
     height: number; mask: Texture; time: number; wind: number; strength: number
+    /** reflected rays per pixel of water: few show as repeated outlines, many cost time */
+    rays?: number
     waveHeight: number; waveDirDeg: number; reflect?: number
     /** building glass: view-space normals and reflectivity (0 off) */
     normalBuffer?: Texture | null; glass?: number
@@ -959,6 +956,7 @@ export class WaterEffect extends Effect {
     const fov = (cam.fov ?? 50) * Math.PI / 180
     this.set('pxAngle', 2 * Math.tan(fov / 2) / Math.max(1, o.height))
     this.set('strength', o.strength)
+    this.set('waterRays', o.rays ?? 16)
     const sh = o.shadow
     this.set('shadowOn', sh != null ? (sh.dclShadowOn.value as number) : 0)
     if (sh != null) {

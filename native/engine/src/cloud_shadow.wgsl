@@ -1,52 +1,14 @@
 // ---- cloud shadow maps (Beer shadow maps): a port of takram three-clouds shadow.frag ----
-// with structuredSampling.glsl. One invocation per texel per cascade; needs clouds_common.wgsl.
+// without its structured sampling. One invocation per texel per cascade; needs clouds_common.wgsl.
 // Output rows count down from the top (GL uv y = 1 - (row + 0.5) / size).
 
 @group(0) @binding(0) var bsm_out: texture_storage_2d_array<rgba32float, write>;
 
-fn s_icosa(d: vec3<f32>) -> array<vec3<f32>, 3> {
-  let a = 0.85065080835204;
-  let b = 0.5257311121191336;
-  let kT = 0.6180339887498948;
-  let kT2 = 0.38196601125010515;
-  let ad = abs(d);
-  let s1 = dot(ad, vec3<f32>(1.0, kT2, -kT));
-  let s2 = dot(ad, vec3<f32>(-kT, 1.0, kT2));
-  let s3 = dot(ad, vec3<f32>(kT2, -kT, 1.0));
-  let sg = sign(d);
-  let v1 = select(vec3<f32>(-b, 0.0, a), vec3<f32>(a, b, 0.0), s1 > 0.0) * sg;
-  let v2 = select(vec3<f32>(a, -b, 0.0), vec3<f32>(0.0, a, b), s2 > 0.0) * sg;
-  let v3 = select(vec3<f32>(0.0, a, -b), vec3<f32>(b, 0.0, a), s3 > 0.0) * sg;
-  return array<vec3<f32>, 3>(v1, v2, v3);
-}
-
-fn s_structure_normal(d: vec3<f32>, jitter: f32) -> vec3<f32> {
-  let v = s_icosa(d);
-  let base = vec3<f32>(0.5, 0.5, 1.0);
-  var aw = vec4<f32>(v[0], dot(v[0], base));
-  var bw = vec4<f32>(v[1], dot(v[1], base));
-  var cw = vec4<f32>(v[2], dot(v[2], base));
-  if (aw.w > bw.w) { let t = aw; aw = bw; bw = t; }
-  if (bw.w > cw.w) { let t = bw; bw = cw; cw = t; }
-  if (aw.w > bw.w) { let t = aw; aw = bw; bw = t; }
-  let a = aw.xyz; let b = bw.xyz; let c = cw.xyz;
-  let w = exp(vec3<f32>(dot(a, d), dot(b, d), dot(c, d)) * 40.0);
-  let ws = w / (w.x + w.y + w.z);
-  if (jitter < ws.x) { return a; }
-  if (jitter < ws.x + ws.y) { return b; }
-  return c;
-}
-
 fn s_march(origin: vec3<f32>, dir: vec3<f32>, max_dist: f32, jitter: f32, mip: f32) -> vec4<f32> {
-  let normal = s_structure_normal(dir, jitter);
   let max_it = i32(cu.sm.x);
   let period = clamp(max_dist / f32(max_it), cu.sm.y, cu.sm.z);
-  let nod = dot(dir, normal);
-  let step = period / abs(nod);
-  var dist = -(dot(origin, normal) - period * floor(dot(origin, normal) / period)) / nod;
-  if (dist < 0.0) { dist += step; }
-  // TEMPORAL_JITTER
-  dist -= step * jitter;
+  let step = period;
+  var dist = step * jitter;
   var ext_sum = 0.0;
   var max_od = 0.0;
   var max_od_tail = 0.0;
@@ -103,13 +65,14 @@ fn cs_bsm(@builtin(global_invocation_id) gid: vec3<u32>) {
   var far = f.y;
   if (far < 0.0) { far = 1e6; }
   let origin = near * dir + sun_pos;
-  let frag = vec2<f32>(f32(gid.x) + 0.5, fs.y - f32(gid.y) - 0.5);
   var mips = array<f32, 4>(0.0, 0.5, 1.0, 2.0);
-  // several noise slices averaged (the app's temporal resolve of the shadow maps)
+  // Several marches averaged, their starts spread evenly over one step and the same in every texel.
+  // Each frame is rendered on its own here: with noise for starts (as the app has them, smoothed over
+  // time) a map came out a little different every frame, and bright clouds boiled.
   let n = max(1, i32(cu.shf.z));
   var c = vec4<f32>(0.0);
   for (var j = 0; j < n; j++) {
-    c += s_march(origin, dir, far - near, c_stbn(frag, j), mips[k]);
+    c += s_march(origin, dir, far - near, (f32(j) + 0.5) / f32(n), mips[k]);
   }
   textureStore(bsm_out, vec2<i32>(gid.xy), k, c / f32(n));
 }

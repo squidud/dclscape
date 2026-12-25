@@ -318,7 +318,8 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, gl: vec4<f3
     let z = vz_at(probe);
     if (is_sky(z)) { continue; }
     let separation = view_at(probe, z) - viewPos;
-    let level = 1.0 - smoothstep(0.6, 2.0, abs(dot(separation, upV)));
+    // (far out the map's sea has steps of a few metres, as WaterEffect.ts)
+    let level = 1.0 - smoothstep(0.6, 2.0, abs(dot(separation, upV)) / (1.0 + dist * 0.001));
     support += level * mask_at(probe) * smoothstep(1.0, 6.0, length(separation));
   }
   m *= smoothstep(1.0, 2.8, support);
@@ -401,20 +402,16 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, gl: vec4<f3
   let F = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
 
   let sgA = sqrt(0.5 * unresolved + 0.0002);
-  // GL fragment coordinates count rows from the bottom
-  var h: u32 = u32(fp.x) * 1973u + (u32(u.tan.w) - 1u - u32(fp.y)) * 9277u;
-  h = (h ^ (h >> 16u)) * 0x7feb352du; h = (h ^ (h >> 15u)) * 0x846ca68bu; h ^= h >> 16u;
-  let rot = f32(h) * (6.2831 / 4294967296.0);
-  h = (h ^ (h >> 15u)) * 0x2c1b3c6du; h ^= h >> 12u;
-  let r2 = f32(h) / 4294967296.0;
+  // The same even spread of facets in every pixel (as WaterEffect.ts). Drawn at random per pixel they left
+  // a grain that stayed put on the screen while the camera moved.
   let eV = from_enu(vec3<f32>(1.0, 0.0, 0.0));
   let nV = from_enu(vec3<f32>(0.0, 1.0, 0.0));
   let p0 = viewPos + upV * 0.3;
   var refl = vec3<f32>(0.0);
   var seenW = 0.0;
-  for (var j = 0; j < 4; j++) {
-    let a = rot + f32(j) * 1.5708;
-    let q = (f32(j) + fract(r2 + f32(j) * 0.618)) / 4.0;
+  for (var j = 0; j < 32; j++) {
+    let a = f32(j) * 2.39996323;
+    let q = (f32(j) + 0.5) / 32.0;
     let rad = sgA * sqrt(-2.0 * log(max(1.0 - q, 1e-4)));
     let nj = normalize(n - (eV * cos(a) + nV * sin(a)) * rad);
     var Rj = reflect(V, nj);

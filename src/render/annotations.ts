@@ -15,7 +15,7 @@
 import { Raycaster, Vector3, type BufferGeometry, type Camera, type Matrix4, type Mesh, type Object3D } from 'three'
 import { ecefToGeo, geoToECEF } from '../lib/geo'
 import { overpass, type OsmEl, type OsmWay } from '../sim/ground'
-import { hashedName, readStored, writeStored } from '../lib/osmStore'
+import { hashedName, readStored, storedNames, writeStored } from '../lib/osmStore'
 
 /** fade: opacity. draw: lines draw themselves, then the text wipes in. rise: the text slides up into place. pop: grows from its point. */
 export type AnnotationAnim = 'fade' | 'draw' | 'rise' | 'pop'
@@ -861,6 +861,8 @@ function inPoly(x: number, y: number, poly: XY[]): boolean {
   return inside
 }
 
+const BLD_RE = /^bld_(-?\d+\.\d+)_(-?\d+\.\d+)\.json$/
+
 /**
  * The building at lon, lat: its OpenStreetMap footprint, fitted with the
  * tightest (rotated) rectangle, from the ground beside it to the top of its
@@ -869,30 +871,31 @@ function inPoly(x: number, y: number, poly: XY[]): boolean {
  */
 export async function buildingBoxAt(lon: number, lat: number, tiles: { group: import('three').Object3D } | null): Promise<Pick<Annotation, 'text' | 'sub' | 'lon' | 'lat' | 'alt' | 'box'>> {
   const q = `[out:json][timeout:20];(way(around:60,${lat.toFixed(5)},${lon.toFixed(5)})[building];relation(around:60,${lat.toFixed(5)},${lon.toFixed(5)})[building];);out tags geom;`
-  // kept for good like every OpenStreetMap answer (lib/osmStore): asking again for
-  // the same building never goes to the servers
-  const storeName = await hashedName('bld', q)
-  let elements = (await readStored<{ elements: OsmEl[] }>(storeName))?.elements
-  if (elements == null) {
-    // someone is waiting for this one
-    elements = (await overpass(q, AbortSignal.timeout(20000))).elements
-    await writeStored(storeName, { saved: Date.now(), elements })
-  }
   const mPerLon = 111320 * Math.cos(lat * Math.PI / 180), mPerLat = 110540
-  const toXY = (g: { lon: number; lat: number }): XY => [(g.lon - lon) * mPerLon, (g.lat - lat) * mPerLat]
-  const cands: { poly: XY[]; tags: Record<string, string> }[] = []
-  for (const e of elements) {
-    if (e.type === 'way' && (e as OsmWay).geometry?.length > 2) cands.push({ poly: (e as OsmWay).geometry.map(toXY), tags: e.tags ?? {} })
-    if (e.type === 'relation') {
-      const outer = (e.members ?? []).filter(m => m.role === 'outer' && m.geometry != null).flatMap(m => (m.geometry ?? []).filter((g): g is { lat: number; lon: number } => g != null))
-      if (outer.length > 2) cands.push({ poly: outer.map(toXY), tags: e.tags ?? {} })
-    }
+  // Kept for good like every OpenStreetMap answer (lib/osmStore). An answer has every building within 60 m of
+  // its point, so one asked for up to 40 m from here normally has the building here too: a second click on it
+  // doesn't go to the servers. (Up to 0.7.9 only a click on the very same metre found it, by the query's hash.)
+  let stored: string | null = null, best = 40
+  for (const name of await storedNames()) {
+    const m = BLD_RE.exec(name)
+    if (m == null) continue
+    const d = Math.hypot((Number(m[2]) - lon) * mPerLon, (Number(m[1]) - lat) * mPerLat)
+    if (d <= best) { best = d; stored = name }
   }
-  if (cands.length === 0) throw new Error('No building footprint here on OpenStreetMap.')
-  const area = (p: XY[]): number => Math.abs(p.reduce((s, a, i) => { const b = p[(i + 1) % p.length]; return s + a[0] * b[1] - b[0] * a[1] }, 0)) / 2
-  // the footprint the click is inside (the smallest, if parts nest); else the nearest
-  const inside = cands.filter(c => inPoly(0, 0, c.poly)).sort((a, b) => area(a.poly) - area(b.poly))
-  // a click on a wall lands on (or just outside) the footprint's edge: take the nearest edge then
+  const toXY = (g: { lon: number; lat: number }): XY => [(g.lon - lon) * mPerLon, (g.lat - lat) * mPerLat]
+  type Cand = { poly: XY[]; tags: Record<string, string> }
+  const footprints = (elements: OsmEl[]): Cand[] => {
+    const out: Cand[] = []
+    for (const e of elements) {
+      if (e.type === 'way' && (e as OsmWay).geometry?.length > 2) out.push({ poly: (e as OsmWay).geometry.map(toXY), tags: e.tags ?? {} })
+      if (e.type === 'relation') {
+        const outer = (e.members ?? []).filter(m => m.role === 'outer' && m.geometry != null).flatMap(m => (m.geometry ?? []).filter((g): g is { lat: number; lon: number } => g != null))
+        if (outer.length > 2) out.push({ poly: outer.map(toXY), tags: e.tags ?? {} })
+      }
+    }
+    return out
+  }
+  // a click on a wall lands on (or just outside) the footprint's edge
   const edgeDist = (poly: XY[]): number => {
     let d = Infinity
     for (let i = 0; i < poly.length; i++) {
@@ -903,6 +906,20 @@ export async function buildingBoxAt(lon: number, lat: number, tiles: { group: im
     }
     return d
   }
+  const known = (await readStored<{ elements: OsmEl[] }>(stored ?? await hashedName('bld', q)))?.elements
+  let cands = known != null ? footprints(known) : []
+  // an answer from a few metres off can miss a building whose walls are far from that point: only used when it
+  // has one under the click. One for this very spot always counts, "no building here" too.
+  if (known == null || (stored != null && best > 1.5 && !cands.some(c => inPoly(0, 0, c.poly) || edgeDist(c.poly) < 10))) {
+    // someone is waiting for this one
+    const { elements } = await overpass(q, AbortSignal.timeout(20000))
+    await writeStored(`bld_${lat.toFixed(5)}_${lon.toFixed(5)}.json`, { saved: Date.now(), elements })
+    cands = footprints(elements)
+  }
+  if (cands.length === 0) throw new Error('No building footprint here on OpenStreetMap.')
+  const area = (p: XY[]): number => Math.abs(p.reduce((s, a, i) => { const b = p[(i + 1) % p.length]; return s + a[0] * b[1] - b[0] * a[1] }, 0)) / 2
+  // the footprint the click is inside (the smallest, if parts nest); else the nearest
+  const inside = cands.filter(c => inPoly(0, 0, c.poly)).sort((a, b) => area(a.poly) - area(b.poly))
   const pick = inside[0] ?? cands.map(c => ({ c, d: edgeDist(c.poly) })).sort((a, b) => a.d - b.d)[0].c
   const rect = minRect(pick.poly)
   if (rect.length !== 4) throw new Error('Could not fit a box to that footprint.')

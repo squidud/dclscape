@@ -1570,7 +1570,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             match cj.filter(|_| job.cloud_assets.is_some()) {
                 Some(c) => {
                     let u = crate::clouds::uniforms(&c, g.origin(), job.width, job.height, vfov);
-                    g.clouds.frame(&dev, &q, Some((&u, c.shadow_map_size.max(1))), 8);
+                    g.clouds.frame(&dev, &q, Some((&u, c.shadow_map_size.max(1))), 32);
                     let _ = dev.poll(wgpu::PollType::Wait);
                     log(&status, format!("frame {f}: cloud shadow maps {:.1}s", ts.elapsed().as_secs_f64()));
                 }
