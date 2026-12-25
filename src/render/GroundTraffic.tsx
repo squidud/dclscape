@@ -1137,11 +1137,15 @@ export const GroundTraffic: FC = () => {
       const k = shadowK * sunVis * fade
       if (k > 0.02 && shadows.nSun < 6000) {
         const L = Math.min(40, hgt / sunHz) // shadow length of the roof edge
+        // The footprint swept along the shadow (sx, sy), as a slanted decal: one side the car's length, the other its
+        // width, and the shadow added to the side it leaves the car from (t: how much it leaves over the ends). Widened
+        // along the car's axes instead, or boxed in along the sun's, a diagonal sun made dark squares of it.
         const sx = -sunHx / sunHLen * L, sy = -sunHy / sunHLen * L
         const sf = sx * ux + sy * uy, sr = sx * rx + sy * ry
-        const ccx = cx0 + sx / 2, ccy = cy0 + sy / 2
-        const lenS = len + Math.abs(sf) * 0.85, widS = wid + Math.abs(sr) * 0.85
-        _shadowMatrix.set(ux * lenS, rx * widS, 0, ccx, uy * lenS, ry * widS, 0, ccy, 0, 0, 1, cz0, 0, 0, 0, 1)
+        const ends = (wid * sf) ** 2, sides = (len * sr) ** 2, t = ends / (ends + sides || 1)
+        const tf = t * Math.sign(sf), tr = (1 - t) * Math.sign(sr)
+        const lenS = len + 0.4, widS = wid + 0.4
+        _shadowMatrix.set(ux * lenS + sx * tf, rx * widS + sx * tr, 0, cx0 + sx / 2, uy * lenS + sy * tf, ry * widS + sy * tr, 0, cy0 + sy / 2, 0, 0, 1, cz0, 0, 0, 0, 1)
         shadows.sun.setMatrixAt(shadows.nSun, _shadowMatrix)
         shadows.sun.setColorAt(shadows.nSun, _lampC.setRGB(0.78 * k, 0, 0))
         shadows.nSun++
