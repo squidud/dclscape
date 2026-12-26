@@ -14,7 +14,6 @@ The one shared to-do list for every agent on this repo. Read it before you start
 ## Open
 
 - [ ] 4-hour limit: a real render past Google's 4-hour map session (`MapLost`, exit code 4, new session at the same frame) is still to be run to the end. It takes the graphics card for about 4.5 hours: start it only when the user says so.
-- [ ] Website (dcscape-site): new pictures of the photo search and of headlights on the road are made and shown to the user; publish on their OK.
 - [ ] Next release: 3D scans are gone, so dcscape-site/studio/index.html must stop naming Gaussian splats with it.
 - [ ] Mac (built, not verified): shortcut labels with Mac signs (lib/keys.ts), Cmd+click to focus, and room for the graphics share before each frame (`make_room`, engine.rs). A 4K night skyline drew in up to 169 pieces, 30 s a frame, before.
 - [ ] Long term (decided 2026-12-09): one native renderer for preview and export, embedded under the Tauri webview.
