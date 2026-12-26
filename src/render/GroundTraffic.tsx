@@ -14,7 +14,7 @@ import type { SkyLightProbe, SunDirectionalLight } from '@takram/three-atmospher
 import { useEffect, useMemo, useRef, type FC } from 'react'
 import {
   BoxGeometry, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DataTexture, DoubleSide, EquirectangularReflectionMapping, Float32BufferAttribute,
-  FloatType, Frustum, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PMREMGenerator,
+  FloatType, Group, InstancedBufferAttribute, InstancedMesh, Matrix4, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, PMREMGenerator,
   PlaneGeometry, RGBAFormat, Raycaster, ShaderChunk, Sphere, Vector3, WebGLRenderTarget, type LightProbe, type PerspectiveCamera,
 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -30,6 +30,7 @@ import {
   PAINTS, R_EARTH, RADIUS, RAILCARS, VEHICLES, fetchNetwork, storedNetwork, filterHeights, laneTau, networkKey, pathPoint, railTrains, routePoint,
   type Network, type OsmError, type OsmErrorKind, type Path, type TrainState,
 } from '../sim/ground'
+import { roadShows, setPicture, shows } from './inPicture'
 import { lightVisibilityM } from './PrecipPass'
 import { MAX_LIGHTS, skyTraffic } from './SkyTrafficPass'
 import { addBeam, headlights } from './HeadlightPass'
@@ -575,13 +576,6 @@ export function buildEnv(probe: LightProbe, sunColor: Color, up: Vector3, data: 
 const _m = new Matrix4(), _s = new Matrix4(), _f = new Vector3(), _r = new Vector3(), _u = new Vector3(), _v = new Vector3(), _w = new Vector3()
 // group-local -> clip space, this frame: an export waits only for vehicles it will show
 const _clip = new Matrix4(), _cv = new Vector3()
-const _view = new Frustum(), _reach = new Sphere()
-/** Whether the light of a vehicle at p can fall inside the picture (with room for the lens's distortion). */
-const lightShows = (p: { x: number; y: number; z: number }, reach: number, dist: number): boolean => {
-  _reach.center.set(p.x, p.y, p.z)
-  _reach.radius = reach + 0.1 * dist
-  return _view.intersectsSphere(_reach)
-}
 const inFrame = (p: { x: number; y: number; z: number }): boolean => {
   _cv.set(p.x, p.y, p.z).applyMatrix4(_clip)
   return _cv.z > -1 && _cv.z < 1 && Math.abs(_cv.x) < 1.15 && Math.abs(_cv.y) < 1.15
@@ -1157,7 +1151,7 @@ export const GroundTraffic: FC = () => {
     let carsDrawn = 0
     let unplaced = 0
     _clip.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).multiply(group.matrixWorld)
-    _view.setFromProjectionMatrix(_clip)
+    setPicture(_clip)
     const LH = CD_TO_UNITS
     if (dCars > 0.001) {
       const dens = Math.pow(dCars, 1.2)
@@ -1176,7 +1170,7 @@ export const GroundTraffic: FC = () => {
       // more cars on the way: look again next frame even if nothing else changes
       if (trafficPending(n)) placed.current.key = []
       if (J != null) for (const road of J.order) {
-        if (road.maxX < camX - VIEW_ROAD || road.minX > camX + VIEW_ROAD || road.maxY < camY - VIEW_ROAD || road.minY > camY + VIEW_ROAD) continue
+        if (road.maxX < camX - VIEW_ROAD || road.minX > camX + VIEW_ROAD || road.maxY < camY - VIEW_ROAD || road.minY > camY + VIEW_ROAD || !roadShows(road, camX, camY, camZ)) continue
         const presence = dens * road.weight
         const motor = road.cls === 'motorway' || road.cls === 'trunk'
         const jam = motor ? 1 - 0.55 * Math.pow(dCars, 2.5) : 1 - 0.3 * Math.pow(dCars, 2)
@@ -1227,7 +1221,7 @@ export const GroundTraffic: FC = () => {
             const frontSampled = turn != null ? turnPoint(turn, sig + half, pA) : pathPoint(road, aF, lane.dir, lane.offset, pA)
             const dx = pA.x - camX, dy = pA.y - camY
             const d2 = dx * dx + dy * dy
-            if (d2 > VIEW_ROAD * VIEW_ROAD) continue
+            if (d2 > VIEW_ROAD * VIEW_ROAD || !shows(pA, 60, Math.sqrt(d2))) continue
             const rearSampled = turn != null ? turnPoint(turn, sig - half, pB) : pathPoint(road, aR, lane.dir, lane.offset, pB)
             // no measured road surface here yet: hide the car rather than float it
             // on a guessed height (exports wait for these, see groundStatus.unplaced)
@@ -1247,7 +1241,7 @@ export const GroundTraffic: FC = () => {
             if (!putFleet(fl, _m, col, sunVis, (pA.sky + pB.sky) / 2, dist < NEAR_CAR, headLum, tailLum, 1)) continue
             carsDrawn++
             castShadows(_m, fl.length, fl.width, fl.height, sunVis, dist)
-            if (lightsOn && dist < 2500 && lightShows(pA, 45, dist)) {
+            if (lightsOn && dist < 2500 && shows(pA, 45, dist)) {
               const k = Math.min(1, (2500 - dist) / 500)
               addBeam(_m, vt.width / 2 - 0.25, ty >= 5 ? 1.0 : 0.72, vt.len / 2 + 0.08, Math.max(0.5, Math.min(turn != null ? 16 : 35, _laneGap[ci])), k, (braking ? 66 : 6) * k)
             }
@@ -1297,7 +1291,7 @@ export const GroundTraffic: FC = () => {
         const rearSampled = routePoint(route, uR, 0, pB)
         const dx = pA.x - camX, dy = pA.y - camY
         const d2 = dx * dx + dy * dy
-        if (d2 > VIEW_RAIL * VIEW_RAIL) continue
+        if (d2 > VIEW_RAIL * VIEW_RAIL || !shows(pA, 90, Math.sqrt(d2))) continue
         if (runtime.tiles && !(frontSampled && rearSampled)) { if (inFrame(pA)) unplaced++; continue }
         const dist = Math.sqrt(d2)
         const flip = c.flip[j] === 1
@@ -1314,7 +1308,7 @@ export const GroundTraffic: FC = () => {
         castShadows(_m, fl.length, fl.width, fl.height, sunVis, dist)
         if (flip) placeBetween(pA, pB, curv, _m)
         // a train's headlights are several times a car's; its tail lamps are at the end of the last car
-        if (lightsOn && (j === 0 || j === last) && dist < 4000 && lightShows(pA, 90, dist)) {
+        if (lightsOn && (j === 0 || j === last) && dist < 4000 && shows(pA, 90, dist)) {
           const k = Math.min(1, (4000 - dist) / 1000)
           addBeam(_m, 0.85, 1.2, len / 2 + 0.1, 60, j === 0 ? 3 * k : 0, j === last ? 40 * k : 0)
         }

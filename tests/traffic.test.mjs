@@ -1,6 +1,7 @@
 // Cars must be the same in the preview, in an export and after any jump in time, and working them out must never hang.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { Matrix4, PerspectiveCamera, Vector3 } from 'three'
 import { app } from './app.mjs'
 
 const LON = -87.63, LAT = 41.88, STEP = 140, N = 7, DEG = Math.PI / 180, R = 6378137
@@ -55,6 +56,28 @@ test('cars stay on their roads and move', () => {
   const n = net(5), a = cars(n, 5, .7, 3650)
   for (const c of a) assert.ok(Number.isFinite(c.s) && (c.turning || c.s > -60 && c.s < c.len + 60), `lane ${c.lane}: ${c.s} of ${c.len}`)
   assert.notEqual(text(cars(n, 5, .7, 3652)), text(a))
+})
+
+test('no car in the picture is left out', () => {
+  const n = net(6), at = [], cam = new PerspectiveCamera(), toClip = new Matrix4(), p = new Vector3()
+  for (const r of n.roads) for (let i = 0; i < r.h.length; i++) r.h[i] = 20 * Math.sin(r.x[i] / 200)
+  for (const road of n.roads) for (const l of road.lanes) for (let s = 2; s < road.len; s += 25) { const c = {}; app.pathPoint(road, s, l.dir, l.offset, c); at.push([road, c]) }
+  let kept = 0, all = 0
+  for (let k = 0; k < 120; k++) {
+    const turn = k * 2.4, tilt = -(k % 7) / 7 * 1.5
+    cam.fov = 8 + k % 11 * 9; cam.aspect = k % 3 === 0 ? .56 : 2.39; cam.near = 1; cam.far = 1e6; cam.updateProjectionMatrix()
+    cam.position.set(600 * Math.sin(k), 600 * Math.cos(1.7 * k), 25 + k * 3); cam.up.set(0, 0, 1)
+    cam.lookAt(cam.position.x + Math.cos(turn) * Math.cos(tilt), cam.position.y + Math.sin(turn) * Math.cos(tilt), cam.position.z + Math.sin(tilt)); cam.updateMatrixWorld()
+    app.setPicture(toClip.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse))
+    const { x, y, z } = cam.position
+    for (const [road, c] of at) {
+      const keep = app.roadShows(road, x, y, z) && app.shows(c, 60, Math.hypot(c.x - x, c.y - y))
+      all++; kept += keep
+      // the car's own place, and the far end of a long shadow
+      for (const [dx, dy] of [[0, 0], [45, 0], [0, 45], [-45, 0], [0, -45]]) { p.set(c.x + dx, c.y + dy, c.z).applyMatrix4(toClip); assert.ok(keep || Math.abs(p.x) > 1 || Math.abs(p.y) > 1 || Math.abs(p.z) > 1, `camera ${k}`) }
+    }
+  }
+  assert.ok(kept < all * .6, `${kept} of ${all} kept`)
 })
 
 test('no traffic, no cars', () => assert.equal(cars(net(1), 1, 0, 3700).length, 0))
