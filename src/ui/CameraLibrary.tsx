@@ -10,6 +10,7 @@ import { getState, useStore } from '../state/store'
 import { GearStage, TRADEMARKS } from './GearStage'
 import { CameraThumb, buildCameraModel, cameraView } from './LensModel'
 import { Chips, CloseButton, Section } from './controls'
+import { useWindowKeys } from './keyboard'
 
 /** switches the project to a camera, with its usual lens, mount and own colour */
 export function mountBody(id: string): void {
@@ -38,6 +39,7 @@ export const CameraLibrary: FC = () => {
   const model = useMemo(() => buildCameraModel(body), [body])
   const list = BODIES.filter(b => (b.legacy !== true || b.id === bodyId) && (filter === 'all' || group(b) === filter))
   const use = (id: string): void => { mountBody(id); setUI({ cameraLibrary: false, status: `Now shooting on ${getBody(id).name}` }) }
+  const win = useWindowKeys(() => setUI({ cameraLibrary: false }))
   const facts: [string, string][] = [
     ['Sensor', `${body.sensorWidth} × ${body.sensorHeight} mm`],
     ['Dynamic range', `${body.dynamicRange} stops${from(body.drBy)}`],
@@ -48,7 +50,7 @@ export const CameraLibrary: FC = () => {
   ]
   return (
     <div className="modal-bg" onPointerDown={e => { if (e.target === e.currentTarget) setUI({ cameraLibrary: false }) }}>
-      <div className="modal lens-editor" role="dialog" aria-modal="true" aria-label="Camera library">
+      <div className="modal lens-editor" ref={win} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Camera library">
         <header>
           <h2>Camera Library</h2>
           <div className="spacer" />

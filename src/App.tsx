@@ -100,7 +100,7 @@ const App: FC = () => {
         (e.target instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button', 'color'].includes(e.target.type)))
       if (mod && !typing && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.target as HTMLElement).blur?.(); if (e.shiftKey) st.redo(); else st.undo(); return }
       if (mod && !typing && e.key.toLowerCase() === 'y') { e.preventDefault(); (e.target as HTMLElement).blur?.(); st.redo(); return }
-      if (gear) { if (e.key === 'Escape' && document.querySelector('.ctx-menu') == null) st.setUI({ lensEditor: false, cameraLibrary: false }); return }
+      if (gear) return
       if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]') != null) return
       // Ctrl+A: every keyframe of the shot (dopesheet, curves and flight path share the selection)
       if (mod && e.key.toLowerCase() === 'a') {

@@ -7,6 +7,7 @@ import { getState, useStore } from '../state/store'
 import { RenderQueue } from './RenderQueue'
 import { kbd } from '../lib/keys'
 import { CloseButton } from './controls'
+import { useWindowKeys } from './keyboard'
 
 interface Props {
   onClose: () => void
@@ -27,10 +28,11 @@ export const ProjectsDialog: FC<Props> = ({ onClose, onNew, onOpen, onSave, onSa
   const [queueRunning, setQueueRunning] = useState(false)
   const locked = rendererLocked || queueRunning
   const [removing, setRemoving] = useState<string | null>(null)
+  const win = useWindowKeys(queueRunning ? undefined : onClose)
   const production = currentProduction()
   return (
     <div className="modal-bg">
-      <div className="modal export" role="dialog" aria-modal="true" aria-label="Project and shots">
+      <div className="modal export" ref={win} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Project and shots">
         <header><h2>Project & Shots</h2><div className="spacer" /><CloseButton disabled={queueRunning} onClose={onClose} /></header>
         <div className="export-body">
           <div className="btn-row">

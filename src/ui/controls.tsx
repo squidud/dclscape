@@ -178,10 +178,6 @@ export const Segmented: FC<{ value: string; options: { value: string; label: str
   </div>
 )
 
-/** makes a clickable row reachable with the keyboard: Tab to it, Enter to press it */
-export const pressable = (press: () => void): { role: 'button'; tabIndex: 0; onClick: () => void; onKeyDown: (e: React.KeyboardEvent) => void } =>
-  ({ role: 'button', tabIndex: 0, onClick: press, onKeyDown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) press() } })
-
 export const Toggle: FC<{ value: boolean; onChange: (v: boolean) => void; label?: string }> = ({ value, onChange, label }) => (
   <button role="switch" aria-checked={value} className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)}>
     <span className="knob" />{label != null && <span>{label}</span>}

@@ -7,7 +7,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Circle, Diamond, Maximize2, Min
 import { useEffect, useMemo, useRef, useState, type FC } from 'react'
 
 import { beginGesture, getState, useStore } from '../state/store'
-import { pressable } from './controls'
+import { pressable } from './keyboard'
 import { PARAMS, PARAM_MAP, dragHandle, evaluateTrack, formatTimecode, joinHandles, segmentHandles, type Interp, type Keyframe } from '../lib/timeline'
 import { cameraKeyTimes, jumpToKey, keyCameraPose } from './RightPanel'
 import { runtime } from '../state/runtime'

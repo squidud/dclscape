@@ -1,13 +1,14 @@
 // App Settings (Ctrl+,): per-machine preferences, separate from the project.
 
 import { Eye, EyeOff, RotateCcw } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type FC, type ReactNode } from 'react'
+import { useId, useState, type FC, type ReactNode } from 'react'
 
 import { DEFAULT_SETTINGS, applyUiScale, useSettings, type AppSettings } from '../state/settings'
 import { getState, useStore } from '../state/store'
 import { FRAME_RATES, RESOLUTIONS } from '../lib/bodies'
 import { isTauri } from '../lib/native'
 import { CloseButton, Segmented, Toggle } from './controls'
+import { useWindowKeys } from './keyboard'
 
 const Field: FC<{ label: string; children: ReactNode; title?: string }> = ({ label, children, title }) => {
   const id = useId()
@@ -33,25 +34,14 @@ const SecretField: FC<{ value: string; placeholder: string; onApply: (v: string)
 export const SettingsDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
   const s = useSettings()
   const source = useStore(st => st.project.source)
-  const ref = useRef<HTMLDivElement>(null)
+  const ref = useWindowKeys(onClose)
   const set = (patch: Partial<AppSettings>): void => s.setSettings(patch)
   // keys live on the project source (Save strips them); not an undo step
   const setSource = (patch: Partial<typeof source>): void => getState().set(p => ({ source: { ...p.source, ...patch } }), false)
 
-  const closeRef = useRef(onClose)
-  useEffect(() => { closeRef.current = onClose })
-  useEffect(() => {
-    ref.current?.focus()
-    // Esc closes even when focus has fallen back to the page
-    const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape' && document.querySelector('.ctx-menu, .modal.confirm') == null) { e.stopPropagation(); closeRef.current() } }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
-
   return (
     <div className="modal-bg" onPointerDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className="modal settings" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Settings"
->
+      <div className="modal settings" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Settings">
         <header><h2>Settings</h2><div className="spacer" /><CloseButton onClose={onClose} /></header>
         <div className="settings-body">
           <section>

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FC, type ReactNode } from 'react'
+import { useState, type FC, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, X } from 'lucide-react'
 import { kbd } from '../lib/keys'
+import { useWindowKeys } from './keyboard'
 
 // The welcome walkthrough: five cards, each with a schematic of the real
 // workspace with the area it talks about lit up, what that area is for, and
@@ -89,19 +90,13 @@ const Schematic: FC<{ areas: Area[]; labels: Partial<Record<Area, string>> }> = 
 
 export const Onboarding: FC<{ onClose: () => void; onTutorial: () => void }> = ({ onClose, onTutorial }) => {
   const [index, setIndex] = useState(0)
-  const modal = useRef<HTMLDivElement>(null)
+  const modal = useWindowKeys(onClose)
   const step = steps[index]
   const last = index === steps.length - 1
-  useEffect(() => {
-    const prev = document.activeElement
-    modal.current?.focus()
-    return () => { if (prev instanceof HTMLElement) prev.focus() }
-  }, [])
   return (
     <div className="tour-backdrop">
       <div className="tour" ref={modal} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="tour-title"
         onKeyDown={event => {
-          if (event.key === 'Escape') { event.stopPropagation(); onClose() }
           if (event.key === 'ArrowRight') setIndex(i => Math.min(steps.length - 1, i + 1))
           if (event.key === 'ArrowLeft') setIndex(i => Math.max(0, i - 1))
           if (event.key === 'Tab' && modal.current) {

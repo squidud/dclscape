@@ -5,6 +5,7 @@ import { LENS_PRESETS, getLens, hexToRgb, type LensSpec } from '../lib/lenses'
 import { GearStage, TRADEMARKS } from './GearStage'
 import { buildLensModel, LensThumb } from './LensModel'
 import { Chips, CloseButton, Row, Section, Select, Slider, Toggle } from './controls'
+import { useWindowKeys } from './keyboard'
 
 // 2D preview of the bokeh shape and a sun flare, drawn from the same params.
 const OpticsPreview: FC<{ spec: LensSpec; tstop: number }> = ({ spec, tstop }) => {
@@ -152,6 +153,7 @@ export const LensEditor: FC = () => {
     set(p => ({ customLenses: [...p.customLenses, copy] }))
     setSelectedId(copy.id)
   }
+  const win = useWindowKeys(() => setUI({ lensEditor: false }))
   const use = (): void => {
     set(p => ({ lensId: spec.id, values: { ...p.values, focal: Math.min(spec.focalMax, Math.max(spec.focalMin, p.values.focal)), tstop: Math.max(spec.tStopMin, Math.min(spec.tStopMax, p.values.tstop)) } }))
     setUI({ lensEditor: false, status: `Mounted ${spec.name}` })
@@ -159,7 +161,7 @@ export const LensEditor: FC = () => {
 
   return (
     <div className="modal-bg" onPointerDown={e => { if (e.target === e.currentTarget) setUI({ lensEditor: false }) }}>
-      <div className="modal lens-editor" role="dialog" aria-modal="true" aria-label="Lens editor">
+      <div className="modal lens-editor" ref={win} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Lens editor">
         <header>
           <h2>Lens Library & Editor</h2>
           <div className="spacer" />

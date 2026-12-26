@@ -390,7 +390,8 @@ button.danger-fill { background: var(--danger); border-color: var(--danger); col
 button.danger-fill:hover { filter: brightness(1.08); }
 
 /* settings (SettingsDialog.tsx) */
-.modal.settings { width: 520px; outline: none; }
+.modal:focus, .tour:focus { outline: none; }
+.modal.settings { width: 520px; }
 .settings-body { overflow-y: auto; padding: 4px 18px 10px; }
 .settings-body section { padding: 12px 0 8px; }
 .settings-body section + section { border-top: 1px solid var(--line); }
