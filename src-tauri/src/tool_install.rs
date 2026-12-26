@@ -128,9 +128,10 @@ fn download(ctx: &Ctx, tool: &str, url: &str, dest: &Path) -> Result<(), String>
     let total = remote_size(url);
     let part = dest.with_extension("part");
     let _ = fs::remove_file(&part);
+    // -sS: errors only. Its progress lines would fill the pipe on a slow line, and it would wait for good
     let mut child = hidden(
         Command::new(system_tool("curl"))
-            .args(["-fL", "--retry", "3", "--connect-timeout", "30", "-o"])
+            .args(["-fsSL", "--retry", "3", "--connect-timeout", "30", "-o"])
             .arg(&part)
             .arg(url)
             .stdout(Stdio::null())

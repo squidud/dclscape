@@ -26,13 +26,18 @@ pub async fn encode_prores(frames_dir: PathBuf, pattern: String, start: u32, fps
         .map_err(|e| e.to_string())?
 }
 
+/// The frames as FFmpeg wants them: a "%" in the folder's own name is written twice, or it is taken for a number's place.
+fn sequence(frames_dir: &std::path::Path, pattern: &str) -> PathBuf {
+    PathBuf::from(frames_dir.to_string_lossy().replace('%', "%%")).join(pattern)
+}
+
 pub(crate) fn encode(frames_dir: &std::path::Path, pattern: &str, start: u32, fps: f64, out: &std::path::Path, alpha: bool, rec709: bool) -> Result<(), String> {
     let ffmpeg = locate_tool("ffmpeg").ok_or("MOV export needs FFmpeg, and it isn't installed.")?;
     let mut cmd = Command::new(ffmpeg);
     cmd.arg("-y").arg("-hide_banner").arg("-loglevel").arg("error")
         .arg("-framerate").arg(format!("{fps}"))
         .arg("-start_number").arg(start.to_string())
-        .arg("-i").arg(frames_dir.join(pattern))
+        .arg("-i").arg(sequence(frames_dir, pattern))
         .arg("-c:v").arg("prores_ks")
         .arg("-vendor").arg("apl0");
     if alpha {
@@ -70,7 +75,7 @@ mod tests {
     #[test]
     fn encodes_both_profiles() {
         if locate_tool("ffmpeg").is_none() { return; }
-        let base = std::env::temp_dir().join(format!("dcl_prores_test_{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("dcl_prores 100% test_{}", std::process::id()));
         for (alpha, name) in [(false, "pic"), (true, "labels")] {
             let dir = base.join(format!("{name}_frames"));
             fs::create_dir_all(&dir).unwrap();
