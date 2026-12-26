@@ -4,11 +4,11 @@
 // view), retimed, deleted, and their interpolation changed.
 
 import { ChevronDown, ChevronLeft, ChevronRight, Circle, Diamond, Maximize2, Minus, Pause, Play, Plus, Repeat, SkipBack, SkipForward, StepBack, StepForward, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type FC } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type FC, type RefObject } from 'react'
 
 import { beginGesture, getState, useStore } from '../state/store'
 import { pressable } from './keyboard'
-import { PARAMS, PARAM_MAP, dragHandle, evaluateTrack, formatTimecode, joinHandles, segmentHandles, type Interp, type Keyframe } from '../lib/timeline'
+import { PARAMS, PARAM_MAP, dragHandle, evaluateTrack, formatTimecode, inRange, joinHandles, moments, segmentHandles, type Interp, type Keyframe, type Tracks } from '../lib/timeline'
 import { cameraKeyTimes, jumpToKey, keyCameraPose } from './RightPanel'
 import { runtime } from '../state/runtime'
 import { FlightPath } from './FlightPath'
@@ -24,6 +24,44 @@ const INTERPS: { value: Interp; label: string }[] = [
   { value: 'easeIn', label: 'Ease In' }, { value: 'easeOut', label: 'Ease Out' }, { value: 'hold', label: 'Hold' },
   { value: 'bezier', label: 'Curve Handles' },
 ]
+
+/** what the marks on the rows do; a recorded flight has thousands, so they are only drawn anew when they changed */
+interface Act { grab: (e: React.PointerEvent, refs: string[], param?: string) => void; column: (t: number) => string[] }
+/** `a`: the time at the left edge, `scale`: pixels per second */
+interface RowProps { picked: Set<string>; a: number; scale: number; act: RefObject<Act> }
+
+const goTo = (t: number): void => getState().setUI({ time: t, playing: false })
+
+/** one mark: everything keyed at that moment on these tracks */
+const Moment = memo<{ t: number; left: number; refs: string; name: string; state: string; act: RefObject<Act> }>(({ t, left, refs, name, state, act }) => {
+  const list = refs.split(',')
+  return <i className={`sum ${state}`} style={{ left }} title={`${name}${list.length} keys @ ${t.toFixed(2)}s`} onPointerDown={e => act.current.grab(e, list)} onContextMenu={e => keyMenu(e, list)} onDoubleClick={() => goTo(t)} />
+})
+const Moments = memo<RowProps & { tracks: Tracks; params: string; name: string; eps: number }>(({ tracks, params, name, eps, picked, a, scale, act }) =>
+  useMemo(() => moments(tracks, params.split(','), eps), [tracks, params, eps]).map(({ t, refs }) => {
+    const n = picked.size === 0 ? 0 : refs.filter(r => picked.has(r)).length
+    return <Moment key={t} t={t} left={(t - a) * scale} refs={refs.join()} name={name} state={n === 0 ? '' : n === refs.length ? 'sel' : 'part'} act={act} />
+  }))
+
+const Key = memo<{ param: string; k: Keyframe; on: boolean; left: number; act: RefObject<Act> }>(({ param, k, on, left, act }) => {
+  const ref = `${param}:${k.id}`, { label, color } = PARAM_MAP[param]
+  return <b className={`key ${k.interp} ${on ? 'sel' : ''}`} style={{ left, borderColor: color }} title={`${label} ${k.v.toFixed(3)} @ ${k.t.toFixed(2)}s (${k.interp}) · Alt+click: whole column`} onPointerDown={e => act.current.grab(e, e.altKey ? act.current.column(k.t) : [ref], param)} onContextMenu={e => keyMenu(e, [ref], { param })} onDoubleClick={() => goTo(k.t)} />
+})
+const Span = memo<{ interp: Interp; left: number; width: number; color: string }>(({ interp, left, width, color }) => <i className={`seg ${interp}`} style={{ left, width, background: color }} />)
+const Keys = memo<RowProps & { param: string; keys: Keyframe[] }>(({ param, keys, picked, a, scale, act }) => <>
+  {keys.slice(1).map((k, i) => <Span key={keys[i].id} interp={keys[i].interp} left={(keys[i].t - a) * scale} width={(k.t - keys[i].t) * scale} color={PARAM_MAP[param].color} />)}
+  {keys.map(k => <Key key={k.id} param={param} k={k} on={picked.has(`${param}:${k.id}`)} left={(k.t - a) * scale} act={act} />)}
+</>)
+
+/** The selected key's value, to type. It follows while that is within the setting's range; the rest is settled on leaving. */
+const KeyValue: FC<{ param: string; k: Keyframe }> = ({ param, k }) => {
+  const [text, setText] = useState<string | null>(null)
+  const put = (v: number): void => { if (Number.isFinite(v)) getState().setKey(param, k.id, { v }) }
+  return <input className="keyval" type="number" step="any" aria-label="Value" value={text ?? Number(k.v.toFixed(6))} onFocus={() => beginGesture('focusout')}
+    onChange={e => { const v = e.target.valueAsNumber; setText(e.target.value); if (inRange(param, v) === v) put(v) }}
+    onBlur={e => { if (text != null) put(e.target.valueAsNumber); setText(null) }}
+    onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+}
 
 function useWidth(ref: React.RefObject<HTMLElement | null>): number {
   const [w, setW] = useState(600)
@@ -329,11 +367,6 @@ export const Timeline: FC = () => {
   /** every key (as "param:id") on the given params at moment t */
   const keysAt = (params: string[], t: number): string[] =>
     params.flatMap(pid => (tracks[pid] ?? []).filter(k => Math.abs(k.t - t) < eps).map(k => `${pid}:${k.id}`))
-  const timesOf = (params: string[]): number[] => {
-    const ts: number[] = []
-    params.forEach(pid => tracks[pid]?.forEach(k => { if (!ts.some(q => Math.abs(q - k.t) < eps)) ts.push(k.t) }))
-    return ts
-  }
 
   /** select `refs` (Blender rules: shift toggles, click on an unselected item replaces) then drag them in time */
   const grab = (e: React.PointerEvent, refs: string[], param?: string): void => {
@@ -366,10 +399,9 @@ export const Timeline: FC = () => {
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
   }
-  const sumClass = (refs: string[]): string => {
-    const n = refs.filter(r => ui.selectedKeys.includes(r)).length
-    return n === 0 ? '' : n === refs.length ? 'sel' : 'part'
-  }
+  const picked = useMemo(() => new Set(ui.selectedKeys), [ui.selectedKeys])
+  const act = useRef<Act>(null!)
+  act.current = { grab, column: t => keysAt(animated.map(p => p.id), t) }
 
   // rows (for marquee hit-testing): y offsets inside .tracks content
   const rows: { params: string[]; y: number }[] = []
@@ -458,10 +490,7 @@ export const Timeline: FC = () => {
             {INTERPS.map(i => <option key={i.value} value={i.value}>{i.label}</option>)}
           </select>
           {selectedKey != null && ui.selectedKeys.length === 1 && (
-            <input
-              className="keyval" type="number" step="any" aria-label="Value" value={Number(selectedKey.v.toFixed(6))} onFocus={() => beginGesture('focusout')}
-              onChange={e => { const [p, id] = selectedRef!.split(':'); getState().setKey(p, id, { v: parseFloat(e.target.value) || 0 }) }}
-            />
+            <KeyValue key={selectedRef} param={selectedRef!.split(':')[0]} k={selectedKey} />
           )}
           <button className="danger" onClick={() => getState().removeKeys(ui.selectedKeys)}>Delete</button>
         </div>
@@ -481,10 +510,7 @@ export const Timeline: FC = () => {
             <div className="row summary-row">
               <div className="label" style={{ width: LABEL_W }} title="Every key in the shot. Drag a diamond to move everything keyed at that moment."><Diamond size={10} fill="currentColor" /> Summary</div>
               <div className="lane" style={{ width }} onContextMenu={e => laneAt(e)}>
-                {timesOf(animated.map(p => p.id)).map(t => {
-                  const refs = keysAt(animated.map(p => p.id), t)
-                  return <i key={t} className={`sum ${sumClass(refs)}`} style={{ left: x(t) }} title={`${refs.length} keys @ ${t.toFixed(2)}s`} onPointerDown={e => grab(e, refs)} onContextMenu={e => keyMenu(e, refs)} onDoubleClick={() => setUI({ time: t, playing: false })} />
-                })}
+                <Moments tracks={tracks} params={animated.map(p => p.id).join()} name="" eps={eps} picked={picked} a={view.a} scale={width / view.span} act={act} />
               </div>
             </div>
           )}
@@ -495,10 +521,7 @@ export const Timeline: FC = () => {
               <div className="row group-row">
                 <div className="label" style={{ width: LABEL_W }} aria-expanded={collapsed[g] !== true} {...pressable(() => setCollapsed(c => ({ ...c, [g]: !(c[g] ?? false) })))}>{collapsed[g] === true ? <ChevronRight size={12} /> : <ChevronDown size={12} />} {g}</div>
                 <div className="lane" style={{ width }} onContextMenu={e => laneAt(e)}>
-                  {timesOf(gp).map(t => {
-                    const refs = keysAt(gp, t)
-                    return <i key={t} className={`sum ${sumClass(refs)}`} style={{ left: x(t) }} title={`${g}: ${refs.length} keys @ ${t.toFixed(2)}s`} onPointerDown={e => grab(e, refs)} onContextMenu={e => keyMenu(e, refs)} onDoubleClick={() => setUI({ time: t, playing: false })} />
-                  })}
+                  <Moments tracks={tracks} params={gp.join()} name={`${g}: `} eps={eps} picked={picked} a={view.a} scale={width / view.span} act={act} />
                 </div>
               </div>
               {collapsed[g] !== true && animated.filter(p => p.group === g).map(p => (
@@ -508,14 +531,7 @@ export const Timeline: FC = () => {
                     <button className="x" title="Clear track" aria-label="Clear track" onClick={e => { e.stopPropagation(); getState().clearTrack(p.id) }}><X size={12} /></button>
                   </div>
                   <div className="lane" style={{ width }} onContextMenu={e => laneAt(e, p.id)}>
-                    {tracks[p.id].map((k, i) => {
-                      const next = tracks[p.id][i + 1]
-                      return next != null ? <i key={`seg${k.id}`} className={`seg ${k.interp}`} style={{ left: x(k.t), width: x(next.t) - x(k.t), background: p.color }} /> : null
-                    })}
-                    {tracks[p.id].map(k => {
-                      const ref = `${p.id}:${k.id}`
-                      return <b key={k.id} className={`key ${k.interp} ${ui.selectedKeys.includes(ref) ? 'sel' : ''}`} style={{ left: x(k.t), borderColor: p.color }} title={`${p.label} ${k.v.toFixed(3)} @ ${k.t.toFixed(2)}s (${k.interp}) · Alt+click: whole column`} onPointerDown={e => grab(e, e.altKey ? keysAt(animated.map(p => p.id), k.t) : [ref], p.id)} onContextMenu={e => keyMenu(e, [ref], { param: p.id })} onDoubleClick={() => setUI({ time: k.t, playing: false })} />
-                    })}
+                    <Keys param={p.id} keys={tracks[p.id]} picked={picked} a={view.a} scale={width / view.span} act={act} />
                   </div>
                 </div>
               ))}

@@ -78,7 +78,7 @@ export const Slider: FC<{
 }> = ({ value, min, max, step = 0.01, onChange, format, log = false, disabled = false, fine, reset, parse, label }) => {
   const toPos = (v: number): number => (max <= min ? 0 : log ? Math.log(v / min) / Math.log(max / min) : (v - min) / (max - min))
   const fromPos = (p: number): number => (log ? min * Math.pow(max / min, p) : min + p * (max - min))
-  const pos = Math.max(0, Math.min(1, toPos(value)))
+  const pos = toPos(Math.min(max, Math.max(min, value)))
   const drag = useRef<{ x: number; value: number } | null>(null)
   // double-click the value to type an exact number
   const [editing, setEditing] = useState(false)

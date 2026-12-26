@@ -36,7 +36,7 @@ function throttledStorage<S>(): PersistStorage<S> {
 
 import type { LensSpec } from '../lib/lenses'
 import type { Interp, Keyframe, ParamValues, Tracks } from '../lib/timeline'
-import { sortKeys, upsertKey, newKeyId, toHandles, placeKey, PARAM_MAP } from '../lib/timeline'
+import { inRange, sortKeys, upsertKey, newKeyId, toHandles, placeKey, PARAM_MAP } from '../lib/timeline'
 import { LOCATIONS } from '../lib/locations'
 import { LEGACY_SHAKE_TO_RIG } from '../sim/rigs'
 import type { ExportOptions } from '../render/exporter'
@@ -315,6 +315,9 @@ export function beginGesture(until: 'pointerup' | 'keyup' | 'focusout' = 'pointe
   else window.addEventListener(until, end, { signal: mine.signal, capture: true })
 }
 
+/** after an undo in the middle of a gesture, its next change is a step again: it would be lost otherwise */
+const again = (): void => { if (gesture === 'taken') gesture = 'open' }
+
 /** Everything `change` does is one undo step of its own. */
 export function oneStep(change: () => void): void {
   const was = gesture
@@ -359,11 +362,13 @@ export const useStore = create<Store>()(
         undo: () => {
           const { past, project, future } = get()
           if (past.length === 0) return
+          again()
           set({ project: past[past.length - 1], past: past.slice(0, -1), future: [project, ...future] })
         },
         redo: () => {
           const { past, project, future } = get()
           if (future.length === 0) return
+          again()
           set({ project: future[0], future: future.slice(1), past: [...past, project] })
         },
         addKey: (param, t, v, interp = 'smooth') => {
@@ -410,6 +415,7 @@ export const useStore = create<Store>()(
         },
         setKey: (param, keyId, patch) => {
           const p = get().project
+          if (patch.v != null) patch = { ...patch, v: inRange(param, patch.v) }
           commit({ ...p, tracks: { ...p.tracks, [param]: sortKeys((p.tracks[param] ?? []).map(k => (k.id === keyId ? { ...k, ...patch } : k))) } })
         },
         patchKeys: (refs, patch) => {

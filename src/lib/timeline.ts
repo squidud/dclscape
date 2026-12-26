@@ -84,6 +84,8 @@ export const PARAMS: ParamDef[] = [
 ]
 
 export const PARAM_MAP = Object.fromEntries(PARAMS.map(p => [p.id, p])) as Record<string, ParamDef>
+/** where the camera is may be beyond its sliders */
+const CAMERA = new Set<ParamGroup | undefined>(['Camera Path', 'Target'])
 
 export type Tracks = Record<string, Keyframe[]>
 export type ParamValues = Record<string, number>
@@ -317,11 +319,18 @@ export function integratedTime(tracks: Tracks, id: string, t: number, base: numb
   return acc
 }
 
+/** A value kept within its setting's range. Not angles, which turn on, nor the time of day: a night runs past midnight. */
+export function inRange(id: string, v: number): number {
+  const d = PARAM_MAP[id]
+  return d == null || d.angle === true || id === 'timeOfDay' ? v : Math.min(d.max, Math.max(d.min, v))
+}
+
 export function evaluateAll(tracks: Tracks, t: number, base: ParamValues): ParamValues {
   const out: ParamValues = { ...base }
   for (const [id, keys] of Object.entries(tracks)) {
     const v = evaluateTrack(keys, t, PARAM_MAP[id]?.angle === true)
-    if (v != null) out[id] = v
+    // (a curve with handles can swing past its keys: a focal length below zero has no picture)
+    if (v != null) out[id] = CAMERA.has(PARAM_MAP[id]?.group) ? v : inRange(id, v)
   }
   return out
 }
@@ -345,4 +354,16 @@ export function formatTimecode(t: number, fps: number): string {
   const s = Math.floor(total / f)
   const pad = (n: number): string => n.toString().padStart(2, '0')
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}:${pad(fr)}`
+}
+
+/** The keys of these tracks gathered by moment, in time: those closer than `eps` (s) count as one. Each as "param:id". */
+export function moments(tracks: Tracks, params: string[], eps: number): { t: number; refs: string[] }[] {
+  const all = params.flatMap(p => (tracks[p] ?? []).map(k => ({ t: k.t, ref: `${p}:${k.id}` }))).sort((a, b) => a.t - b.t)
+  const out: { t: number; refs: string[] }[] = []
+  for (const k of all) {
+    const last = out[out.length - 1]
+    if (last != null && k.t - last.t < eps) last.refs.push(k.ref)
+    else out.push({ t: k.t, refs: [k.ref] })
+  }
+  return out
 }

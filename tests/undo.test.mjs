@@ -35,3 +35,28 @@ test('changes made together are undone together, also in the middle of a drag', 
   s().undo(); assert.equal(s().project.focusMode, 'auto'); assert.notEqual(s().project.values.focus, 77)
   assert.equal(await steps(() => { app.beginGesture(); both(); s().set(() => ({ tint: .5 })); s().set(() => ({ tint: .6 })); return end('pointerup') }), 2)
 })
+
+test('undo in the middle of a drag: what the drag does after it can be undone too', async () => {
+  s().set(() => ({ grain: .4 }))
+  const was = s().past.length
+  app.beginGesture(); s().set(() => ({ grain: .8 })); s().set(() => ({ grain: .9 }))
+  s().undo(); assert.equal(s().project.grain, .4)
+  s().set(() => ({ grain: 1.4 })); s().set(() => ({ grain: 1.5 })); await end('pointerup')
+  assert.equal(s().past.length, was + 1)
+  s().undo(); assert.equal(s().project.grain, .4)
+  app.beginGesture(); s().redo(); s().set(() => ({ grain: .1 })); await end('pointerup')
+  s().undo(); assert.equal(s().project.grain, 1.5)
+})
+
+test('a keyframe stays within its setting, however it is moved', () => {
+  s().replaceTracks({}); s().addKey('focal', 1, 35); s().addKey('heading', 1, 350); s().addKey('timeOfDay', 1, 23)
+  const put = (p, v) => { s().setKey(p, s().project.tracks[p][0].id, { v }); return s().project.tracks[p][0].v }
+  assert.deepEqual([put('focal', -20), put('focal', 5000), put('focal', 50)], [1, 1200, 50])
+  assert.equal(put('heading', 700), 700, 'a camera may turn twice')
+  assert.equal(put('timeOfDay', 25.5), 25.5, 'a night runs past midnight')
+})
+
+test('a curve that swings past its keys stays within the setting too', () => {
+  const key = (t, v, more) => ({ id: `k${t}`, t, v, interp: 'bezier', ...more }), T = { focal: [key(0, 20, { ho: [.3, -400] }), key(2, 20, { hi: [-.3, -400] })], alt: [key(0, 30000), key(1, 30000)] }
+  for (let t = 0; t <= 2; t += .1) { const v = app.evaluateAll(T, t, { focal: 35 }); assert.ok(v.focal >= 1 && v.focal <= 20, `${v.focal}`); assert.ok(Math.abs(v.alt - 30000) < 1e-6) }
+})
