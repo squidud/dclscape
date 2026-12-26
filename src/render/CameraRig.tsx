@@ -452,13 +452,16 @@ export const CameraRig: FC = () => {
       const at = runtime.exportMode ? runtime.exportTime : ui.time
       const hours = (ui.playing || runtime.exportMode) && sun != null && sun.length > 1
         ? Math.abs((evaluateTrack(sun, at + 0.25) ?? 0) - (evaluateTrack(sun, at - 0.25) ?? 0)) / 0.5 : 0
-      const lapse = 1 + Math.min(hours * 24, 24)
+      const fast = Math.min(hours * 24, 24)
       // deadband only while the shot is moving; when paused it settles exactly,
       // which is what export frame 0 snaps to — so preview and render agree
-      const DEAD = ui.playing || flying ? 0.3 * Math.LN2 / lapse : 0
+      const DEAD = ui.playing || flying ? 0.3 * Math.LN2 / (1 + fast) : 0
       if (Math.abs(lm - aeTarget.current) > DEAD || aeTarget.current === -Infinity) aeTarget.current = lm
       const cur = Math.log(smoothLum.current)
       const err = aeTarget.current - cur
+      // only a real change of light is caught fast: small errors keep the calm glide, or twinkling lights would flicker the picture
+      const big = Math.min(Math.abs(err) / (1.5 * Math.LN2), 1)
+      const lapse = 1 + fast * big * big * (3 - 2 * big)
       // brighter scenes are caught a bit faster than darker ones (highlight protection)
       const rate = (err > 0 ? 1.4 : 1.0) * lapse
       // ease: proportional with a speed cap of 2 EV/s
