@@ -1,19 +1,14 @@
-- Find places by photo: the Locations tab searches and browses places with pictures, shows sights nearby, keeps your saved views, and comes with 83 hand-picked places. Photos and descriptions come from Wikipedia and Wikimedia Commons.
-- Faster native renders: in our tests a 4K night shot of Chicago took about a third less time per frame, and its first frame, with the map download, less than half as long.
-- Headlights, tail lights and brake lights of cars and trains now light the road and track, in the preview and in renders.
-- Cars turn at junctions and wait at stop lines.
-- MP4s have a Video quality choice. The new default, High, makes smaller files (28% smaller on a night clip in our test). Best is the old setting.
-- Smoother lens flares: ghosts, starbursts and streaks sit exactly where the light is.
-- Long renders: when Google's map session ends after about 4 hours, the render gets a new one and carries on. A render that crashes picks up at its last finished frame.
-- If part of the map still can't be read after three downloads, the render now stops with an error instead of leaving a hole in the picture.
-- The first start after an update is shorter, and switching between Fast and Final no longer makes you wait.
-- One undo takes back a whole drag in the curves.
-- Fixed on Macs: exports were lit from the wrong side and lost most window lights at night.
-- Fixed on Macs: MP4s looked washed out, with grey blacks.
-- Fixed on Macs: an export started with the window hidden had no lit windows or window reflections.
-- Fixed: car and truck shadows turned into large dark squares when the sun was low.
-- Fixed: two renders at the same time could lose their buildings.
-- Fixed: MOV files carried the wrong colour label (sRGB instead of Rec.709).
-- Fixed: the app could freeze while working out traffic.
-- Fixed: cars changed colour from street to street, and in night timelapses they mirrored the daytime sky.
-- Fixed: closing the window now waits for the auto-save.
+- Steadier clouds: bright cloud edges no longer boil from frame to frame, most visible in front of the sun.
+- Steadier water: the grain on distant water that moved with the camera is gone, and so are the holes in the sea far out.
+- Far lakes no longer show up as white slabs that shine through the haze.
+- 4K city renders now fit a PC with 16 GB of memory. Before, a night render of Chicago stopped with a memory error.
+- Fast timelapses in busy cities use far less memory for traffic: 177 MB instead of 832 in our test. Skipping far ahead in one no longer freezes the window.
+- The Dopesheet, the Curves and the time bar now zoom together. Ctrl+wheel zooms, Shift+wheel moves along.
+- 3D scans (Gaussian splats) are gone from the app. Old projects still open, without the scan.
+- Street maps now come from OpenStreetMap servers that are open to any app, and "Outline this building" remembers buildings you have already outlined.
+- If the graphics card runs full during a render, the frame is started again instead of leaving a hole. If the disk is full, the render stops with a message.
+- Focus, sharpness and top speed readouts follow the feet and miles setting.
+- On Macs: shortcuts are shown with Mac signs, Cmd+click sets the focus, and large 4K renders make more room for graphics memory.
+- Fixed on Windows: MP4s from 0.7.9 carried the wrong brightness label, so some programs could show them too dark.
+- Fixed: trees could get lit windows at night.
+- Fixed: Delete and other shortcuts acted on the shot behind an open export, camera or lens window. Esc now closes those windows.
