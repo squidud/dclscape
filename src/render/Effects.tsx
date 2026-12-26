@@ -34,6 +34,7 @@ import { getLens, hexToRgb, lensCa, lensDistortion } from '../lib/lenses'
 import { packedLook } from '../lib/looks'
 import { CURVE_INDEX, LOG_FORMATS, rec709To, whiteBalanceGains } from '../lib/color'
 import { distanceMeters, ecefToGeo, enu } from '../lib/geo'
+import { Odometer, integratedTime } from '../lib/timeline'
 import { stableGround } from '../lib/stableGround'
 import { boot } from '../lib/boot'
 import { buildFirst } from './buildFirst'
@@ -56,6 +57,12 @@ export interface PassRefs {
   meter: MeterPass
   clouds: CloudsEffect | null
 }
+
+/** how fast rain and snow drift (m/s) */
+const precipWind = (wind: number, rain: number, snow: number): number => (1.5 + wind * 12.5) * (snow > rain ? 1 : 0.7)
+const precipRun = new Odometer({ wind: 0.3, rain: 0, snow: 0 }, precipWind)
+/** and the clouds: 4 to 24 m/s, times their speed */
+const cloudRun = new Odometer({ wind: 0.3, cloudSpeed: 1 }, (wind, speed) => (4 + wind * 20) * speed)
 
 const _sunV = new Vector3()
 const _sunP = new Vector4()
@@ -187,7 +194,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
   const precip = useMemo(() => new PrecipPass(camera), [camera])
   const skyPass = useMemo(() => new SkyTrafficPass(camera), [camera])
   const beamPass = useMemo(() => new HeadlightPass(camera), [camera])
-  const precipState = useMemo(() => ({ prevT: 0, anchor: new Vector3(), has: false, prev: new Vector3(), vel: new Vector3(), clock: 0, local: new Vector3(), basis: new Matrix3(), inv: new Matrix3() }), [])
+  const precipState = useMemo(() => ({ prevT: 0, anchor: new Vector3(), has: false, prev: new Vector3(), vel: new Vector3(), clock: 0, run: 0, local: new Vector3(), basis: new Matrix3(), inv: new Matrix3() }), [])
   const opticsKey = useRef('')
   const fogState = useRef<{ ground: number | null; camAlt: number }>({ ground: null, camAlt: 0 })
   // how much higher the clouds sit than over a place at sea level, and where that was decided
@@ -333,8 +340,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       if (glassMarks != null) { glassMarks.weather.cloud = cov; glassMarks.weather.sun.set(sc.r, sc.g, sc.b).multiplyScalar(sunScale); glassMarks.weather.sunDir.copy(sd ?? up) }
       water.sync({
         camera, height: Math.max(1, gl.domElement.height), mask: waterMask.target.texture, wind: v.wind ?? 0.3,
-        // wave phase: timeline time scaled by the speed (constant speed only; ramps would need integrating like the traffic clocks)
-        time: t * (v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1,
+        time: integratedTime(project.tracks, 'waveSpeed', t, v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1,
         strength: (project.liveWater ?? true) && np != null ? 1 : 0, rays: runtime.exportMode && runtime.exportSubframes <= 1 ? 32 : previewMode === 'fast' ? 10 : 16,
         normalBuffer: debugView ? null : np?.renderTarget.texture ?? null, glass: v.glassReflect ?? 1,
         air: airLoss(v, ecefToGeo(camera.position).alt, clouds != null), glassMix: [v.glassGlint ?? 1, v.glassMirror ?? 1, v.glassFar ?? 1], glassMap: glassMarks?.coming === true ? { map: glassMarks.target.texture, sky: glassMarks.city.target.texture, toView: glassMarks.toView, reach: glassMarks.reach, gain: (1 - 0.7 * (v.fog ?? 0)) * (1 - 0.5 * (v.rain ?? 0)) * (1 - 0.35 * cov * cov) } : null, glassShow: getSettings().glassModelShow && !runtime.exportMode,
@@ -389,8 +395,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       // (≈ 4–24 m/s), converted to the clouds' texture spaces (shape repeat
       // 3e-4 /m, detail 6e-3 /m, weather tile 100 km). cloudSpeed is a
       // timelapse multiplier (1 = real time).
-      const vCloud = (4 + (v.wind ?? 0.3) * 20) * (v.cloudSpeed ?? 1)
-      const dist = t * vCloud
+      const dist = cloudRun.at(project.tracks, v, t)
       const { east } = enu(camera.position)
       clouds.localWeatherOffset.set(-dist * 1e-5, 0)
       clouds.shapeOffset.copy(east).multiplyScalar(-dist * 3e-4)
@@ -634,8 +639,13 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       pp.snow = debugView ? 0 : v.snow ?? 0
       pp.snowVis = v.snowVis ?? 1
       pp.snowFlakes = v.snowFlakes ?? 1
-      const windMs = (1.5 + (v.wind ?? 0.3) * 12.5) * (pp.snow > pp.rain ? 1 : 0.7)
+      const windMs = precipWind(v.wind ?? 0.3, pp.rain, pp.snow)
       pp.wind.set(windMs, windMs * 0.25, 0)
+      // (while the shot stands still in the editor the rain goes on falling, by a clock of its own)
+      const run = precipRun.at(project.tracks, v, t)
+      ps.run = runtime.exportMode ? run : ps.run + windMs * stepDt
+      pp.run.set(ps.run, ps.run * 0.25)
+      pp.shaftRun.set(run, run * 0.25)
       pp.camVel.copy(ps.vel)
       pp.camLocal.copy(ps.local)
       pp.enuBasis.copy(ps.basis)
@@ -645,7 +655,6 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       const nSub = runtime.exportMode ? Math.max(1, runtime.exportSubframes) : 1
       pp.shutter = (ex?.t ?? 1 / 48) * (nSub > 1 ? 1.2 / (nSub - 1) : 1)
       pp.time = runtime.exportMode ? t : ps.clock
-      pp.shotTime = t
       pp.focusDist = runtime.autoFocus
       pp.agl = fogState.current.ground != null ? fogState.current.camAlt - fogState.current.ground : runtime.agl
       const fM = runtime.focalEff / 1000

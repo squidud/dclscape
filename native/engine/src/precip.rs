@@ -25,6 +25,8 @@ pub struct PrecipJob {
     /// seconds a streak covers
     pub shutter: f64,
     pub time: f64,
+    /// how far the wind has carried everything by then (m, ENU); from an older app: as if it had always blown like now
+    pub run: Option<[f64; 2]>,
     pub focus_dist: f64,
     /// defocus: CoC px = cocK * |1/focus - 1/z|, for this render's width
     pub coc_k: f64,
@@ -199,6 +201,7 @@ impl Precip {
         let alpha = if dt.is_finite() && dt >= 0.0 && dt < 0.5 { 1.0 - (-dt / 0.2).exp() } else { 1.0 };
         self.env_time = p.time;
         let f3 = |v: DVec3, x: f64| [v.x as f32, v.y as f32, v.z as f32, x as f32];
+        let run = p.run.unwrap_or([p.wind[0] * p.time, p.wind[1] * p.time]);
         let base = PrecipU {
             cam_local: [p.cam_local[0] as f32, p.cam_local[1] as f32, p.cam_local[2] as f32, p.time as f32],
             fall: [p.wind[0] as f32, p.wind[1] as f32, -fall as f32, p.shutter as f32],
@@ -210,7 +213,7 @@ impl Precip {
             v2e0: f3(v2e.x_axis, 0.0), v2e1: f3(v2e.y_axis, 0.0), v2e2: f3(v2e.z_axis, 0.0),
             cam_enu: f3(ce, ground_z),
             wind: [p.wind[0] as f32, p.wind[1] as f32, 1.0, (2.0 * tv / h.max(1) as f64) as f32],
-            misc: [alpha as f32, 0.0, 0.0, 0.0],
+            misc: [alpha as f32, run[0] as f32, run[1] as f32, 0.0],
             proj_inv: proj.inverse().as_mat4().to_cols_array(),
             box_: [0.0, 0.0, 0.0, if snow { 0.0 } else { ((amount - 0.6) / 0.4).max(0.0).powi(2) as f32 }],
             ..Default::default()

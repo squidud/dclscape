@@ -25,7 +25,7 @@ struct PrecipU {
   v2e2: vec4<f32>,
   cam_enu: vec4<f32>,   // xyz camera in that frame, w ground height there
   wind: vec4<f32>,      // xy wind (m/s), z snow fall speed, w radians per pixel
-  misc: vec4<f32>,      // x env easing alpha
+  misc: vec4<f32>,      // x env easing alpha, yz how far the wind has carried everything (m)
   proj_inv: mat4x4<f32>,
 }
 
@@ -88,7 +88,7 @@ const HIDDEN: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
   }
   let boxSize = u.box_.xyz;
   let fv = vec3<f32>(u.fall.xy, u.fall.z * sp);
-  var p = (seed.xyz + u.layer.xyz) * boxSize + fv * time + wob - u.cam_local.xyz;
+  var p = (seed.xyz + u.layer.xyz) * boxSize + vec3<f32>(u.misc.yz, fv.z * time) + wob - u.cam_local.xyz;
   p = gmod(p + boxSize * 0.5, boxSize) - boxSize * 0.5;
   var shell = 1.0;
   if (u.inner.x > 0.0) {
@@ -232,7 +232,7 @@ fn rain_volume(col: vec3<f32>, env: vec3<f32>, uv: vec2<f32>, fc: vec2<f32>) -> 
     let p = u.cam_enu.xyz + r.dir_e * tm;
     let h = p.z - u.cam_enu.w;
     let vf = 1.0 - smoothstep(800.0, 1500.0, h);
-    let q = p.xy - windH * (time - (1200.0 - h) / 6.5);
+    let q = p.xy - u.misc.yz + windH * ((1200.0 - h) / 6.5);
     let sh = r_noise(q / 700.0) * 0.6 + r_noise(q / 260.0 + 7.3) * 0.4;
     let shaft = smoothstep(0.3, 0.8, sh);
     let k = 1.0 - smoothstep(1.5, 6.0, tm * u.wind.w);
@@ -266,12 +266,12 @@ fn snow_volume(col: vec3<f32>, env: vec3<f32>, uv: vec2<f32>, fc: vec2<f32>) -> 
     let p = u.cam_enu.xyz + r.dir_e * tm;
     let h = p.z - u.cam_enu.w;
     let vf = 1.0 - smoothstep(600.0, 1200.0, h);
-    let q = p.xy - windH * (time - (1000.0 - h) / snowFall);
+    let q = p.xy - u.misc.yz + windH * ((1000.0 - h) / snowFall);
     let band = r_noise(q / 500.0) * 0.6 + r_noise(q / 180.0 + 3.1) * 0.4;
     var dens = u.flags.w * vf * (0.55 + 0.9 * band);
     let k = 1.0 - smoothstep(0.6, 2.5, tm * u.wind.w);
     if (k > 0.0) {
-      let f = vec3<f32>(p.xy - windH * time, p.z + snowFall * time) / 1.4;
+      let f = vec3<f32>(p.xy - u.misc.yz, p.z + snowFall * time) / 1.4;
       let g = r_noise(f.xy + floor(f.z) * 17.13) * (1.0 - fract(f.z)) + r_noise(f.xy + floor(f.z + 1.0) * 17.13) * fract(f.z);
       dens *= 1.0 + 1.1 * k * (g - 0.5);
     }

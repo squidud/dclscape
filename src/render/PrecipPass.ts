@@ -57,6 +57,7 @@ uniform vec3 camLocal;      // camera position in the anchored ENU frame (m)
 uniform vec3 fallVel;       // particle velocity, ENU m/s
 uniform vec3 camVel;        // camera velocity, ENU m/s
 uniform float time;
+uniform vec2 run;           // how far the wind has carried them by then (m)
 uniform float shutter;      // seconds
 uniform mat3 enuToView;
 uniform mat4 projMat;
@@ -96,7 +97,7 @@ void main() {
         + vec3(cos(time * 0.9 + ph) * 0.9, -sin(time * 0.7 + ph * 1.3) * 0.7, 0.0) * 0.25;
   }
   vec3 fv = vec3(fallVel.xy, fallVel.z * sp);
-  vec3 p = (seed.xyz + layerOffset) * boxSize + fv * time + wob - camLocal;
+  vec3 p = (seed.xyz + layerOffset) * boxSize + vec3(run, fv.z * time) + wob - camLocal;
   // wrap into the box centred on the camera
   p = mod(p + boxSize * 0.5, boxSize) - boxSize * 0.5;
   // snow layers are shells: skip the part an inner layer already draws
@@ -249,7 +250,8 @@ uniform vec2 windH;        // m/s, ENU
 uniform float time;
 // the shot's own time: the large shafts and streamers are placed by it, so the viewport
 // shows the veil an export of this frame gets (they drifted on the viewport's free clock)
-uniform float shaftTime;
+uniform vec2 shaftRun;
+uniform vec2 run;          // how far the wind has carried what is near by "time" (m)
 uniform float pxAngle;
 uniform sampler2D envTex;
 varying vec2 vUv;
@@ -295,7 +297,7 @@ vec3 rainVolume(vec3 col, vec3 env) {
     float vf = 1.0 - smoothstep(800.0, 1500.0, h);
     // shafts drift with the wind and lean: rain at height h left the cloud
     // base (~1.2 km) (1200 - h) / 6.5 s ago
-    vec2 q = p.xy - windH * (shaftTime - (1200.0 - h) / 6.5);
+    vec2 q = p.xy - shaftRun + windH * ((1200.0 - h) / 6.5);
     float sh = rNoise(q / 700.0) * 0.6 + rNoise(q / 260.0 + 7.3) * 0.4;
     float shaft = smoothstep(0.3, 0.8, sh);
     // falling sheets: long vertical, narrow horizontal texture moving down,
@@ -339,13 +341,13 @@ vec3 snowVolume(vec3 col, vec3 env) {
     float vf = 1.0 - smoothstep(600.0, 1200.0, h);
     // where the snow at this height was when it left the cloud: streamers
     // lean and drift with the wind
-    vec2 q = p.xy - windH * (shaftTime - (1000.0 - h) / snowFall);
+    vec2 q = p.xy - shaftRun + windH * ((1000.0 - h) / snowFall);
     float band = rNoise(q / 500.0) * 0.6 + rNoise(q / 180.0 + 3.1) * 0.4;
     float dens = snowSigma * vf * (0.55 + 0.9 * band);
     // fine falling texture, only where it spans a few pixels
     float k = 1.0 - smoothstep(0.6, 2.5, tm * pxAngle);
     if (k > 0.0) {
-      vec3 f = vec3(p.xy - windH * time, p.z + snowFall * time) / 1.4;
+      vec3 f = vec3(p.xy - run, p.z + snowFall * time) / 1.4;
       float g = rNoise(f.xy + floor(f.z) * 17.13) * (1.0 - fract(f.z)) + rNoise(f.xy + floor(f.z + 1.0) * 17.13) * fract(f.z);
       dens *= 1.0 + 1.1 * k * (g - 0.5);
     }
@@ -414,7 +416,8 @@ export interface PrecipParams {
   enuBasis: Matrix3 // ENU → world (ECEF) rotation
   shutter: number // seconds
   time: number
-  shotTime: number // the shot time of this frame (seconds)
+  run: Vector2 // how far the wind has carried drops and flakes by `time` (m, ENU)
+  shaftRun: Vector2 // and the shafts and streamers, which follow the shot's own time
   focusDist: number
   cocK: number
   agl: number // camera height above ground (m)
@@ -460,7 +463,7 @@ export class PrecipPass extends Pass {
     this.needsSwap = true
     this.params = {
       rain: 0, snow: 0, wind: new Vector3(), camVel: new Vector3(), camLocal: new Vector3(), enuBasis: new Matrix3(),
-      shutter: 1 / 48, time: 0, shotTime: 0, focusDist: 1000, cocK: 0, agl: 100,
+      shutter: 1 / 48, time: 0, run: new Vector2(), shaftRun: new Vector2(), focusDist: 1000, cocK: 0, agl: 100,
     }
     this.particleTarget = new RT(1, 1, { type: HalfFloatType, depthBuffer: false, minFilter: LinearFilter, magFilter: LinearFilter })
     const g = new InstancedBufferGeometry()
@@ -477,7 +480,7 @@ export class PrecipPass extends Pass {
       uniforms: {
         boxSize: new Uniform(new Vector3(40, 40, 30)), layerOffset: new Uniform(new Vector3()), downpour: new Uniform(0),
         camLocal: new Uniform(new Vector3()), fallVel: new Uniform(new Vector3()),
-        camVel: new Uniform(new Vector3()), time: new Uniform(0), shutter: new Uniform(1 / 48), enuToView: new Uniform(new Matrix3()),
+        camVel: new Uniform(new Vector3()), time: new Uniform(0), run: new Uniform(new Vector2()), shutter: new Uniform(1 / 48), enuToView: new Uniform(new Matrix3()),
         projMat: new Uniform(new Matrix4()), resolution: new Uniform(new Vector2(1, 1)), density: new Uniform(0), dropSize: new Uniform(0.002), represent: new Uniform(1),
         cocK: new Uniform(0), focusDist: new Uniform(1000), isSnow: new Uniform(0), depthBuffer: new Uniform(null),
         cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), tint: new Uniform(new Vector3(1, 1, 1)),
@@ -493,7 +496,7 @@ export class PrecipPass extends Pass {
         inputBuffer: new Uniform(null), particles: new Uniform(this.particleTarget.texture), texel: new Uniform(new Vector2()), isSnow: new Uniform(0), brightness: new Uniform(1),
         depthBuffer: new Uniform(null), cameraNear: new Uniform(1), cameraFar: new Uniform(1e7), projInv: new Uniform(new Matrix4()),
         viewToEnuW: new Uniform(new Matrix3()), camEnuW: new Uniform(new Vector3()), groundZ: new Uniform(0), rainVol: new Uniform(0),
-        windH: new Uniform(new Vector2()), time: new Uniform(0), shaftTime: new Uniform(0), pxAngle: new Uniform(0.001), envTex: new Uniform(null),
+        windH: new Uniform(new Vector2()), time: new Uniform(0), run: new Uniform(new Vector2()), shaftRun: new Uniform(new Vector2()), pxAngle: new Uniform(0.001), envTex: new Uniform(null),
         snowSigma: new Uniform(0), snowFall: new Uniform(1),
       },
     })
@@ -530,6 +533,7 @@ export class PrecipPass extends Pass {
     ;(u.camVel.value as Vector3).copy(p.camVel)
     ;(u.camLocal.value as Vector3).copy(p.camLocal)
     u.time.value = p.time
+    ;(u.run.value as Vector2).copy(p.run)
     u.shutter.value = p.shutter
     // Snow by its visibility, as weather reports grade it: light snow ~2 km
     // and more (0.3: ~4 km), moderate ~0.8–1.6 km (0.7: ~1.1 km), heavy
@@ -629,7 +633,8 @@ export class PrecipPass extends Pass {
       cu.cameraFar.value = cam.far
       ;(cu.windH.value as Vector2).set(p.wind.x, p.wind.y)
       cu.time.value = p.time
-      cu.shaftTime.value = p.shotTime
+      ;(cu.run.value as Vector2).copy(p.run)
+      ;(cu.shaftRun.value as Vector2).copy(p.shaftRun)
       cu.pxAngle.value = 2 / (cam.projectionMatrix.elements[5] * Math.max(1, (this.mat.uniforms.resolution.value as Vector2).y))
     }
     this.fullscreenMaterial = this.comp

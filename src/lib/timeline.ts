@@ -301,22 +301,70 @@ export function evaluateTrack(keys: Keyframe[] | undefined, t: number, angle = f
 }
 
 /**
- * Simulation clock for a speed multiplier: the integral of the speed track
- * from 0 to t. A plain t × speed would teleport everything whenever the
- * keyframed speed changes; integrating keeps motion continuous through ramps.
+ * How far something has come by time t when its speed follows keyframes (traffic, clouds, waves): the speed's integral
+ * from 0 to t. A plain t × speed would make it race, or run backwards, while the speed changes.
+ * It is summed up once over cells that stay where they are, so from one frame to the next it goes on exactly as fast
+ * as the speed says. (Sums over steps that depended on t shifted a little every frame, and the cars shivered.)
  */
-export function integratedTime(tracks: Tracks, id: string, t: number, base: number): number {
-  const keys = tracks[id]
-  if (keys == null || keys.length === 0) return t * base
-  const n = Math.min(600, Math.max(16, Math.ceil(Math.abs(t) * 30)))
-  const h = t / n
-  let acc = 0, prev = evaluateTrack(keys, 0) ?? base
-  for (let i = 1; i <= n; i++) {
-    const cur = evaluateTrack(keys, i * h) ?? base
-    acc += (prev + cur) * 0.5 * h
-    prev = cur
+export class Odometer {
+  private readonly usual: ParamValues
+  private readonly speed: (...v: number[]) => number
+  private readonly ids: string[]
+  private keys: (Keyframe[] | null)[] = []
+  private fixed: number[] = []
+  /** a stretch between two keys: n cells of equal length, the first at sums[at] */
+  private parts: { from: number; to: number; n: number; at: number }[] = []
+  private sums: number[] = []
+
+  /** `usual`: the settings the speed depends on and what they are when a project has none; `speed` gets them in this order */
+  constructor(usual: ParamValues, speed: (...v: number[]) => number) { this.usual = usual; this.speed = speed; this.ids = Object.keys(usual) }
+
+  at(tracks: Tracks, base: ParamValues, t: number): number {
+    const keys = this.ids.map(id => (tracks[id]?.length > 0 ? tracks[id] : null))
+    const fixed = this.ids.map((id, i) => (keys[i] == null ? base[id] ?? this.usual[id] : 0))
+    if (keys.every(k => k == null)) return t * this.speed(...fixed)
+    if (keys.length !== this.keys.length || keys.some((k, i) => k !== this.keys[i] || fixed[i] !== this.fixed[i])) this.sum(keys, fixed)
+    return this.to(t) - this.to(0)
   }
-  return acc
+
+  private now(t: number): number {
+    return this.speed(...this.keys.map((k, i) => (k == null ? this.fixed[i] : inRange(this.ids[i], evaluateTrack(k, t)!))))
+  }
+
+  /** over a short stretch, by three points of Gauss (exact for the curves between keys) */
+  private over(a: number, b: number): number {
+    const m = (a + b) / 2, h = (b - a) / 2, d = h * Math.sqrt(0.6)
+    return h * (5 * this.now(m - d) + 8 * this.now(m) + 5 * this.now(m + d)) / 9
+  }
+
+  private sum(keys: (Keyframe[] | null)[], fixed: number[]): void {
+    this.keys = keys; this.fixed = fixed; this.parts = []; this.sums = [0]
+    const times = [...new Set(keys.flatMap(k => k?.map(q => q.t) ?? []))].sort((a, b) => a - b)
+    for (let i = 0; i + 1 < times.length; i++) {
+      const from = times[i], to = times[i + 1], n = Math.min(256, 2 * Math.ceil((to - from) * 5)), at = this.sums.length - 1
+      this.parts.push({ from, to, n, at })
+      for (let k = 0; k < n; k++) this.sums.push(this.sums[at + k] + this.over(from + (to - from) * k / n, from + (to - from) * (k + 1) / n))
+    }
+    if (times.length === 1) this.parts.push({ from: times[0], to: times[0], n: 0, at: 0 })
+  }
+
+  /** from the first key to t (below zero before it) */
+  private to(t: number): number {
+    const { parts, sums } = this, first = parts[0], last = parts[parts.length - 1]
+    if (t <= first.from) return (t - first.from) * this.now(first.from)
+    if (t >= last.to) return sums[sums.length - 1] + (t - last.to) * this.now(last.to)
+    const p = parts.find(q => t < q.to)!, len = (p.to - p.from) / p.n
+    const k = Math.min(p.n - 1, Math.floor((t - p.from) / len))
+    return sums[p.at + k] + this.over(p.from + (p.to - p.from) * k / p.n, t)
+  }
+}
+
+const clocks = new Map<string, Odometer>()
+/** The clock of something that runs `id` times as fast as real time (`base`: that speed when it has no keyframes). */
+export function integratedTime(tracks: Tracks, id: string, t: number, base: number): number {
+  let c = clocks.get(id)
+  if (c == null) { c = new Odometer({ [id]: 1 }, s => s); clocks.set(id, c) }
+  return c.at(tracks, { [id]: base }, t)
 }
 
 /** A value kept within its setting's range. Not angles, which turn on, nor the time of day: a night runs past midnight. */
