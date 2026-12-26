@@ -1,14 +1,20 @@
-- Steadier clouds: bright cloud edges no longer boil from frame to frame, most visible in front of the sun.
-- Steadier water: the grain on distant water that moved with the camera is gone, and so are the holes in the sea far out.
-- Far lakes no longer show up as white slabs that shine through the haze.
-- 4K city renders now fit a PC with 16 GB of memory. Before, a night render of Chicago stopped with a memory error.
-- Fast timelapses in busy cities use far less memory for traffic: 177 MB instead of 832 in our test. Skipping far ahead in one no longer freezes the window.
-- The Dopesheet, the Curves and the time bar now zoom together. Ctrl+wheel zooms, Shift+wheel moves along.
-- 3D scans (Gaussian splats) are gone from the app. Old projects still open, without the scan.
-- Street maps now come from OpenStreetMap servers that are open to any app, and "Outline this building" remembers buildings you have already outlined.
-- If the graphics card runs full during a render, the frame is started again instead of leaving a hole. If the disk is full, the render stops with a message.
-- Focus, sharpness and top speed readouts follow the feet and miles setting.
-- On Macs: shortcuts are shown with Mac signs, Cmd+click sets the focus, and large 4K renders make more room for graphics memory.
-- Fixed on Windows: MP4s from 0.7.9 carried the wrong brightness label, so some programs could show them too dark.
-- Fixed: trees could get lit windows at night.
-- Fixed: Delete and other shortcuts acted on the shot behind an open export, camera or lens window. Esc now closes those windows.
+- All 13 cameras in the Camera Library are redrawn after the makers' drawings and photos. The Inspire 3 finally looks like one.
+- Found a bug? The new bug icon beside Settings and Help fills in a report, shows you all of it and opens it on GitHub, where you send it.
+- A fresher look, with short movements in tabs, menus, windows and switches. Nothing waits for them, and they follow your system's reduced motion setting.
+- Renders wait when the internet drops, instead of failing, and keep the computer awake from start to end.
+- Closing DCLScape during a render asks first, and an update waits until the render is done.
+- Batch Render uses the native engine too, and shows which shot it is at and how long it takes.
+- Rendering into the same folder again gets a new name, so frames of two renders no longer mix. A full disk is reported before and during a render.
+- Long 4K renders keep the graphics card's full memory. Some became much slower partway.
+- Undo works for every slider: one drag, one step.
+- The timeline stays quick with thousands of keyframes.
+- Traffic, clouds, waves, rain and snow run evenly when their speed or the wind is keyframed. Renders now follow keyframes on the water too.
+- Golden Hour, Blue Hour, sunset and sunrise go by the real sun at the place and date.
+- The place search reads coordinates and Google Maps links.
+- Every map provider along the shot is credited, and the credit fits narrow videos.
+- Shortcuts and flying work on every keyboard layout.
+- Traffic drives on the correct side in South Korea, Thailand, Cyprus, Jamaica and other places.
+- Holes in the map after a dropped connection fill in by themselves.
+- A damaged project or an error in one panel no longer leaves a black window.
+- Fixed: MOV exports failed in folders with a % in their name, and the FFmpeg download could stop on slow connections.
+- Fixed: clearing old auto-saves could delete those of another project with a similar name.
