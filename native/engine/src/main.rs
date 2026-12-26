@@ -101,6 +101,7 @@ fn run_child(mut body: String, status: engine::Status, slot: Arc<Mutex<Option<st
         println!("{line}");
         *status.lock() = line;
         v["job"]["first"] = first.into();
+        v["job"]["again"] = true.into();
         body = v.to_string();
         std::thread::sleep(std::time::Duration::from_secs(2));
     }

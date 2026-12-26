@@ -1315,6 +1315,10 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
         const perF = f > 1 ? (performance.now() - tFirst) / 1000 / (f - 1) : est?.perFrame ?? 0
         const eta = f > 0 ? perF * (total - f) : est != null ? Math.max(0, est.settle - (performance.now() - tr) / 1000) + est.perFrame * Math.max(0, total - 1) : 0
         let line: string
+        if (/no answer from the map/i.test(s)) {
+          onProgress({ frame: f, total, stage: 'Waiting for the internet', eta: 0, line: 'No answer from the map. The render goes on as soon as the internet is back', detail: s, preview: liveURL ?? undefined })
+          return
+        }
         if (settling && dm != null) {
           // never backwards: the engine finds more tiles to fetch as it goes
           if (f !== pctFrame) { pctFrame = f; pctMax = 0 }

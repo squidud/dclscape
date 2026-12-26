@@ -24,7 +24,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize, serde::Serialize, Clone)]
 pub struct Job {
@@ -42,6 +42,9 @@ pub struct Job {
     /// start at this frame (a job that crashed carries on where it stopped)
     #[serde(default)]
     pub first: u32,
+    /// it carries on: worth waiting for a connection that is gone
+    #[serde(default)]
+    pub again: bool,
     /// camera-local metres per frame
     pub step: [f64; 3],
     /// a recorded camera path instead of camera + step: one camera-to-tileset matrix per frame
@@ -549,6 +552,8 @@ fn session_over(refused: usize, age: std::time::Duration) -> bool {
 struct Store {
     /// when the map session began, and the tiles refused since the last one that came
     born: Instant,
+    /// when the map last gave something out
+    heard: Instant,
     refused: usize,
     tree: Tree,
     root: u32,
@@ -817,6 +822,7 @@ impl Store {
                     match d.result {
                         Err(e) => { let _ = ch.rd_tx.send(Ready::Failed(d.node, e)); }
                         Ok(bytes) => {
+                            self.heard = Instant::now();
                             if n.kind == Kind::Json {
                                 let url = self.tree.url(d.node);
                                 let tx = ch.rd_tx.clone();
@@ -1010,6 +1016,9 @@ impl Store {
             }
             if last_log.elapsed().as_secs_f64() > 2.0 {
                 last_log = Instant::now();
+                // (they are asked for again and again: the frame waits rather than have a hole)
+                let quiet = self.heard.elapsed().min(t0.elapsed()).as_secs();
+                if quiet >= 40 { log(status, format!("{what}: no answer from the map for {quiet} s. Going on as soon as it is back")); continue; }
                 let (live, _) = crate::mem::live_and_peak();
                 log(status, format!("{what}: {:.0}s | draw {} pending {} loading {} | disk {} MB | net {} MB {} req | nodes {} ({} MB) | Rust live {} MB | {}", t0.elapsed().as_secs_f64(), draw.len(), pending, self.loading, self.disk.len >> 20, net.bytes.load(Ordering::Relaxed) >> 20, net.requests.load(Ordering::Relaxed), self.tree.nodes.len(), self.tree.footprint().1 >> 20, live >> 20, self.guard.describe()));
             }
@@ -1169,14 +1178,14 @@ pub struct Auth {
 }
 
 /// the Google key: given, or handed out by Cesium ion for its Google asset
-fn resolve_key(auth: Auth) -> anyhow::Result<String> {
+fn resolve_key(auth: Auth, patience: Duration, say: &(dyn Fn(String) + Sync)) -> anyhow::Result<String> {
     if !auth.key.is_empty() || auth.ion_token.is_empty() {
         return Ok(auth.key);
     }
     let ion = Net::new(String::new(), 1);
     let mut u = url::Url::parse(&format!("https://api.cesium.com/v1/assets/{}/endpoint", auth.ion_asset))?;
     u.query_pairs_mut().append_pair("access_token", &auth.ion_token);
-    let j: serde_json::Value = serde_json::from_slice(&ion.get_now(u.as_str())?)?;
+    let j: serde_json::Value = serde_json::from_slice(&ion.get_now(u.as_str(), patience, say)?)?;
     let gu = j["options"]["url"].as_str().ok_or_else(|| anyhow::anyhow!("ion asset is not Google's tiles"))?;
     let gu = url::Url::parse(gu)?;
     let key = gu.query_pairs().find(|(k, _)| k == "key").map(|(_, v)| v.into_owned()).ok_or_else(|| anyhow::anyhow!("no key from ion"))?;
@@ -1312,16 +1321,18 @@ fn tile_cache(asked: u64, automatic: bool, limit: u64, free: u64) -> u64 {
 fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::Result<()> {
     let status = status.clone();
     let t_job = Instant::now();
-    let net = Net::new(resolve_key(auth)?, job.concurrency);
+    // a render that is being taken up again waits hours for the internet rather than end half done
+    let (patience, say) = (Duration::from_secs(if job.again { 3 * 3600 } else { 0 }), |s| log(&status, s));
+    let net = Net::new(resolve_key(auth, patience, &say)?, job.concurrency);
     let root_url = "https://tile.googleapis.com/v1/3dtiles/root.json";
-    let root_bytes = net.get_now(root_url)?;
+    let root_bytes = net.get_now(root_url, patience, &say)?;
     let root_json: serde_json::Value = serde_json::from_slice(&root_bytes)?;
     net.set_session(net::find_session(&root_json));
     let mut tree = Tree::new()?;
     let root = tree.add_tileset(&serde_json::from_slice(&root_bytes)?, &url::Url::parse(root_url)?, NONE)?;
     let ram_budget = tile_cache(job.ram_budget_mb << 20, job.max_ram_mb == 0, guard.limit, guard.last.lock().1);
     log(&status, format!("map tiles kept in RAM: up to {} MB", ram_budget >> 20));
-    let mut st = Store { born: Instant::now(), refused: 0, tree, root, disk: Disk::open(&std::env::temp_dir())?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, unreadable: HashMap::new(), index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget, freed_since_collect: 0, status: status.clone() };
+    let mut st = Store { born: Instant::now(), heard: Instant::now(), refused: 0, tree, root, disk: Disk::open(&std::env::temp_dir())?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, unreadable: HashMap::new(), index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget, freed_since_collect: 0, status: status.clone() };
     let (dl_tx, dl_rx) = unbounded();
     let (rd_tx, rd_rx) = unbounded();
     let ch = Chans { dl_tx, dl_rx, rd_tx, rd_rx };
@@ -2047,6 +2058,7 @@ mod cache_tests {
                 }
                 let t: usize = String::from_utf8_lossy(&q).split(['/', '.']).nth(1).unwrap().parse().unwrap();
                 let (code, body) = { let (f, asked) = &mut *answer.lock(); asked[t] += 1; f(t, asked[t]) };
+                if code == 0 { return }
                 let _ = c.write_all(format!("HTTP/1.1 {code} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).and_then(|_| c.write_all(&body));
             });
         }));
@@ -2061,7 +2073,7 @@ mod cache_tests {
         Rig {
             _watch: crate::guard::JobGuard(guard.clone()),
             st: Store {
-                born: Instant::now(), refused: 0, tree, root, disk: Disk::open(&std::env::temp_dir()).unwrap(), dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0,
+                born: Instant::now(), heard: Instant::now(), refused: 0, tree, root, disk: Disk::open(&std::env::temp_dir()).unwrap(), dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0,
                 unreadable: HashMap::new(), index_only: false, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: 8, ram_budget: 1 << 30,
                 freed_since_collect: 0, status: Default::default(),
             },
@@ -2133,6 +2145,28 @@ mod cache_tests {
         assert!(c.iter().all(|(_, c)| c.len() == 1 && c[0].as_ref().is_some_and(|c| (c.w, c.h) == (8, 8))));
         assert_eq!(r.net.requests.load(Ordering::Relaxed), 3 + 2 + 1);
         assert_eq!(r.st.dec_bytes, r.st.dec.values().map(|d| d.0.ram_bytes).sum::<usize>());
+    }
+
+    #[test]
+    fn an_outage_is_waited_out() {
+        // (0: hangs up without an answer, as with no connection)
+        let mut r = rig(12, |t, n| if n <= t % 4 { (0, Vec::new()) } else { (200, glb(&png())) });
+        assert_eq!(r.load().len(), 12);
+        assert_eq!((r.st.failed, r.st.loading), (0, 0));
+        // the start of a session: four tries, and more while there is patience
+        let said = Mutex::new(0);
+        let say = |_: String| *said.lock() += 1;
+        let r = rig(3, |t, n| if n <= [2, 9, 9][t] { (0, Vec::new()) } else { (200, vec![t as u8]) });
+        let url = |r: &Rig, t: usize| (0..r.st.tree.nodes.len() as u32).map(|i| r.st.tree.url(i)).find(|u| u.ends_with(&format!("/{t}.glb"))).unwrap();
+        assert_eq!(r.net.get_now(&url(&r, 0), Duration::ZERO, &say).unwrap(), [0]);
+        assert_eq!(*said.lock(), 0);
+        assert!(r.net.get_now(&url(&r, 1), Duration::ZERO, &say).is_err());
+        assert_eq!(r.net.get_now(&url(&r, 2), Duration::from_secs(60), &say).unwrap(), [2]);
+        assert!(*said.lock() > 5);
+        // a refusal is an answer
+        let r = rig(1, |_, _| (403, b"no".to_vec()));
+        let e = r.net.get_now(&url(&r, 0), Duration::from_secs(60), &say).unwrap_err();
+        assert!(e.to_string().contains("403"), "{e}");
     }
 
     #[test]

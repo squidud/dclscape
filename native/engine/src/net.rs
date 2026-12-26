@@ -56,6 +56,9 @@ fn why(e: reqwest::Error) -> String {
     s
 }
 
+/// the wait between tries (short in tests)
+const SECOND: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
+
 /// the URL without its query (safe to log)
 pub fn bare(url: &str) -> String {
     url.split('?').next().unwrap_or("").to_string()
@@ -94,16 +97,20 @@ impl Net {
         *self.session.lock() = s;
     }
 
-    /// blocking fetch (the root)
-    pub fn get_now(&self, url: &str) -> anyhow::Result<Vec<u8>> {
+    /// Blocking fetch (the root). With no connection or a busy server it tries four times, and then goes on for as
+    /// long as `patience`, saying so: a render that needs a new session after hours isn't given up for a short outage.
+    pub fn get_now(&self, url: &str, patience: std::time::Duration, say: &(dyn Fn(String) + Sync)) -> anyhow::Result<Vec<u8>> {
         let u = authed(url, &self.key, self.session.lock().as_deref()).ok_or_else(|| anyhow::anyhow!("bad url"))?;
         let c = self.clients[0].clone();
         self.rt.block_on(async move {
             // a few tries: a dropped connection or a rate limit shouldn't end the job
             let mut last = anyhow::anyhow!("no attempt");
-            for attempt in 0..4u32 {
+            let started = std::time::Instant::now();
+            for attempt in 0u32.. {
                 if attempt > 0 {
-                    tokio::time::sleep(std::time::Duration::from_secs(2u64 << attempt)).await;
+                    if attempt >= 4 && started.elapsed() >= patience { break; }
+                    if attempt >= 3 { say(format!("No answer from the map for {} s ({last}). Going on as soon as it is back", started.elapsed().as_secs())); }
+                    tokio::time::sleep(SECOND * (2 << attempt.min(4)).min(20)).await;
                 }
                 let r = tokio::time::timeout(std::time::Duration::from_secs(90), async {
                     let r = c.get(u.clone()).send().await.map_err(|e| anyhow::anyhow!(why(e)))?;
