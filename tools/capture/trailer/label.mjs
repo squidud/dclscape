@@ -1,7 +1,5 @@
 // Trailer clip: right-click Willis Tower, add a label, name it, try label looks and move
 // the text. Chicago Loop in the afternoon.
-// (Outline this building needs the building's outline from OpenStreetMap: add that part
-// once the outline is in the shared store.)
 export default {
   name: 'label', fps: 30, width: 1920, height: 1080, scale: 2, duration: 17,
   async setup(app) {
