@@ -16,6 +16,7 @@ import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js'
 
 import { useStore } from '../state/store'
 import { runtime } from '../state/runtime'
+import { askAgain } from './mapAgain'
 import { TileMemoryPlugin } from './tileMemory'
 
 export const LIGHTING_MASK_LAYER = 10
@@ -164,23 +165,22 @@ const Tiles: FC = () => {
       if (view != null && view.enabled) return tiles.setResolution(camera, view.width, view.height)
       return fromRenderer.call(tiles, camera, renderer)
     }
-    const onError = (e: unknown): void => {
-      const msg = (e as { error?: Error }).error?.message ?? 'Tile load error'
-      setUI({ status: `Tiles: ${msg}` })
-    }
-    const onLoad = (): void => setUI({ status: '' })
-    tiles.addEventListener('load-error', onError)
-    tiles.addEventListener('load-tileset', onLoad)
+    // its own line goes once the map answers again; a line about something else stays
+    let line = ''
+    const map = askAgain(tiles, text => {
+      if (text !== '' || useStore.getState().ui.status === line) setUI({ status: text })
+      line = text
+    })
+    runtime.mapAway = map.away
     runtime.tilesBusy = () => {
       const st = (tiles as unknown as { stats: { downloading: number; parsing: number; queued?: number } }).stats
-      return st.downloading > 0 || st.parsing > 0 || (st.queued ?? 0) > 0
+      return st.downloading > 0 || st.parsing > 0 || (st.queued ?? 0) > 0 || map.away()
     }
     return () => {
       tiles.setResolutionFromRenderer = fromRenderer
-      tiles.removeEventListener('load-error', onError)
-      tiles.removeEventListener('load-tileset', onLoad)
+      map.stop()
       if (runtime.tiles === tiles) runtime.tiles = null
-      runtime.tilesBusy = () => false
+      runtime.tilesBusy = runtime.mapAway = () => false
     }
   }, [tiles, setUI])
 

@@ -93,6 +93,8 @@ export interface Runtime {
   /** an export is waiting for the road heights to settle: the lights' ground map takes new heights at once instead of easing */
   groundSnap: boolean
   tilesBusy: () => boolean
+  /** map tiles could not be fetched and are being asked for again (tilesBusy too) */
+  mapAway: () => boolean
   frameCounter: number
   attribution: string
   /** OpenStreetMap credit while ground traffic uses OSM data */
@@ -148,6 +150,7 @@ export const runtime: Runtime = {
   exportTime: 0,
   groundSnap: false,
   tilesBusy: () => false,
+  mapAway: () => false,
   frameCounter: 0,
   attribution: '',
   osmCredit: '',

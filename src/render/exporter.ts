@@ -548,13 +548,29 @@ export function estimateEngine(w: number, h: number, samples: number, quality: n
   return { prepPerFrame, settle, perFrame, total: prepPerFrame * frames + settle + perFrame * Math.max(0, frames - 1) }
 }
 
-/** Before the first frame: wait for the road heights. Read halfway, the lights' ground map comes out too high and the bottom floors stay dark. */
 /** Go to a shot's first frame with the camera's turning speed there, which a rolling shutter shows as lean (else frame 1 has whatever the preview left). */
 function enterShot(t: number, fps: number, step: () => void): void {
   const at = t >= 1 / fps ? [t - 1 / fps, t] : [t, t + 1 / fps, t] // stepping back keeps the speed (CameraRig)
   for (const x of at) { runtime.exportTime = x; step() }
 }
 
+/** While the map does not answer, an export waits instead of going on with holes in it, this long at most (ms). */
+const PATIENCE = 3 * 3600e3
+const MAP_AWAY = { stage: 'Waiting for the internet', eta: 0, line: 'No answer from the map. The render goes on as soon as the internet is back' }
+/** Waits until the lost tiles are there; `tell` is called about every second. */
+async function mapBack(step: () => void, signal: AbortSignal, tell: () => void): Promise<void> {
+  const from = performance.now()
+  // (each try takes a moment in which the map only looks busy)
+  for (let now = from, away = from, told = -Infinity; runtime.tilesBusy() && now - away < 60000; now = performance.now()) {
+    if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
+    if (runtime.mapAway()) away = now
+    if (now - from > PATIENCE) throw new Error('The map has not answered for three hours. Check the internet and render again.')
+    if (now - told > 1000) { told = now; tell() }
+    step(); await sleep(100)
+  }
+}
+
+/** Before the first frame: wait for the road heights. Read halfway, the lights' ground map comes out too high and the bottom floors stay dark. */
 async function settleGround(step: () => void, signal: AbortSignal): Promise<void> {
   const until = performance.now() + 20000
   runtime.groundSnap = runtime.exportSettling = true
@@ -692,7 +708,7 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
     // wait used to run the full 25 s on every frame.
     let lastUnplaced = Infinity, progressAt = performance.now()
     let refusedSince = -1
-    let lastLoaded = -1, loadedAt = performance.now()
+    let lastLoaded = -1, loadedAt = performance.now(), awayAt = -Infinity
     // tiles that finished loading since the last check. The queue counters
     // alone can read empty between checks while tiles still arrive: a tile
     // restored from system memory loads within one update, so a view opening
@@ -706,7 +722,8 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         const ld = tq?.stats.loaded ?? 0
         if (ld !== lastLoaded) { lastLoaded = ld; loadedAt = performance.now() }
         if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
-        if (performance.now() - loadedAt > 60000) return 'timeout'
+        if (runtime.mapAway()) awayAt = performance.now()
+        if (performance.now() - Math.max(loadedAt, awayAt) > 60000 || performance.now() - loadedAt > PATIENCE) return 'timeout'
         // Tile parsing needs the main thread, and two things compete with it:
         // a full-size render (~0.4 s at 4K, ~2 s once tens of thousands of
         // tiles are in view) and the tile update, which walks every tile in
@@ -782,7 +799,8 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
         const arrived = loads !== lastLoads
         lastLoads = loads
         calm = runtime.tilesBusy() || arrived || refused || placing ? 0 : calm + 1
-        onProgress({ frame: f, total, stage: runtime.tilesBusy() || refused ? stage() : placing ? 'Placing traffic' : 'Settling', eta: 0 })
+        if (performance.now() - awayAt < 60000 && performance.now() - loadedAt > 5000) onProgress({ frame: f, total, ...MAP_AWAY })
+        else onProgress({ frame: f, total, stage: runtime.tilesBusy() || refused ? stage() : placing ? 'Placing traffic' : 'Settling', eta: 0 })
       }
       return 'done'
     } finally {
@@ -1193,6 +1211,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       // wait only while tiles are still arriving (preview detail: a few seconds at most)
       const deadline = performance.now() + (f === 0 ? 60000 : 3000)
       do { step(1000 / fps); await sleep(f === 0 ? 100 : 20) } while (runtime.tilesBusy() && performance.now() < deadline)
+      if (runtime.mapAway()) await mapBack(() => step(1000 / fps), signal, () => onProgress({ frame: f, total, ...MAP_AWAY }))
       if (f === 0) { first('placing roads and traffic'); await settleGround(() => step(1000 / fps), signal) }
       else {
         // cars that came into view wait for their road's height (they would pop in mid-shot)
@@ -1316,7 +1335,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
         const eta = f > 0 ? perF * (total - f) : est != null ? Math.max(0, est.settle - (performance.now() - tr) / 1000) + est.perFrame * Math.max(0, total - 1) : 0
         let line: string
         if (/no answer from the map/i.test(s)) {
-          onProgress({ frame: f, total, stage: 'Waiting for the internet', eta: 0, line: 'No answer from the map. The render goes on as soon as the internet is back', detail: s, preview: liveURL ?? undefined })
+          onProgress({ frame: f, total, ...MAP_AWAY, detail: s, preview: liveURL ?? undefined })
           return
         }
         if (settling && dm != null) {
