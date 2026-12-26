@@ -4,7 +4,7 @@
 //! Mac swapped until a kernel driver missed a 15 s deadline, and macOS panicked.
 //! The PC's bluescreens came under the same kind of load. So, measured not estimated,
 //! five times a second:
-//!  - this process's real memory (Activity Monitor's "Memory" / Windows private bytes),
+//!  - this process's real memory (Activity Monitor's "Memory" / Windows private bytes less what is on the card),
 //!  - the whole machine: memory still available, macOS memory pressure, swap growth,
 //!    Windows memory load.
 //! Near a limit the job HOLDS (no new downloads, caches dropped); at a limit it
@@ -135,9 +135,10 @@ fn sys() -> Sys {
     Sys { total: kb("MemTotal:"), available: kb("MemAvailable:"), swap_used: kb("SwapTotal:").saturating_sub(kb("SwapFree:")), pressure: 0, load: 0 }
 }
 
-/// this process's memory, the figure the OS charges it with
-fn own() -> u64 {
-    crate::mem::process().0
+/// This process's RAM. Windows' figure counts what the program keeps on the graphics card too: 16.2 GB for a 4K city
+/// frame that had 9.7 GB in RAM, which stopped such a render on a 16 GB PC (limit 9.6 GB) long before RAM ran short.
+fn own(card: Option<&crate::vram::Vram>) -> u64 {
+    crate::mem::process().0.saturating_sub(card.map_or(0, |c| c.on_card()))
 }
 
 impl Guard {
@@ -151,17 +152,18 @@ impl Guard {
         let w = g.clone();
         std::thread::Builder::new().name("memory guard".into()).spawn(move || {
             let _awake = KeepAwake::new();
+            let card = crate::vram::Vram::new();
             while !w.done.load(Ordering::Relaxed) {
-                w.check(swap0);
+                w.check(swap0, card.as_ref());
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         }).expect("guard thread");
         g
     }
 
-    fn check(&self, swap0: u64) {
+    fn check(&self, swap0: u64, card: Option<&crate::vram::Vram>) {
         let s = sys();
-        let me = own();
+        let me = own(card);
         *self.last.lock() = (me, s.available, s.swap_used);
         let gb = |b: u64| b as f64 / (1u64 << 30) as f64;
         // the machine must keep this much free for itself and other apps

@@ -8,6 +8,8 @@ use windows::Win32::Graphics::Dxgi::*;
 #[cfg(windows)]
 pub struct Vram {
     adapter: IDXGIAdapter3,
+    /// the card's own memory, bytes (next to nothing for graphics built into the processor)
+    dedicated: u64,
 }
 
 #[cfg(windows)]
@@ -25,8 +27,9 @@ impl Vram {
                     best = Some((d.DedicatedVideoMemory, a));
                 }
             }
-            let a3: IDXGIAdapter3 = windows::core::Interface::cast(&best?.1).ok()?;
-            Some(Vram { adapter: a3 })
+            let (dedicated, a) = best?;
+            let a3: IDXGIAdapter3 = windows::core::Interface::cast(&a).ok()?;
+            Some(Vram { adapter: a3, dedicated: dedicated as u64 })
         }
     }
 
@@ -37,6 +40,11 @@ impl Vram {
             self.adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).ok()?;
             Some((info.CurrentUsage, info.Budget))
         }
+    }
+
+    /// what this process keeps on the card itself, so not in the computer's RAM, bytes
+    pub fn on_card(&self) -> u64 {
+        self.query().map_or(0, |(used, _)| used.min(self.dedicated))
     }
 
     /// this process's use of system memory through the graphics driver (shared GPU memory), bytes
@@ -63,6 +71,10 @@ impl Vram {
     }
     pub fn query(&self) -> Option<(u64, u64)> {
         Some((self.dev.current_allocated_size(), self.dev.recommended_max_working_set_size()))
+    }
+    /// a Mac has no memory apart from its RAM
+    pub fn on_card(&self) -> u64 {
+        0
     }
     /// no separate "shared" pool on a Mac: all of it is shared
     pub fn shared(&self) -> u64 {

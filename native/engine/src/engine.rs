@@ -1298,11 +1298,12 @@ impl Drop for Saves {
 
 /// How much RAM the unpacked tiles may take. `asked` was enough for HD, but a city at 4K needs twice as much in
 /// every frame and unpacked it anew each time, on machines with 30 GB free: with the limit left on automatic, a
-/// PC with plenty gives more. (Not a Mac: the graphics memory comes out of the same RAM.)
+/// PC with plenty gives more, and a small one less: the map's index and the pictures need the other half.
+/// (Not a Mac: the graphics memory comes out of the same RAM, see make_room.)
 fn tile_cache(asked: u64, automatic: bool, limit: u64, free: u64) -> u64 {
     if !automatic || cfg!(target_os = "macos") { return asked; }
     let room = (limit.saturating_sub(12 << 30) / 10 * 6).min(free / 100 * 35);
-    asked.max(room.min(24 << 30))
+    asked.min(limit / 100 * 45).max(room.min(24 << 30))
 }
 
 fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::Result<()> {
@@ -1975,7 +1976,7 @@ mod tests {
     fn tile_cache_grows_only_where_there_is_room() {
         let gb = |x: f64| (x * (1u64 << 30) as f64) as u64;
         let mb = |x: u64| super::tile_cache(8000 << 20, true, gb(x as f64 * 0.6), gb(x as f64 * 0.7)) >> 20;
-        assert_eq!((mb(16), mb(32)), (8000, 8000));
+        assert!((4_300..4_500).contains(&mb(16)) && (6_500..6_700).contains(&mb(24)) && mb(32) == 8000, "{} {} {}", mb(16), mb(24), mb(32));
         assert!((15_000..17_000).contains(&mb(64)) && mb(256) == 24 << 10);
         // little of it free right now, or a limit set by hand
         assert_eq!(super::tile_cache(8000 << 20, true, gb(38.0), gb(6.0)) >> 20, 8000);
