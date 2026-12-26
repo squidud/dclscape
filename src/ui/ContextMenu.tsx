@@ -9,6 +9,7 @@ import { Check, ChevronRight, type LucideIcon } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FC } from 'react'
 import { createPortal } from 'react-dom'
 import { kbd } from '../lib/keys'
+import { leave, useGlide } from './motion'
 
 export interface MenuAction {
   label: string
@@ -93,7 +94,7 @@ const MenuPanel: FC<{
   items: MenuAction[][]; x: number; y: number; altX?: number; title?: string; depth: number
   onClose: () => void; onBack?: () => void; focusFirst: boolean
 }> = ({ items, x, y, altX, title, depth, onClose, onBack, focusFirst }) => {
-  const ref = useRef<HTMLDivElement>(null)
+  const ref = useRef<HTMLDivElement | null>(null)
   const flat = items.flat()
   const enabled = flat.map((a, i) => (a.disabled === true ? -1 : i)).filter(i => i >= 0)
   const [active, setActive] = useState<number>(focusFirst ? (enabled[0] ?? -1) : -1)
@@ -111,6 +112,13 @@ const MenuPanel: FC<{
   const placed = pos != null
   useEffect(() => { if (placed) ref.current?.focus({ preventScroll: true }) }, [placed])
   useEffect(() => () => { if (hoverTimer.current != null) window.clearTimeout(hoverTimer.current) }, [])
+
+  const glide = useGlide<HTMLDivElement>(active, '.ctx-item.active')
+  // a menu that is gone, not swapped for another, fades
+  useLayoutEffect(() => {
+    const el = ref.current
+    return () => { if (depth === 0 && current == null) leave(el) }
+  }, [depth])
 
   const openSub = (i: number, viaKey: boolean): void => {
     const row = ref.current?.querySelector<HTMLElement>(`[data-i="${i}"]`)
@@ -157,7 +165,7 @@ const MenuPanel: FC<{
   const starts = items.map((_, gi) => items.slice(0, gi).reduce((sum, g) => sum + g.length, 0))
   return (
     <>
-      <div ref={ref} className="ctx-menu" role="menu" aria-label={title} tabIndex={-1} data-depth={depth}
+      <div ref={el => { ref.current = el; glide.current = el }} className={pos != null ? 'ctx-menu open' : 'ctx-menu'} role="menu" aria-label={title} tabIndex={-1} data-depth={depth}
         style={pos != null ? { left: pos.left / rootZoom(), top: pos.top / rootZoom() } : { left: x / rootZoom(), top: y / rootZoom(), visibility: 'hidden' }}
         onKeyDown={onKey} onContextMenu={e => { e.preventDefault(); e.stopPropagation() }}
         onPointerDown={e => e.stopPropagation()}>

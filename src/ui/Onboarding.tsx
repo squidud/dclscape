@@ -68,7 +68,7 @@ const steps: Step[] = [
     points: [
       <><b>Output</b> sets resolution and frame rate. <b>Export</b> asks where to save, then renders. Stop a video early and you keep the part that's done.</>,
       <>Exports wait for full map detail on every frame, so a 4K night shot can take a while. To play back smoothly while you work, switch the view to <b>Fast</b>.</>,
-      <>Help → First Shot Tutorial walks you through all of this hands-on.</>,
+      <>Help → First Shot Tutorial walks you through all of this hands-on. If something goes wrong, the <b>bug icon</b> at the top right sends a report.</>,
     ],
     keys: [['Ctrl M', 'Render & Export'], ['Ctrl Shift E', 'Export frame'], ['Ctrl O', 'Open project']],
   },

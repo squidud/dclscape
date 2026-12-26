@@ -27,3 +27,13 @@ export const PRESET_ICONS: Record<string, LucideIcon> = {
 }
 
 export const presetIcon = (id: string): LucideIcon => PRESET_ICONS[id] ?? Camera
+
+/** how the icon moves under the pointer: the way the camera would (`.mv-…` in motion.css) */
+const MOVES: Record<string, string> = {
+  orbitSlow: 'swing', orbit360: 'spin', vertigoTele: 'near', opHover: 'side', pedestal: 'up',
+  pushIn: 'right', pullBack: 'far', dronie: 'upleft', riseOverRidge: 'up', tiltUpReveal: 'up', craneTilt: 'upright', dollyZoom: 'near',
+  truck: 'side', opTrack: 'side', flyover: 'upright', opPullUp: 'upright', topDownRise: 'far', topDownTrack: 'side',
+  opHeli: 'side', heliApproach: 'right', fpvDive: 'dive', sunsetLapse: 'down', sunriseLapse: 'up', goldenHour: 'spin', harshNoon: 'spin', snowfall: 'spin',
+  stormRoll: 'side', overcast: 'side', morningFog: 'side', cirrus: 'side', rainy: 'down',
+}
+export const presetMove = (id: string): string => `mv-${MOVES[id] ?? 'near'}`

@@ -1,4 +1,4 @@
-import { presetIcon } from './presetIcons'
+import { presetIcon, presetMove } from './presetIcons'
 import { presetMenu } from './menus'
 import { useState, type FC } from 'react'
 
@@ -12,6 +12,7 @@ import { groundAlt, PRESET_CLEARANCE } from '../render/terrain'
 import { Row, Section, Segmented, WebLink } from './controls'
 import { LocationsTab } from './LocationsTab'
 import { POSE } from './goTo'
+import { useGlide, useTabPage } from './motion'
 
 export function applyPreset(preset: QuickPreset): void {
   const st = getState()
@@ -83,10 +84,10 @@ const PresetsTab: FC = () => {
       <div className="chips">
         {PRESET_CATEGORIES.map(c => <button key={c} className={c === cat ? 'on' : ''} onClick={() => setCat(c)}>{c}</button>)}
       </div>
-      <div className="preset-grid">
-        {QUICK_PRESETS.filter(p => p.category === cat).map(p => (
-          <button key={p.id} className="preset-card" onClick={() => applyPreset(p)} onContextMenu={e => presetMenu(e, p)} title={p.description}>
-            <span className="preset-icon">{(() => { const I = presetIcon(p.id); return <I size={18} strokeWidth={1.6} /> })()}</span>
+      <div className="preset-grid" key={cat}>
+        {QUICK_PRESETS.filter(p => p.category === cat).map((p, i) => (
+          <button key={p.id} className="preset-card" style={{ '--i': i } as React.CSSProperties} onClick={() => applyPreset(p)} onContextMenu={e => presetMenu(e, p)} title={p.description}>
+            <span className={`preset-icon ${presetMove(p.id)}`}>{(() => { const I = presetIcon(p.id); return <I size={18} strokeWidth={1.6} /> })()}</span>
             <span className="preset-name">{p.name}</span>
             <span className="preset-desc">{p.description}</span>
           </button>
@@ -147,16 +148,18 @@ const SourceTab: FC = () => {
 export const LeftPanel: FC = () => {
   const tab = useStore(s => s.ui.leftTab)
   const setUI = useStore(s => s.setUI)
+  const tabs = ['presets', 'locations', 'source'] as const
+  const row = useGlide<HTMLElement>(tab), page = useTabPage(tabs.indexOf(tab))
   return (
     <aside className="panel left">
-      <nav className="tabs">
-        {(['presets', 'locations', 'source'] as const).map(t => (
+      <nav className="tabs" ref={row}>
+        {tabs.map(t => (
           <button key={t} className={tab === t ? 'on' : ''} onClick={() => setUI({ leftTab: t })}>
             {t === 'presets' ? 'Presets' : t === 'locations' ? 'Locations' : 'Source'}
           </button>
         ))}
       </nav>
-      <div className="panel-scroll">
+      <div className="panel-scroll" ref={page}>
         {tab === 'presets' && <PresetsTab />}
         {tab === 'locations' && <LocationsTab />}
         <div hidden={tab !== 'source'}><SourceTab /></div>

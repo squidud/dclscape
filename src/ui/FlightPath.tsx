@@ -662,7 +662,7 @@ export const FlightPath: FC = () => {
     profRange.current = r
     return r
   })()
-  const PL = 42, PR = 10, PT = 12, PB = 18
+  const PL = 42, PR = 10, PT = 22, PB = 18
   const pX = (f: number): number => PL + f * Math.max(10, PW - PL - PR)
   const pY = (alt: number): number => PT + (1 - (alt - range.lo) / (range.hi - range.lo)) * Math.max(10, PH - PT - PB)
   const profLine = path.map(s => `${pX(profX(s)).toFixed(1)},${pY(s.alt).toFixed(1)}`)
@@ -785,7 +785,7 @@ export const FlightPath: FC = () => {
             return <g key={k.t} className={`flight-key ${cls} ${k.interp}`} transform={`translate(${c.x} ${c.y})`}
               onPointerDown={e => onCamKeyDown(e, k)} onContextMenu={e => onContext(e, k)}>
               {k.interp === 'hold' ? <rect x={-5} y={-5} width={10} height={10} /> : <rect x={-5} y={-5} width={10} height={10} transform="rotate(45)" />}
-              {labelled.has(k.t) && <text x={9} y={4} className="fp-klabel">{fmt(k.t)}</text>}
+              {labelled.has(k.t) && Math.abs(k.t - time) > 0.02 && <text x={9} y={4} className="fp-klabel">{fmt(k.t)}</text>}
               <title>{`Camera key ${fmt(k.t)} · ${fmtHeight(k.alt, 1)} · ${k.interp}\nDrag to move (Shift: lock axis) · Right-click for options`}</title>
             </g>
           })}
@@ -840,7 +840,7 @@ export const FlightPath: FC = () => {
               </rect>
             })}
             <text x={PW - PR} y={PH - 5} textAnchor="end" className="axis">{useDist ? `distance · ${fmtDist(totalD)}` : 'time'}</text>
-            <text x={4} y={PT - 2} className="axis">alt m</text>
+            <text x={PL - 4} y={10} textAnchor="end" className="axis">alt m</text>
           </svg>
         </div>
       )}

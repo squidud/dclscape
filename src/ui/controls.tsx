@@ -1,20 +1,31 @@
-import { ChevronDown, ChevronLeft, ChevronRight, Diamond, X } from 'lucide-react'
-import { useRef, useState, type FC, type ReactNode } from 'react'
+import { ChevronLeft, ChevronRight, Diamond, X } from 'lucide-react'
+import { useEffect, useRef, useState, type FC, type ReactNode } from 'react'
 import { DEFAULT_VALUES, beginGesture, getState, oneStep, useStore } from '../state/store'
 import { openLink } from '../lib/native'
+import { useGlide } from './motion'
 import { PARAM_MAP, evaluateTrack } from '../lib/timeline'
 
 export const Section: FC<{ title: string; children: ReactNode; right?: ReactNode; collapsed?: boolean }> = ({ title, children, right, collapsed = false }) => {
   const [open, setOpen] = useState(!collapsed)
+  // what folds is still there until it is shut
+  const [moving, setMoving] = useState(false)
+  const shut = useRef(0)
+  useEffect(() => () => window.clearTimeout(shut.current), [])
+  const fold = (): void => {
+    setOpen(!open)
+    setMoving(true)
+    window.clearTimeout(shut.current)
+    shut.current = window.setTimeout(() => setMoving(false), 150)
+  }
   return (
     <section className="section">
-      <header onClick={() => setOpen(!open)}>
-        <span className="caret">{open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}</span>
+      <header onClick={fold}>
+        <span className={open ? 'caret open' : 'caret'}><ChevronRight size={12} /></span>
         <h3>{title}</h3>
         <div className="spacer" />
         <div onClick={e => e.stopPropagation()}>{right}</div>
       </header>
-      {open && <div className="section-body">{children}</div>}
+      {(open || moving) && <div className={`fold${moving ? open ? ' opening' : ' closing' : ''}`}><div className="section-body">{children}</div></div>}
     </section>
   )
 }
@@ -170,13 +181,16 @@ export const Select: FC<{ value: string; options: { value: string; label: string
   </select>
 )
 
-export const Segmented: FC<{ value: string; options: { value: string; label: string; title?: string }[]; onChange: (v: string) => void }> = ({ value, options, onChange }) => (
-  <div className="segmented">
-    {options.map(o => (
-      <button key={o.value} title={o.title} className={o.value === value ? 'on' : ''} onClick={() => onChange(o.value)}>{o.label}</button>
-    ))}
-  </div>
-)
+export const Segmented: FC<{ value: string; options: { value: string; label: string; title?: string }[]; onChange: (v: string) => void }> = ({ value, options, onChange }) => {
+  const row = useGlide<HTMLDivElement>(value)
+  return (
+    <div className="segmented" ref={row}>
+      {options.map(o => (
+        <button key={o.value} title={o.title} className={o.value === value ? 'on' : ''} onClick={() => onChange(o.value)}>{o.label}</button>
+      ))}
+    </div>
+  )
+}
 
 export const Toggle: FC<{ value: boolean; onChange: (v: boolean) => void; label?: string }> = ({ value, onChange, label }) => (
   <button role="switch" aria-checked={value} className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)}>

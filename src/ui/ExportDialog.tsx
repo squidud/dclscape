@@ -10,6 +10,8 @@ import { ffmpegAvailable, installFfmpeg, isTauri, tempSpace } from '../lib/nativ
 import { engineSupport } from '../render/nativeExport'
 import { CloseButton, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { useWindowKeys } from './keyboard'
+import { noteProblem } from '../lib/problems'
+import { reportBug } from './ReportDialog'
 
 export const FORMATS: { value: ExportFormat; label: string; desc: string }[] = [
   { value: 'mp4', label: 'MP4 · H.264 · Rec.709', desc: 'Graded-looking delivery file. 8-bit, view transform applied, no watermark.' },
@@ -110,6 +112,7 @@ export const ExportDialog: FC = () => {
       const err = e as Error
       // what was finished is kept as a video of its own
       const kept = partialVideo.path != null ? ` The finished part is saved as ${partialVideo.path.split(/[\\/]/).pop()}, next to where the full video would be.` : ''
+      noteProblem(err)
       setError((err.name === 'AbortError' ? 'Export cancelled.' : err.message) + kept)
     } finally {
       abortRef.current = null
@@ -190,7 +193,7 @@ export const ExportDialog: FC = () => {
                 : hasEngineTimes() ? 'Render time estimate: shown after your first native-engine video on this computer (a still has no later frames to time).' : 'Render time estimate: shown after your first native-engine render on this computer.'}</p>
             })()}
             {useEngine && space != null && space < need && <p className="hint warn">Only {(space / 1e9).toFixed(0)} GB free on the drive with the temporary folder. This render may need about {(need / 1e9).toFixed(0)} GB there while it runs.</p>}
-            {error != null && <p className="hint warn">{error}</p>}
+            {error != null && <p className="hint warn" role="alert">{error}{error.startsWith('Export cancelled') ? null : <> <button className="link" onClick={reportBug}>Report this</button></>}</p>}
             {done && <p className="ok">{still ? 'Still saved.' : 'Export complete.'}</p>}
             <div className="foot-actions">
               <button onClick={() => { set(() => ({ exportSettings: settings })); setUI({ status: 'Render settings saved for this shot', exportOpen: false }) }}>Save shot settings</button>
@@ -234,9 +237,11 @@ const LiveSlot: FC<{ aspect: number }> = ({ aspect }) => {
     const ro = new ResizeObserver(place)
     ro.observe(el)
     window.addEventListener('resize', place)
+    window.addEventListener('animationend', place) // (the window has come to rest)
     return () => {
       ro.disconnect()
       window.removeEventListener('resize', place)
+      window.removeEventListener('animationend', place)
       document.body.classList.remove('export-live-on')
     }
   }, [])

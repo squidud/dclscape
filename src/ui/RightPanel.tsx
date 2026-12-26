@@ -18,6 +18,7 @@ const DEF = defaultProject()
 import { geoToECEF, readPose } from '../lib/geo'
 import { dofLimits } from '../lib/optics'
 import { Vector3 } from 'three'
+import { useGlide, useTabPage } from './motion'
 import { ParamRow, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { CameraThumb, LensThumb } from './LensModel'
 import { lookNote } from './CameraLibrary'
@@ -313,10 +314,7 @@ const MotionTab: FC = () => {
   return (
     <>
       <Section title="Flying">
-        <div className="btnrow">
-          <button className={ui.viewMode === 'fpv' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'fpv' })}>First person</button>
-          <button className={ui.viewMode === 'orbit' ? 'primary' : ''} onClick={() => setUI({ viewMode: 'orbit' })}>Orbit set-up</button>
-        </div>
+        <Segmented value={ui.viewMode} options={[{ value: 'fpv', label: 'First person' }, { value: 'orbit', label: 'Orbit set-up' }]} onChange={v => setUI({ viewMode: v as typeof ui.viewMode })} />
         <Row label="Fly speed" hint={kbd('Navigation multiplier on speed, climb and descent. Mouse wheel (Ctrl+wheel with a zoom lens, where the wheel zooms) or [ ] while flying.')}>
           <Slider value={p.flySpeed ?? 1} reset={1} min={0.1} max={20} log step={0.01} format={x => `×${x < 1 ? x.toFixed(2) : x.toFixed(1)}`} onChange={x => set(() => ({ flySpeed: x }))} />
         </Row>
@@ -456,12 +454,13 @@ export const RightPanel: FC = () => {
   const tab = useStore(s => s.ui.rightTab)
   const setUI = useStore(s => s.setUI)
   const tabs = [['camera', 'Camera'], ['lens', 'Lens'], ['motion', 'Flight'], ['environment', 'Simulation'], ['output', 'Output']] as const
+  const row = useGlide<HTMLElement>(tab), page = useTabPage(tabs.findIndex(t => t[0] === tab))
   return (
     <aside className="panel right">
-      <nav className="tabs">
+      <nav className="tabs" ref={row}>
         {tabs.map(([id, label]) => <button key={id} className={tab === id ? 'on' : ''} onClick={() => setUI({ rightTab: id })}>{label}</button>)}
       </nav>
-      <div className="panel-scroll">
+      <div className="panel-scroll" ref={page}>
         {tab === 'camera' && <CameraTab />}
         {tab === 'lens' && <LensTab />}
         {tab === 'motion' && <MotionTab />}

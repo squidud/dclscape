@@ -1,6 +1,8 @@
 // Using the interface without a mouse.
 
-import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
+
+import { leave } from './motion'
 
 /** makes a clickable row reachable with the keyboard: Tab to it, Enter to press it */
 export const pressable = (press: () => void): { role: 'button'; tabIndex: 0; onClick: () => void; onKeyDown: (e: ReactKeyboardEvent) => void } =>
@@ -16,12 +18,21 @@ export function useWindowKeys(onClose?: () => void, open = true): RefObject<HTML
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   useEffect(() => { close.current = onClose })
+  useLayoutEffect(() => {
+    if (!open) return
+    const win = ref.current?.closest('.modal-bg, .tour-backdrop')
+    return () => leave(win)
+  }, [open])
   useEffect(() => {
     const win = ref.current, was = document.activeElement
     if (!open || win == null) return
     if (!win.contains(was)) win.focus({ preventScroll: true })
     const onTop = (): boolean => [...document.querySelectorAll('[aria-modal="true"]')].at(-1) === win
-    const onEsc = (e: KeyboardEvent): void => { if (e.key === 'Escape' && onTop() && document.querySelector('.ctx-menu') == null) close.current?.() }
+    const onEsc = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.defaultPrevented || !onTop() || document.querySelector('.ctx-menu:not(.leaving)') != null) return
+      e.preventDefault() // (this window is gone before the one under it is asked: that one stays)
+      close.current?.()
+    }
     const onTab = (e: KeyboardEvent): void => {
       if (e.key !== 'Tab' || !onTop()) return
       const items = [...win.querySelectorAll<HTMLElement>(REACHABLE)].filter(x => x.tabIndex >= 0 && !x.matches(':disabled') && x.checkVisibility())

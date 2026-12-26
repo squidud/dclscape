@@ -52,7 +52,7 @@ Each shot streams many tiles, so keep an eye on your monthly usage under **Usage
 | Viewport | The live camera view. Right-click for quick actions. |
 | Right panel | **Camera**, **Lens** (each with its library), **Flight**, **Simulation** (time, weather, building glass, birds, traffic), **Output** |
 | Timeline | Playhead, keyframes and the flight path. Ctrl+wheel zooms, Shift+wheel moves along |
-| Top bar | Project & Shots, the place (click it to go somewhere else), Save, Undo/Redo, Settings, Render still, Export |
+| Top bar | Project & Shots, the place (click it to go somewhere else), Save, Undo/Redo, Settings, help, Report a bug, Render still, Export |
 
 Right-click the view to place things, set focus or the subject, key the camera and more.
 
@@ -119,6 +119,10 @@ Use **Orbit** in the viewport toolbar to look around a subject with the mouse in
 | Ctrl+S / Ctrl+Shift+S | Save / Save as |
 | Ctrl+O / Ctrl+N | Open / new project |
 | Ctrl+, | Settings |
+
+### Report a bug
+
+Click the bug icon at the top right, or **Help → Report a Bug**. Say what happened, and DCLScape opens a filled-in report on GitHub for you to check and submit (you need a free account). It lists your DCLScape version, system, graphics card, shot settings and recent errors, and shows you all of it first. Map keys, file names and your project are left out.
 
 ### Labels and outlines
 

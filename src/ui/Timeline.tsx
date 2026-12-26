@@ -4,10 +4,11 @@
 // view), retimed, deleted, and their interpolation changed.
 
 import { ChevronDown, ChevronLeft, ChevronRight, Circle, Diamond, Maximize2, Minus, Pause, Play, Plus, Repeat, SkipBack, SkipForward, StepBack, StepForward, X } from 'lucide-react'
-import { memo, useEffect, useMemo, useRef, useState, type FC, type RefObject } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type FC, type ReactNode, type RefObject } from 'react'
 
 import { beginGesture, getState, useStore } from '../state/store'
 import { pressable } from './keyboard'
+import { useGlide } from './motion'
 import { PARAMS, PARAM_MAP, dragHandle, evaluateTrack, formatTimecode, inRange, joinHandles, moments, segmentHandles, type Interp, type Keyframe, type Tracks } from '../lib/timeline'
 import { cameraKeyTimes, jumpToKey, keyCameraPose } from './RightPanel'
 import { runtime } from '../state/runtime'
@@ -57,10 +58,33 @@ const Keys = memo<RowProps & { param: string; keys: Keyframe[] }>(({ param, keys
 const KeyValue: FC<{ param: string; k: Keyframe }> = ({ param, k }) => {
   const [text, setText] = useState<string | null>(null)
   const put = (v: number): void => { if (Number.isFinite(v)) getState().setKey(param, k.id, { v }) }
-  return <input className="keyval" type="number" step="any" aria-label="Value" value={text ?? Number(k.v.toFixed(6))} onFocus={() => beginGesture('focusout')}
+  return <input className="keyval" type="number" step="any" aria-label="Value" value={text ?? Number(k.v.toFixed(/l(on|at)$/i.test(param) ? 6 : 2))} onFocus={() => beginGesture('focusout')}
     onChange={e => { const v = e.target.valueAsNumber; setText(e.target.value); if (inRange(param, v) === v) put(v) }}
     onBlur={e => { if (text != null) put(e.target.valueAsNumber); setText(null) }}
     onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} />
+}
+
+/** the round values between two numbers, about `n` of them */
+function roundSteps(lo: number, hi: number, n: number): number[] {
+  const raw = (hi - lo) / n, p = 10 ** Math.floor(Math.log10(raw)), f = raw / p
+  const step = (f >= 5 ? 5 : f >= 2 ? 2 : 1) * p
+  const out: number[] = []
+  for (let i = Math.ceil(lo / step); i * step <= hi; i++) out.push(i * step)
+  return out
+}
+
+/** a curve as tall as the timeline leaves room for */
+const CurveArea: FC<{ children: (height: number) => ReactNode }> = ({ children }) => {
+  const ref = useRef<HTMLDivElement>(null)
+  const [h, setH] = useState(150)
+  useEffect(() => {
+    const el = ref.current
+    if (el == null) return
+    const ro = new ResizeObserver(() => setH(Math.max(90, el.clientHeight)))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  return <div className="curve-area" ref={ref}>{children(h)}</div>
 }
 
 function useWidth(ref: React.RefObject<HTMLElement | null>): number {
@@ -136,6 +160,7 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
     return { lo: lo - pad, hi: hi + pad }
   }, [keys, duration, angle])
   const y = (v: number): number => height - ((v - lo) / (hi - lo)) * height
+  const ticks = roundSteps(lo, hi, Math.max(2, Math.round(height / 45))).filter(v => y(v) > 14)
   const path = useMemo(() => {
     let d = ''
     for (let i = 0; i <= width; i += 2) {
@@ -144,7 +169,7 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
       d += `${i === 0 ? 'M' : 'L'}${i},${y(v).toFixed(1)}`
     }
     return d
-  }, [keys, width, lo, hi, x(0), x(1)]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [keys, width, height, lo, hi, x(0), x(1)]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [box, setBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
 
@@ -227,9 +252,8 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
   return (
     <svg className="curves" width={width} height={height} onPointerDown={startBox}
       onContextMenu={e => { if ((e.target as Element).closest('.ckey') == null) laneMenu(e, tFromX(e.clientX - e.currentTarget.getBoundingClientRect().left), param) }}>
-      {[0.25, 0.5, 0.75].map(f => <line key={f} x1={0} x2={width} y1={height * f} y2={height * f} className="grid" />)}
-      <text x={4} y={12} className="axis">{hi.toFixed(2)}{def?.unit}</text>
-      <text x={4} y={height - 4} className="axis">{lo.toFixed(2)}{def?.unit}</text>
+      {ticks.map(v => <line key={v} x1={0} x2={width} y1={y(v)} y2={y(v)} className="grid" />)}
+      {ticks.map(v => <text key={v} x={6} y={y(v) - 3} className="axis">{Number(v.toFixed(6))}{def?.unit === '°' ? '°' : ` ${def?.unit ?? ''}`}</text>)}
       <path d={path} stroke={def?.color ?? '#fff'} fill="none" strokeWidth={1.6} />
       {handles.map(h => (
         <g key={h.k.id + h.side} className={`chandle${h.k.corner === true ? ' corner' : ''}`}>
@@ -339,7 +363,7 @@ export const Timeline: FC = () => {
     const onKey = (e: KeyboardEvent): void => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return
       if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]') != null) return
-      if (document.querySelector('[aria-modal="true"], .ctx-menu') != null) return
+      if (document.querySelector('[aria-modal="true"], .ctx-menu:not(.leaving)') != null) return
       const k = keyOf(e)
       if (k === 'c' && getState().ui.selectedKeys.length > 0) { e.preventDefault(); copyKeys() }
       else if (k === 'v') { e.preventDefault(); pasteKeys() }
@@ -414,6 +438,7 @@ export const Timeline: FC = () => {
   })
 
   const tracksRef = useRef<HTMLDivElement>(null)
+  const views = useGlide<HTMLSpanElement>(ui.timelineView)
   const startMarquee = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0) return
     const el = tracksRef.current
@@ -474,14 +499,19 @@ export const Timeline: FC = () => {
         <button className={ui.loop ? 'on' : ''} onClick={() => setUI({ loop: !ui.loop })} title="Loop" aria-label="Loop"><Repeat size={14} /></button>
         <Clock fps={fps} duration={duration} />
         <span className="sep" />
+        {/* (a narrow timeline breaks into rows between these groups, not inside them) */}
+        <span className="group-keys">
         <button onClick={() => jumpToKey(-1)} title="Previous camera key (↓)" aria-label="Previous camera key"><ChevronLeft size={14} /><Diamond size={10} /></button>
         <KeyCamera />
         <button onClick={() => jumpToKey(1)} title="Next camera key (↑)" aria-label="Next camera key"><Diamond size={10} /><ChevronRight size={14} /></button>
         <button className={ui.autoKey ? 'on rec' : ''} onClick={() => setUI({ autoKey: !ui.autoKey })} title="Auto-key: record changes at the playhead"><Circle size={9} fill="currentColor" /> <span>Auto<span className="lbl-long">-key</span></span></button>
+        </span>
         <span className="sep" />
+        <span className="group-views" ref={views}>
         <button className={ui.timelineView === 'dopesheet' ? 'on' : ''} onClick={() => setUI({ timelineView: 'dopesheet' })}>Dopesheet</button>
         <button className={ui.timelineView === 'curves' ? 'on' : ''} onClick={() => setUI({ timelineView: 'curves' })}>Curves</button>
         <button className={ui.timelineView === 'path' ? 'on' : ''} onClick={() => setUI({ timelineView: 'path' })}><span>Flight<span className="lbl-long">&nbsp;Path</span></span></button>
+        </span>
       </div>
       {ui.selectedKeys.length > 0 && ui.timelineView !== 'path' && (
         <div className="keysel" role="group" aria-label="Selected keyframes">
@@ -551,10 +581,10 @@ export const Timeline: FC = () => {
               </div>
             ))}
           </div>
-          <div className="curve-area">
-            {curveParam != null ? <CurveView param={curveParam} width={width} height={150} x={x} tFromX={tFromX} /> : <div className="empty">Nothing animated yet.</div>}
+          <CurveArea>{height => <>
+            {curveParam != null ? <CurveView param={curveParam} width={width} height={height} x={x} tFromX={tFromX} /> : <div className="empty">Nothing animated yet.</div>}
             <Head className="playhead" x={x} width={width} />
-          </div>
+          </>}</CurveArea>
         </div>
       )}
     </div>

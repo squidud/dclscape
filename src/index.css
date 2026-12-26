@@ -42,7 +42,7 @@ body { user-select: none; -webkit-user-select: none; cursor: default; }
 input, textarea, [contenteditable=true], .selectable { user-select: text; -webkit-user-select: text; }
 img, svg { -webkit-user-drag: none; }
 ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button {
   background: var(--bg3); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer;
   transition: background .12s, border-color .12s, color .12s;
@@ -56,7 +56,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.primary:hover:not(:disabled) { background: #fffdf6; border-color: #fffdf6; }
 button.big { padding: 9px 18px; font-size: 13px; }
 button.danger { color: var(--danger); border-color: rgba(255,102,112,.35); background: transparent; }
-input, select {
+input, select, textarea {
   background: var(--bg0); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; min-width: 0; width: 100%;
   transition: border-color .12s;
 }
@@ -273,12 +273,12 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .ruler-head::before { content: ''; position: absolute; top: 0; left: -5px; border: 5.5px solid transparent; border-top: 7px solid var(--accent); border-bottom: 0; }
 .playhead { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--accent); pointer-events: none; box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 60%, transparent); }
 .marquee { position: absolute; border: 1px solid var(--accent2); background: rgba(122,168,255,.1); pointer-events: none; border-radius: 2px; z-index: 3; }
-.curves-wrap { display: flex; }
+.curves-wrap { display: flex; flex: 1; min-height: 0; }
 .curve-list { overflow-y: auto; border-right: 1px solid var(--line); }
 .curve-list .label { padding: 5px 10px; }
 .curve-list .label.on { color: var(--accent); }
-.curve-area { position: relative; }
-svg.curves { display: block; background: var(--bg0); cursor: crosshair; }
+.curve-area { position: relative; flex: 1; min-width: 0; min-height: 90px; }
+svg.curves { position: absolute; inset: 0; display: block; background: var(--bg0); cursor: crosshair; }
 svg.curves .grid { stroke: rgba(255,255,255,.05); }
 svg.curves .axis { fill: var(--muted); font-size: 9px; font-family: var(--mono); }
 svg.curves .ckey { fill: #22252c; stroke: #fff; stroke-width: 1.5; cursor: grab; }

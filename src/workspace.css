@@ -445,3 +445,38 @@ input.year { width: 76px; flex: 0 0 76px; margin-left: auto; text-align: right; 
 .failed.whole p { max-width: 400px; font-size: 13px; }
 .failed.whole pre { width: min(640px, 90vw); text-align: left; }
 .modal .failed { padding: 0; }
+
+/* report a bug (ReportDialog.tsx) */
+.modal.report { width: min(500px, calc(100vw - 32px)); }
+.report-body { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; overflow-y: auto; }
+.report-body > label { font-weight: 500; margin-bottom: -4px; }
+.report-body textarea { min-height: 116px; }
+.report-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.report-row small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+.report-body summary { width: fit-content; color: var(--text-2); cursor: pointer; }
+.report-body summary:hover { color: var(--text); }
+.report-body pre { margin: 8px 0 0; padding: 10px 12px; max-height: 170px; overflow: auto; background: var(--bg0); border: 1px solid var(--line); border-radius: 6px; color: var(--text-2); font: 11px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.report-body .hint { margin: 0; }
+.modal.report .modal-foot button { flex: none; }
+.report-note { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 11px; line-height: 1.35; }
+.report-note svg { flex: none; color: var(--ok); }
+.report-note.warn { color: var(--key); }
+
+/* fold-out details: the same caret as the sections */
+summary { display: flex; align-items: center; gap: 7px; list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: ''; flex: none; width: 5px; height: 5px; margin-inline: 1px 2px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .12s; }
+details[open] > summary::before { transform: translateY(-1px) rotate(45deg); }
+.failed summary { justify-content: center; }
+/* nothing follows the last section: no line under it */
+.section:last-child { border-bottom: 0; }
+/* values line up whether or not their row has a keyframe diamond */
+.section-body:has(.param) > .row > .row-ctrl > .slider { margin-right: 20px; }
+.group-keys, .group-views { display: inline-flex; align-items: center; gap: 2px; }
+svg.curves .axis { paint-order: stroke; stroke: var(--bg0); stroke-width: 3px; }
+/* a narrow flight view: the hint beside the map says it already */
+@container timeline (max-width: 700px) {
+  .fp-empty { display: none; }
+  .fp-readout { flex-direction: column; gap: 1px; bottom: 34px; }
+}
+@container (max-width: 640px) { .transport .tc + .sep { display: none; } }

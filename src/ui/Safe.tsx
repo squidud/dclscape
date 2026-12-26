@@ -7,6 +7,8 @@ import { endBoot } from '../lib/boot'
 import { newProject, saveProject } from '../state/projectFile'
 import { autosaveNow } from '../state/autosave'
 import { getState } from '../state/store'
+import { noteProblem } from '../lib/problems'
+import { ReportHost, reportBug } from './ReportDialog'
 
 interface Props {
   /** the part, as the start of a sentence; none: the whole window */
@@ -23,7 +25,8 @@ export class Safe extends Component<Props, { error: string | null }> {
     return { error: e instanceof Error ? e.stack ?? e.message : String(e) }
   }
 
-  componentDidCatch(): void {
+  componentDidCatch(e: unknown): void {
+    noteProblem(e)
     if (this.props.name != null) return
     endBoot()
     // (a render or recording ended with the window: it would keep the project locked)
@@ -45,14 +48,16 @@ export class Safe extends Component<Props, { error: string | null }> {
           <button className="primary" autoFocus onClick={() => location.reload()}>Reopen</button>
           <button onClick={() => void saveProject(true)}>Save project as…</button>
           <button onClick={() => void newProject().then(this.again)}>New project</button>
+          <button onClick={reportBug}>Report this</button>
         </div>
         {details}
+        <ReportHost />
       </main>
     )
     const box = (
       <div className="failed" role="alert">
         <p>{name} stopped working. Everything else still does, and your project is kept.</p>
-        <div className="btn-row">{onClose != null ? <button autoFocus onClick={onClose}>Close</button> : <button onClick={this.again}>Try again</button>}</div>
+        <div className="btn-row">{onClose != null ? <button autoFocus onClick={onClose}>Close</button> : <button onClick={this.again}>Try again</button>}<button onClick={reportBug}>Report this</button></div>
         {details}
       </div>
     )

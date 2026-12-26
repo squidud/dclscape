@@ -10,5 +10,8 @@ export function endBoot(): void {
   const el = document.getElementById('boot')
   if (el == null) return
   el.classList.add('out')
+  // (the panels come in as it goes: motion.css)
+  document.documentElement.classList.add('arrive')
+  setTimeout(() => document.documentElement.classList.remove('arrive'), 1400)
   setTimeout(() => el.remove(), 1300)
 }

@@ -5,12 +5,13 @@ import { isTauri } from '../lib/native'
 import { addShot, currentProduction, deleteShot, selectShot } from '../state/production'
 import { clearRecent, closeProject, isDirty, loadRecent, newProject, openProject, openProjectPath, openRecent, packageProject, revertProject, saveCopy, saveProject, windowTitle } from '../state/projectFile'
 import { ProjectsDialog } from './ProjectsDialog'
-import { CircleHelp, MapPin, Settings } from 'lucide-react'
+import { Bug, CircleHelp, MapPin, Settings } from 'lucide-react'
 import { openContextMenu, isContextMenuOpen, closeContextMenu, type MenuEntry } from './ContextMenu'
 import { canPaste, copyKeys, pasteKeys, selectAllKeys } from './menus'
 import { autosaveDir, autosaveNow } from '../state/autosave'
 import { confirmDelete } from './confirm'
 import { SettingsDialog } from './SettingsDialog'
+import { ReportHost, reportBug } from './ReportDialog'
 import { ContextMenuHost } from './ContextMenu'
 import { ConfirmHost } from './confirm'
 import { applyUiScale, getSettings } from '../state/settings'
@@ -154,6 +155,7 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
       { label: 'Workspace Walkthrough', onSelect: onTour },
       { label: 'First Shot Tutorial', onSelect: onTutorial },
       desktop && { label: 'Check for Updates…', onSelect: () => window.dispatchEvent(new Event('dclscape-check-updates')) },
+      { label: 'Report a Bug…', onSelect: reportBug },
       'sep',
       { label: `About DCLScape ${__APP_VERSION__}`, onSelect: () => getState().setUI({ status: `DCLScape ${__APP_VERSION__} · Map data © Google, Cesium, OpenStreetMap contributors` }) },
     ],
@@ -195,9 +197,10 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
       <input className="shot-name" aria-label="Shot name" value={name} onChange={e => set(() => ({ name: e.target.value }), false)} />
       <button className="loc-name" title={kbd('Find another place (Ctrl+F)')} onClick={findPlace}><MapPin size={13} strokeWidth={1.8} /><span>{location}</span></button>
       <div className="spacer" />
-      {status !== '' && <span className="status" onClick={() => getState().setUI({ status: '' })}>{status}</span>}
+      {status !== '' && <span key={status} className="status" onClick={() => getState().setUI({ status: '' })}>{status}</span>}
       <button className="top-tool icon-only" aria-label="Settings" title={kbd('Settings (Ctrl+,)')} onClick={() => setSettingsOpen(true)}><Settings size={17} /></button>
       <button className="top-tool icon-only" aria-label="Workspace walkthrough" title="Workspace walkthrough" onClick={onTour}><CircleHelp size={17} /></button>
+      <button className="top-tool icon-only" aria-label="Report a bug" title="Report a bug" onClick={reportBug}><Bug size={16} /></button>
       <button onClick={() => getState().setUI({ exportOpen: true, exportStill: true, playing: false })} title="Render the frame at the playhead to an image">Still</button>
       <button className="primary" onClick={() => getState().setUI({ exportOpen: true, exportStill: false })}>Export</button>
     </header>
@@ -207,6 +210,7 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
     {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
     <ContextMenuHost />
     <ConfirmHost />
+    <ReportHost />
     </>
   )
 }

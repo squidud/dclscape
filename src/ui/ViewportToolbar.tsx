@@ -1,4 +1,6 @@
 import type { FC, ReactNode } from 'react'
+
+import { useGlide } from './motion'
 import {
   Aperture, Box, Focus, Crosshair, MonitorCog, Gauge, Grid3x3, Layers, Orbit, Plane, ScanEye, Sun, Waves, Zap,
 } from 'lucide-react'
@@ -30,8 +32,9 @@ const VIEWS: Opt<ViewMode>[] = [
 ]
 
 function Seg<T extends string>({ value, options, onChange, compact }: { value: T; options: Opt<T>[]; onChange: (v: T) => void; compact?: boolean }): ReactNode {
+  const row = useGlide<HTMLDivElement>(value)
   return (
-    <div className="vt-seg">
+    <div className="vt-seg" ref={row}>
       {options.map(o => (
         <button key={o.value} className={o.value === value ? 'on' : ''} title={o.title} onClick={() => onChange(o.value)}>
           {o.icon}{!compact && <span>{o.label}</span>}

@@ -4,6 +4,8 @@ import { canEncodeH264, formatEta, partialVideo, pickDirectory, runExport, type 
 import { engineSupport } from '../render/nativeExport'
 import { RESOLUTIONS } from '../lib/bodies'
 import { safeName } from '../lib/safeName'
+import { noteProblem } from '../lib/problems'
+import { reportBug } from './ReportDialog'
 import { FORMATS, QUALITY, STILL_FORMATS } from './ExportDialog'
 import { currentProduction, selectShot } from '../state/production'
 import { getState, type ShotEntry } from '../state/store'
@@ -71,12 +73,13 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
           update(shot.id, { label: 'Rendered' })
         } catch (e) {
           const cancelled = controller.signal.aborted
+          if (!cancelled) noteProblem(e)
           const kept = partialVideo.path != null ? ' · the finished part is kept' : ''
           update(shot.id, { label: (cancelled ? 'Cancelled' : String((e as Error)?.message ?? e)) + kept, failed: !cancelled })
         }
       }
     } catch (e) {
-      if ((e as Error)?.name !== 'AbortError') setError(String(e))
+      if ((e as Error)?.name !== 'AbortError') { noteProblem(e); setError(String(e)) }
     } finally {
       selectShot(initial.active)
       abort.current = null
@@ -117,7 +120,7 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
           {failed.length > 0 && <button disabled={locked} onClick={() => void render(failed, true)}>Retry failed shots</button>}
         </>}
       </div>
-      {error && <p className="hint warn" role="alert">{error}</p>}
+      {error && <p className="hint warn" role="alert">{error} <button className="link" onClick={reportBug}>Report this</button></p>}
     </Section>
   )
 }

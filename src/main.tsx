@@ -4,10 +4,15 @@ import '@fontsource/ibm-plex-mono/400.css'
 import '@fontsource/ibm-plex-mono/500.css'
 import './index.css'
 import './workspace.css'
+import './motion.css'
 import { boot, endBoot } from './lib/boot'
 import { mirrorDurableStorage, restoreDurableStorage } from './lib/durableStorage'
 import { keepAwake } from './lib/native'
+import { watchProblems } from './lib/problems'
+import { followPointer } from './ui/motion'
 
+watchProblems()
+followPointer()
 // restore the desktop app's saved state before the store reads localStorage
 void restoreDurableStorage().then(async () => {
   mirrorDurableStorage()
