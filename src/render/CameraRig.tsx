@@ -17,7 +17,7 @@ import { getState, useStore } from '../state/store'
 import { notifyRuntime, runtime } from '../state/runtime'
 import { keyOf } from '../lib/keys'
 import { applyLookAt, applyPose, ecefToGeo, geoToECEF, readPose, enu, wrap180 } from '../lib/geo'
-import { evaluateAll, newKeyId, sortKeys, type Keyframe, type Tracks } from '../lib/timeline'
+import { evaluateAll, evaluateTrack, newKeyId, sortKeys, type Keyframe, type Tracks } from '../lib/timeline'
 import { getBody } from '../lib/bodies'
 import { getLens, lensCa, lensCoverage, lensDistortion, lensFill } from '../lib/lenses'
 import { computeExposure, fieldOfView } from '../lib/exposure'
@@ -446,16 +446,23 @@ export const CameraRig: FC = () => {
       aeTarget.current = Math.log(metered)
     } else if (adaptDt > 0) {
       const lm = Math.log(metered)
+      // A time-lapse runs through dawn in seconds: there the exposure follows the light instead of
+      // trailing it like a hand-held camera (2 stops a second left such shots stops too bright).
+      const sun = project.tracks.timeOfDay
+      const at = runtime.exportMode ? runtime.exportTime : ui.time
+      const hours = (ui.playing || runtime.exportMode) && sun != null && sun.length > 1
+        ? Math.abs((evaluateTrack(sun, at + 0.25) ?? 0) - (evaluateTrack(sun, at - 0.25) ?? 0)) / 0.5 : 0
+      const lapse = 1 + Math.min(hours * 24, 24)
       // deadband only while the shot is moving; when paused it settles exactly,
       // which is what export frame 0 snaps to — so preview and render agree
-      const DEAD = ui.playing || flying ? 0.3 * Math.LN2 : 0
+      const DEAD = ui.playing || flying ? 0.3 * Math.LN2 / lapse : 0
       if (Math.abs(lm - aeTarget.current) > DEAD || aeTarget.current === -Infinity) aeTarget.current = lm
       const cur = Math.log(smoothLum.current)
       const err = aeTarget.current - cur
       // brighter scenes are caught a bit faster than darker ones (highlight protection)
-      const rate = err > 0 ? 1.4 : 1.0
+      const rate = (err > 0 ? 1.4 : 1.0) * lapse
       // ease: proportional with a speed cap of 2 EV/s
-      const stepLn = Math.sign(err) * Math.min(Math.abs(err) * (1 - Math.exp(-adaptDt * rate)), 2 * Math.LN2 * adaptDt)
+      const stepLn = Math.sign(err) * Math.min(Math.abs(err) * (1 - Math.exp(-adaptDt * rate)), 2 * Math.LN2 * adaptDt * lapse)
       smoothLum.current = Math.exp(cur + stepLn)
     }
     runtime.exposure = computeExposure({

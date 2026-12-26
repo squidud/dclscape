@@ -5,7 +5,7 @@
 - Renders wait when the internet drops, instead of failing, and keep the computer awake from start to end.
 - Closing DCLScape during a render asks first, and an update waits until the render is done.
 - Everything renders with the native engine now, Batch Render too; the older browser renderer is gone. A map from your own 3D Tiles address can be viewed but not rendered.
-- "Preparing frames" is several times faster on long 4K shots with motion blur.
+- "Preparing frames" takes about a third less time on 4K shots with motion blur, more away from dense cities.
 - Right-click the view to place a flock or an aircraft right there, or at the camera.
 - Batch Render shows which shot it is at and how long it takes.
 - Rendering into the same folder again gets a new name, so frames of two renders no longer mix. A full disk is reported before and during a render.
@@ -13,6 +13,7 @@
 - Undo works for every slider: one drag, one step.
 - The timeline stays quick with thousands of keyframes.
 - Traffic, clouds, waves, rain and snow run evenly when their speed or the wind is keyframed. Renders now follow keyframes on the water too.
+- Auto exposure keeps up with a time-lapse. Shots running from night into morning in a few seconds used to burn out.
 - Golden Hour, Blue Hour, sunset and sunrise go by the real sun at the place and date.
 - The place search reads coordinates and Google Maps links.
 - Every map provider along the shot is credited, and the credit fits narrow videos.
