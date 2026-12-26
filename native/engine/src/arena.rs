@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 const BLOCK: u64 = 32 << 20;
-const ALIGN: u64 = 16;
+/// a whole number of vertices (24 bytes) and of indices, so that both can be counted from a block's start
+pub const ALIGN: u64 = 48;
 
 struct Block {
     buf: wgpu::Buffer,

@@ -14,7 +14,6 @@ The one shared to-do list for every agent on this repo. Read it before you start
 ## Open
 
 - [ ] Mac (built, not verified): shortcut labels with Mac signs (lib/keys.ts), Cmd+click to focus, and room for the graphics share before each frame (`make_room`, engine.rs). A 4K night skyline drew in up to 169 pieces, 30 s a frame, before.
-- [ ] Engine on the branch `card-memory`: keep the graphics card's full room in long renders, and fewer bindings per tile (built, not verified on the card; compare a frame with 0.7.10's, then merge)
 - [ ] One native renderer for preview and export, embedded under the Tauri webview (decided 2026-12-09). On the local branch `live-viewport` the engine draws the viewport under the page on Windows (Settings, off by default): full loading, sky, clouds, water, windows, traffic, lightning, focus and exposure. Left: as fast as the usual viewport in Final mode, a long session, a Mac, then merging it.
 
 ## Known limits (no work planned; pick one up when it bothers someone)

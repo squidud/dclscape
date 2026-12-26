@@ -34,11 +34,11 @@ pub struct Rect {
 }
 
 struct GpuPrim {
+    /// a block shared with many other tiles
     buf: wgpu::Buffer,
-    /// where its vertices and its indices start in `buf`
-    vert: u64,
-    idx: u64,
-    count: u32,
+    /// its first vertex and its indices, counted from the start of `buf`
+    vert: i32,
+    idx: std::ops::Range<u32>,
     bind: wgpu::BindGroup,
 }
 
@@ -46,7 +46,7 @@ struct GpuPrim {
 pub enum Fill<'a> {
     /// one level of a texture
     Texels { tex: wgpu::Texture, mip: u32, w: u32, h: u32, px: &'a [u8] },
-    /// a tile's vertices and indices, primitive after primitive
+    /// a tile's vertices, primitive after primitive, then their indices
     Geometry { buf: wgpu::Buffer, at: u64, len: u64, tile: std::sync::Arc<Decoded> },
 }
 
@@ -67,11 +67,10 @@ impl Fill<'_> {
             }
             Fill::Geometry { tile, .. } => {
                 let mut k = 0;
-                for p in tile.prims.iter().filter(|p| !p.indices.is_empty()) {
-                    for b in [&p.vertices[..], bytemuck::cast_slice(&p.indices)] {
-                        out[k..k + b.len()].copy_from_slice(b);
-                        k += b.len();
-                    }
+                let prims = || tile.prims.iter().filter(|p| !p.indices.is_empty());
+                for b in prims().map(|p| &p.vertices[..]).chain(prims().map(|p| bytemuck::cast_slice(&p.indices))) {
+                    out[k..k + b.len()].copy_from_slice(b);
+                    k += b.len();
                 }
             }
         }
@@ -440,8 +439,10 @@ pub struct Gpu {
     /// times every tile was dropped to undo drift (see compact_if_drifted)
     pub compactions: u64,
     /// the card memory this process uses with no tiles on it (render targets, driver), bytes:
-    /// read whenever we hold no tiles, the largest kept
+    /// read whenever we hold no tiles, and see without_tiles
     fixed: std::sync::atomic::AtomicU64,
+    /// the lowest that has ever been read
+    least: u64,
     pub draws: u64,
     clock: u64,
     /// world origin the camera matrices and tile offsets are relative to (f32 precision near the camera)
@@ -699,7 +700,7 @@ impl Gpu {
         Ok(Gpu {
             glass: None, glass_acc, no_glass,
             instance, device, queue, adapter_name, color_pipeline, depth_pipeline, shadow_pipeline, shape_pipeline, shape_bufs: None, fill_buf: None, arena: Default::default(), final_pipeline, preview_pipeline, preview_path: None, preview_at: None, preview_label: String::new(), preview_gain: [1.0; 3], preview_last: Vec::new(), light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
-            targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, fixed: std::sync::atomic::AtomicU64::new(0), draws: 0, clock: 0, origin: DVec3::ZERO,
+            targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, least: 0, fixed: std::sync::atomic::AtomicU64::new(0), draws: 0, clock: 0, origin: DVec3::ZERO,
         })
     }
 
@@ -783,9 +784,19 @@ impl Gpu {
         if !self.tiles.is_empty() { return; }
         self.arena.clear();
         self.flush();
-        if let Some((cur, _)) = self.vram.as_ref().and_then(|v| v.query()) {
-            self.fixed.store(cur, std::sync::atomic::Ordering::Relaxed);
+        // Windows' figure follows a release late: read until it has stopped falling
+        let read = || self.vram.as_ref().and_then(|v| v.query()).map(|x| x.0);
+        let Some(mut cur) = read() else { return };
+        let mut still = 0;
+        for _ in 0..40 {
+            if still == 6 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            let now = read().unwrap_or(cur);
+            if now < cur { still = 0; } else { still += 1; }
+            cur = now.min(cur);
         }
+        self.fixed.store(cur, std::sync::atomic::Ordering::Relaxed);
+        self.least = if self.least == 0 { cur } else { self.least.min(cur) };
     }
 
     /// (this process's real use, what it may use) of the card's memory, MB
@@ -823,7 +834,10 @@ impl Gpu {
 
     pub fn compact_if_drifted(&mut self) -> bool {
         let Some((cur, _)) = self.vram.as_ref().and_then(|v| v.query()) else { return false };
-        let extra = cur.saturating_sub(self.gpu_bytes + self.arena.slack() + self.fixed.load(std::sync::atomic::Ordering::Relaxed));
+        use std::sync::atomic::Ordering::Relaxed;
+        let ours = self.gpu_bytes + self.arena.slack();
+        self.fixed.store(without_tiles(self.fixed.load(Relaxed), self.least, cur, ours), Relaxed);
+        let extra = cur.saturating_sub(ours + self.fixed.load(Relaxed));
         if extra < (1536 << 20).max(self.gpu_bytes) {
             return false;
         }
@@ -956,18 +970,20 @@ impl Gpu {
         let device = &self.device;
         let geometry = (len > 0).then(|| self.arena.take(len, |size| device.create_buffer(&wgpu::BufferDescriptor { label: Some("tiles"), size, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })));
         bytes += len;
-        let mut at = geometry.map_or(0, |r| r.at);
+        let mut vert = geometry.map_or(0, |r| r.at) / VERTEX_SIZE as u64;
+        let mut idx = geometry.map_or(0, |r| r.at) / 4 + d.prims.iter().filter(|p| !p.indices.is_empty()).map(|p| p.vertices.len() as u64).sum::<u64>() / 4;
         if let Some(r) = &geometry { fills.push(Fill::Geometry { buf: self.arena.buffer(r).clone(), at: r.at, len, tile: d.clone() }); }
         for p in &d.prims {
             if p.indices.is_empty() {
                 continue;
             }
-            let (vert, idx) = (at, at + p.vertices.len() as u64);
-            at = idx + p.indices.len() as u64 * 4;
             let view = p.image.and_then(|i| views.get(i).and_then(|v| v.as_ref())).unwrap_or(&white_view);
             let wrap = p.wrap[0].min(2) as usize;
             let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.tex_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.samplers[wrap]) }] });
-            prims.push(GpuPrim { buf: self.arena.buffer(geometry.as_ref().unwrap()).clone(), vert, idx, count: p.indices.len() as u32, bind });
+            let end = idx + p.indices.len() as u64;
+            prims.push(GpuPrim { buf: self.arena.buffer(geometry.as_ref().unwrap()).clone(), vert: vert as i32, idx: idx as u32..end as u32, bind });
+            vert += (p.vertices.len() / VERTEX_SIZE) as u64;
+            idx = end;
         }
         self.gpu_bytes += bytes;
         self.uploaded_bytes += bytes;
@@ -1342,6 +1358,8 @@ impl Gpu {
         rp.set_bind_group(0, &self.cam_bind, &[]);
         let origin = self.origin;
         let mut n = 0u64;
+        // tiles that arrived together share a block: it is bound once for all of them
+        let mut block = None;
         for id in draw {
             let Some(t) = self.tiles.get(id) else { continue };
             let o = (t.center - origin).as_vec3();
@@ -1351,9 +1369,12 @@ impl Gpu {
                 if !depth_only {
                     rp.set_bind_group(1, &p.bind, &[]);
                 }
-                rp.set_vertex_buffer(0, p.buf.slice(p.vert..p.idx));
-                rp.set_index_buffer(p.buf.slice(p.idx..p.idx + p.count as u64 * 4), wgpu::IndexFormat::Uint32);
-                rp.draw_indexed(0..p.count, 0, 0..1);
+                if block != Some(&p.buf) {
+                    rp.set_vertex_buffer(0, p.buf.slice(..));
+                    rp.set_index_buffer(p.buf.slice(..), wgpu::IndexFormat::Uint32);
+                    block = Some(&p.buf);
+                }
+                rp.draw_indexed(p.idx.clone(), p.vert, 0..1);
                 n += 1;
             }
         }
@@ -2010,6 +2031,31 @@ pub fn vram_test() -> anyhow::Result<()> {
     flush(&g);
     q("5. made 1 GB again", keep.iter().map(size).sum());
     Ok(())
+}
+
+/// What the process holds on the card without its tiles: the last reading, unless it can't be that much
+/// (`cur`: all it holds now, `ours`: the tiles' part of that as we count it, always a little under the real one).
+/// One reading came too early and said 3.6 GB instead of 1.1 GB: the tiles had less than half their room, and
+/// every frame of the hours that followed was drawn in 13 pieces instead of 4.
+fn without_tiles(last: u64, least: u64, cur: u64, ours: u64) -> u64 {
+    last.min(cur.saturating_sub(ours)).max(least.min(last))
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::without_tiles;
+
+    #[test]
+    fn a_reading_that_came_too_early_is_corrected() {
+        // the numbers of the 4-hour test, MB: 3621 read at frame 56, then 1711 of tiles and 3751 in all
+        assert_eq!(without_tiles(3621, 1150, 3751, 1711), 2040);
+        // a right one stays
+        assert_eq!(without_tiles(1150, 1150, 5576, 3527), 1150);
+        // never under what has been seen with no tiles, also when Windows moved some of them out
+        assert_eq!(without_tiles(1300, 1150, 2000, 3000), 1150);
+        // not read yet
+        assert_eq!(without_tiles(0, 0, 2000, 1500), 0);
+    }
 }
 
 #[cfg(test)]
