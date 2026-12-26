@@ -56,7 +56,7 @@ pub(crate) fn encode(frames_dir: &std::path::Path, pattern: &str, start: u32, fp
     let res = cmd.output().map_err(|e| format!("Could not run FFmpeg ({e})"))?;
     if !res.status.success() {
         let err = String::from_utf8_lossy(&res.stderr);
-        return Err(format!("FFmpeg could not write the MOV: {}", err.trim().lines().last().unwrap_or("unknown error")));
+        return Err(format!("FFmpeg could not write the MOV: {}. Nothing is lost: the rendered frames are in {}", err.trim().lines().last().unwrap_or("unknown error"), frames_dir.display()));
     }
     let _ = fs::remove_dir_all(frames_dir);
     Ok(())
