@@ -25,7 +25,7 @@ import { encodePNG16, toImageData } from './encoders'
 import { PIECE_MARGIN, PieceRenderer, slotBytes, type Piece } from './pieceRender'
 import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
-import { encodeProres, keepAwake, nativePickDirectory, writeBytes } from '../lib/native'
+import { encodeProres, freeName, keepAwake, nativePickDirectory, writeBytes } from '../lib/native'
 import { safeName } from '../lib/safeName'
 import { tileMemory } from './tileMemory'
 import * as NE from './nativeExport'
@@ -199,8 +199,12 @@ function snapLabelCam(): void {
 // 2D track data: each label's anchor and box corners per frame (JSON and CSV), so
 // compositors can attach their own graphics in Nuke or After Effects
 async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string): Promise<Sink> {
-  const inner = await makeSinkInner(opts, w, h, fps, name, credit)
   const st = getState()
+  // sequences and MOV frames go into a folder the user picks; a batch has one for everything. A second render there gets a
+  // name of its own: frames an earlier, longer one left would become part of it.
+  if (opts.still !== true && opts.format !== 'mp4' && opts.format !== 'mp4-log') opts.directory ??= await pickDirectory()
+  if (opts.directory != null) name = await freeName(opts.directory, name, [...outputEnds(opts, fps, (LOG_FORMATS.find(f => f.id === st.project.logFormat) ?? LOG_FORMATS[0]).id), '.track.json'])
+  const inner = await makeSinkInner(opts, w, h, fps, name, credit)
   const labels: Annotation[] = (st.project.annotations ?? []).filter(a => a.hidden !== true)
   if (opts.still === true || labels.length === 0 || !(st.project.labelsTrack ?? false)) return inner
   const frames: { frame: number; time: number; labels: TrackSample[] }[] = []
@@ -225,6 +229,20 @@ async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, 
     },
   }
 }
+
+/** what an export adds to its name, for each file and folder it makes */
+function outputEnds(opts: ExportOptions, fps: number, log: string): string[] {
+  if (opts.still === true) return [stillEnd(opts, fps, log)]
+  switch (opts.format) {
+    case 'mp4': return ['.mp4']
+    case 'mp4-log': return [`_${log}.mp4`]
+    case 'mov': return ['.mov', '.labels.mov', '_mov_frames', '_labels_frames']
+    case 'mov-log': return [`_${log}.mov`, '.labels.mov', '_mov_frames', '_labels_frames']
+    default: return [`_${opts.format}`]
+  }
+}
+const stillEnd = (opts: ExportOptions, fps: number, log: string): string =>
+  `_f${Math.round(opts.start * fps).toString().padStart(5, '0')}${opts.format === 'png16-log' ? `_${log}` : ''}.${opts.format === 'exr' ? 'exr' : opts.format === 'jpg' ? 'jpg' : 'png'}`
 
 async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string): Promise<Sink> {
   const st = getState()
@@ -273,8 +291,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
   // MOV: the frames go as PNGs into a folder beside the file, and FFmpeg (desktop app)
   // encodes them as ProRes 422 HQ; the labels pass, when on, as ProRes 4444 with alpha
   if (opts.format === 'mov' || opts.format === 'mov-log') {
-    const dir = opts.directory ?? await pickDirectory()
-    opts.directory = dir
+    const dir = opts.directory!
     const base = (dir as unknown as { path?: string }).path
     if (base == null) throw new Error('MOV export runs in the desktop app (FFmpeg writes the ProRes file).')
     const sep = base.includes('\\') ? '\\' : '/'
@@ -319,11 +336,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
     }
   }
 
-  // image sequences go into a folder the user picks
-  const dir = opts.directory ?? await pickDirectory()
-  // the track data goes next to the frames
-  opts.directory = dir
-  const sub = await dir.getDirectoryHandle(`${name}_${opts.format}`, { create: true })
+  const sub = await opts.directory!.getDirectoryHandle(`${name}_${opts.format}`, { create: true })
   const writeFile = async (fname: string, blob: Blob): Promise<void> => {
     const fh = await sub.getFileHandle(fname, { create: true })
     const ws = await fh.createWritable()
@@ -426,9 +439,8 @@ async function exrData(exporter: EXRExporter, px: Float32Array, w: number, h: nu
 /** Single-frame sink: ask where the picture goes, then encode it. */
 async function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string, burn: boolean, fmt: { id: string; name: string }, drawLabels: ((ctx: OffscreenCanvasRenderingContext2D) => void) | null): Promise<Sink> {
   let blob: Blob | null = null
-  const tc = (t: number): string => { const f = Math.round(t * fps); return `f${f.toString().padStart(5, '0')}` }
-  const ext = opts.format === 'exr' ? 'exr' : opts.format === 'jpg' ? 'jpg' : 'png'
-  const dest = await chooseFile(`${name}_${tc(opts.start)}${opts.format === 'png16-log' ? `_${fmt.id}` : ''}.${ext}`, FILE_KINDS[ext], opts.directory)
+  const file = name + stillEnd(opts, fps, fmt.id)
+  const dest = await chooseFile(file, FILE_KINDS[file.split('.').pop()!], opts.directory)
   return {
     write: async (_frame, px) => {
       if (opts.format === 'exr') {

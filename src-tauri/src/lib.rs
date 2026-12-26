@@ -159,6 +159,13 @@ fn finish_part(part: String, path: String) -> Result<(), String> {
   std::fs::rename(part, PathBuf::from(path)).map_err(|e| e.to_string())
 }
 
+/// `name`, or `name_2`, `name_3`…: the first for which nothing in `dir` is called that plus one of the endings.
+#[tauri::command(async)]
+fn free_name(dir: String, name: String, ends: Vec<String>) -> String {
+  let dir = PathBuf::from(dir);
+  (1..).map(|i| if i == 1 { name.clone() } else { format!("{name}_{i}") }).find(|n| ends.iter().all(|e| !dir.join(format!("{n}{e}")).exists())).unwrap()
+}
+
 /// Free bytes on the drive of the temporary folder, where the render engine keeps the map and the prepared frames.
 #[tauri::command(async)]
 fn temp_space() -> Option<u64> {
@@ -383,7 +390,7 @@ pub fn run() {
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_process::init())
     .manage(engine::Engine::default())
-    .invoke_handler(tauri::generate_handler![take_pending_project, keep_awake, temp_space, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, tool_install::install_ffmpeg, prores::ffmpeg_available, prores::encode_prores, engine::engine_start, links::open_link])
+    .invoke_handler(tauri::generate_handler![take_pending_project, keep_awake, temp_space, free_name, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, tool_install::install_ffmpeg, prores::ffmpeg_available, prores::encode_prores, engine::engine_start, links::open_link])
     .setup(|app| {
       tool_install::init_tools_dir(app.handle());
       #[cfg(windows)]
@@ -439,6 +446,18 @@ mod part_tests {
     let mut want: Vec<String> = others.iter().map(|s| s.to_string()).chain(["Chicago-2026-12-05_10-00-00.dclscape".into(), "Chicago-2026-12-06_10-00-00.dclscape".into()]).collect();
     want.sort();
     assert_eq!(left, want);
+    let _ = std::fs::remove_dir_all(&d);
+  }
+
+  #[test]
+  fn a_second_render_gets_its_own_name() {
+    let d = std::env::temp_dir().join(format!("dcl_free_test_{}", std::process::id()));
+    let free = |ends: &[&str]| free_name(d.to_string_lossy().into(), "Shot".into(), ends.iter().map(|s| s.to_string()).collect());
+    assert_eq!(free(&[".mov"]), "Shot");
+    std::fs::create_dir_all(d.join("Shot_mov_frames")).unwrap();
+    std::fs::write(d.join("Shot_2.mov"), b"x").unwrap();
+    assert_eq!(free(&[".mp4"]), "Shot");
+    assert_eq!(free(&[".mov", "_mov_frames"]), "Shot_3");
     let _ = std::fs::remove_dir_all(&d);
   }
 

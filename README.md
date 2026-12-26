@@ -135,7 +135,7 @@ Right-click the view: **Add label here** or **Outline this building**. They stay
 
 You choose the file before the render starts, and the video is written as it goes. If you cancel, or the render crashes, you keep a playable video of the frames finished so far, named `.partial`. **Video quality** sets how much an MP4 is compressed: High files are clearly smaller than Best, with little visible loss.
 
-The computer stays awake until a render is done (the screen may turn off). If the internet drops, the render waits and goes on by itself.
+The computer stays awake until a render is done (the screen may turn off). If the internet drops, the render waits and goes on by itself. Rendering into the same folder again keeps the earlier files: the new ones get a number.
 
 **Fast** in the viewport toolbar is for smooth playback. It leaves out some effects, and cars and trains; renders always have them.
 

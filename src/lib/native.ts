@@ -115,6 +115,24 @@ export async function nativePickDirectory(): Promise<FileSystemDirectoryHandle |
   return dirHandle(picked) as FileSystemDirectoryHandle
 }
 
+/** `name`, or `name_2`, `name_3`…: the first that nothing in the folder is called yet, with any of the endings. */
+export async function freeName(dir: FileSystemDirectoryHandle, name: string, ends: string[]): Promise<string> {
+  const path = (dir as unknown as { path?: string }).path
+  if (path != null) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    return invoke<string>('free_name', { dir: path, name, ends })
+  }
+  const taken = async (file: string): Promise<boolean> => {
+    // (asking for a folder by a file's name, or the other way round, fails with another error than NotFoundError)
+    try { await dir.getFileHandle(file); return true } catch (e) { return (e as Error).name !== 'NotFoundError' }
+  }
+  for (let i = 1; i < 1000; i++) {
+    const n = i === 1 ? name : `${name}_${i}`
+    if (!(await Promise.all(ends.map(e => taken(n + e)))).includes(true)) return n
+  }
+  return name
+}
+
 /** Read a file by absolute path (desktop app only). */
 export async function readBytes(path: string): Promise<Uint8Array> {
   const { invoke } = await import('@tauri-apps/api/core')
