@@ -16,7 +16,7 @@ import { PerspectiveCamera, Quaternion, Raycaster, Vector2, Vector3 } from 'thre
 import { getState, useStore } from '../state/store'
 import { notifyRuntime, runtime } from '../state/runtime'
 import { keyOf } from '../lib/keys'
-import { applyLookAt, applyPose, ecefToGeo, geoToECEF, readPose, enu } from '../lib/geo'
+import { applyLookAt, applyPose, ecefToGeo, geoToECEF, readPose, enu, wrap180 } from '../lib/geo'
 import { evaluateAll, newKeyId, sortKeys, type Keyframe, type Tracks } from '../lib/timeline'
 import { getBody } from '../lib/bodies'
 import { getLens, lensCa, lensCoverage, lensDistortion, lensFill } from '../lib/lenses'
@@ -294,7 +294,7 @@ export const CameraRig: FC = () => {
       if (onKey) {
         const keyed = geoToECEF(v.lon, v.lat, v.alt, _offV)
         const rp = readPose(rig)
-        const dh = Math.abs(((rp.heading - v.heading + 540) % 360) - 180)
+        const dh = Math.abs(wrap180(rp.heading - v.heading))
         off = rig.position.distanceTo(keyed) > 0.05 || (project.aimMode === 'free' && (dh > 0.05 || Math.abs(rp.pitch - v.pitch) > 0.05))
       }
       if (off !== runtime.poseOffKey) { runtime.poseOffKey = off; getState().setUI({}) }

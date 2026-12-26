@@ -5,7 +5,7 @@ import { useState, type FC } from 'react'
 import { getState, useStore, type SourceType } from '../state/store'
 import { runtime } from '../state/runtime'
 import { getBody } from '../lib/bodies'
-import { PRESET_CATEGORIES, QUICK_PRESETS, type QuickPreset } from '../lib/presets'
+import { PRESET_CATEGORIES, QUICK_PRESETS, buildPreset, type QuickPreset } from '../lib/presets'
 import { evaluateAll, evaluateTrack, type Tracks } from '../lib/timeline'
 import { readPose } from '../lib/geo'
 import { groundAlt, PRESET_CLEARANCE } from '../render/terrain'
@@ -23,8 +23,9 @@ export function applyPreset(preset: QuickPreset): void {
   const gSub = groundAlt(subject.lon, subject.lat)
   if (gSub != null && subject.alt < gSub - 1) subject.alt = gSub
   const values = runtime.rig != null ? { ...v, ...readPose(runtime.rig) } : v
-  const ctx = { subject, values, duration: p.duration, sensorWidth: getBody(p.bodyId).sensorWidth }
-  const r = preset.build(ctx)
+  const ctx = { subject, values, duration: p.duration, dayOfYear: p.dayOfYear, sensorWidth: getBody(p.bodyId).sensorWidth }
+  const r = buildPreset(preset, ctx)
+  if (typeof r === 'string') { st.setUI({ status: `“${preset.name}” has no way to go: ${r}` }); return }
   if (r.clearPose && r.tracks) {
     // Camera moves start where the camera is now (presets.ts here()); any
     // tiny remainder from the geodesy round trip fades out over the first 40%.

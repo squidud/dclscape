@@ -8,7 +8,7 @@
 // y north, z up above the subject's altitude). Headings are compass degrees.
 
 import type { Keyframe, Tracks } from './timeline'
-import { offsetGeo } from './geo'
+import { offsetGeo, wrap180 } from './geo'
 
 export interface Vec3 { x: number; y: number; z: number }
 
@@ -57,11 +57,14 @@ export interface MoveSpec {
   minScale?: number
 }
 
-// --- route: centripetal Catmull-Rom through the waypoints, arc-length table -------
+// --- route: Catmull-Rom through the waypoints, arc-length table --------------------
+// Its height never swings past a waypoint's: a dive to 8 m above the ground would dip below it first.
 function catmull(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: number): Vec3 {
   const t2 = t * t, t3 = t2 * t
   const f = (a: number, b: number, c: number, d: number): number => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3)
-  return { x: f(p0.x, p1.x, p2.x, p3.x), y: f(p0.y, p1.y, p2.y, p3.y), z: f(p0.z, p1.z, p2.z, p3.z) }
+  const slope = (before: number, after: number): number => (before * after <= 0 ? 0 : Math.sign(before) * Math.min(Math.abs(before + after) / 2, 3 * Math.abs(before), 3 * Math.abs(after)))
+  const rise = p2.z - p1.z, m1 = slope(p1.z - p0.z, rise), m2 = slope(rise, p3.z - p2.z)
+  return { x: f(p0.x, p1.x, p2.x, p3.x), y: f(p0.y, p1.y, p2.y, p3.y), z: p1.z + m1 * t + (3 * rise - 2 * m1 - m2) * t2 + (m1 + m2 - 2 * rise) * t3 }
 }
 function buildRoute(pts: Vec3[]): { at: (s: number) => Vec3; length: number } {
   const ext = [pts[0], ...pts, pts[pts.length - 1]]
@@ -84,6 +87,7 @@ function buildRoute(pts: Vec3[]): { at: (s: number) => Vec3; length: number } {
 
 // --- speed profile: trapezoid with smooth (jerk-limited-ish) corners ----------------
 function speedProfile(length: number, duration: number, c: Craft, rest: boolean): { s: (t: number) => number; T: number } {
+  if (length < 0.01) return { s: () => 0, T: duration }
   if (!rest) {
     const v = Math.min(c.vmax, length / duration)
     const T = length / v
@@ -126,7 +130,6 @@ function reframe(t: number, s: number): number {
 }
 
 const DEG = 180 / Math.PI
-const wrap = (a: number): number => ((a + 540) % 360) - 180
 
 /**
  * Fly the move and bake it to pose tracks (lon, lat, alt, heading, pitch, roll),
@@ -185,14 +188,14 @@ export function flyMove(subject: { lon: number; lat: number; alt: number }, spec
       hd = want.heading; pt = want.pitch
     } else {
       // damped follow (semi-implicit Euler)
-      const eh = wrap(want.heading - hd), ep = want.pitch - pt
+      const eh = wrap180(want.heading - hd), ep = want.pitch - pt
       hv += (w * w * eh - 2 * z * w * hv) * dt; hd += hv * dt
       pv += (w * w * ep - 2 * z * w * pv) * dt; pt += pv * dt
     }
     // coordinated-turn bank: tan φ = v·ω / g
     const sp = Math.hypot(vel.x, vel.y)
     const yaw = Math.atan2(vel.x, vel.y)
-    const yawRate = i > 1 && sp > 0.5 ? wrap((yaw - prevYaw) * DEG) / DEG / dt : 0
+    const yawRate = i > 1 && sp > 0.5 ? wrap180((yaw - prevYaw) * DEG) / DEG / dt : 0
     const targetBank = Math.atan((sp * yawRate) / 9.81) * DEG
     bank += (Math.max(-60, Math.min(60, targetBank)) - bank) * Math.min(1, dt * 3)
     prevYaw = yaw

@@ -3,7 +3,9 @@
 
 import type { Project, AimMode } from '../state/store'
 import type { Interp, Keyframe, Tracks, ParamValues } from './timeline'
-import { bearing, distanceMeters } from './geo'
+import { bearing, distanceMeters, wrap180 } from './geo'
+import { clock } from './clock'
+import { sunHour } from './sunTime'
 import { CRAFT, flyMove, polar, type Aim, type Craft, type MoveSpec, type Vec3 } from './pilotMoves'
 
 export type PresetCategory = 'Establish' | 'Approach & Reveal' | 'Pass & Track' | 'Top-Down' | 'Heli & FPV' | 'Time & Weather' | 'Look'
@@ -14,6 +16,7 @@ export interface PresetContext {
   subject: { lon: number; lat: number; alt: number }
   values: ParamValues
   duration: number
+  dayOfYear: number
   /** sensor width of the current body, mm */
   sensorWidth?: number
 }
@@ -35,6 +38,8 @@ export interface QuickPreset {
   category: PresetCategory
   description: string
   build: (ctx: PresetContext) => PresetResult
+  /** flies toward the subject over the ground: nothing to do from straight above it */
+  fromAside?: boolean
 }
 
 let n = 0
@@ -72,13 +77,17 @@ function here(ctx: PresetContext): Vec3 {
   const { subject, values } = ctx
   return polar(distanceMeters(subject.lon, subject.lat, values.lon, values.lat), bearing(subject.lon, subject.lat, values.lon, values.lat), values.alt - subject.alt)
 }
+/** Level, from the camera toward the subject; from straight above it, the way the camera faces. */
+function toward(ctx: PresetContext, s: Vec3): Vec3 {
+  const r = Math.hypot(s.x, s.y), h = ctx.values.heading * DEGR
+  return r < 1 ? { x: Math.sin(h), y: Math.cos(h), z: 0 } : { x: -s.x / r, y: -s.y / r, z: 0 }
+}
 const len3 = (v: Vec3): number => Math.hypot(v.x, v.y, v.z)
 const add = (a: Vec3, b: Vec3, k = 1): Vec3 => ({ x: a.x + b.x * k, y: a.y + b.y * k, z: a.z + b.z * k })
 const unit = (v: Vec3): Vec3 => { const l = len3(v) || 1; return { x: v.x / l, y: v.y / l, z: v.z / l } }
 const UP: Vec3 = { x: 0, y: 0, z: 1 }
 function pathLen(pts: Vec3[]): number { let L = 0; for (let i = 1; i < pts.length; i++) L += len3(add(pts[i], pts[i - 1], -1)); return L }
 const clamp = (x: number, a: number, b: number): number => Math.max(a, Math.min(b, x))
-const wrapD = (a: number): number => ((a + 540) % 360) - 180
 
 /** Distance a craft covers in t seconds, from rest to rest (or already moving). */
 function reach(c: Craft, t: number, rest = true): number {
@@ -124,7 +133,7 @@ function fromLook(ctx: PresetContext, duration: number, aim: Aim): Aim {
     const w = 'heading' in a ? a : anglesTo(pos, a)
     const k = smooth(Math.min(1, u / frac))
     if (k >= 1) return w
-    return { heading: h0 + wrapD(w.heading - h0) * k, pitch: p0 + (w.pitch - p0) * k }
+    return { heading: h0 + wrap180(w.heading - h0) * k, pitch: p0 + (w.pitch - p0) * k }
   }
 }
 const fly = (ctx: PresetContext, spec: Omit<MoveSpec, 'minScale'>): ReturnType<typeof flyMove> => flyMove(ctx.subject, { ...spec, minScale: 1 })
@@ -244,31 +253,31 @@ const CAMERA_PRESETS: QuickPreset[] = [
     description: 'Start low behind trees, a roof or a ridge, looking level. Fly forward and climb; the operator tilts down late to find the subject.',
     build: ctx => {
       const s = here(ctx), rH = Math.hypot(s.x, s.y)
-      const fwd = unit({ x: -s.x, y: -s.y, z: 0 })
+      const fwd = toward(ctx, s)
       const want = { f: Math.min(0.4 * rH, 120), c: Math.max(20, 0.12 * rH + 10) }
       const craft: Craft = { ...CRAFT.cineDrone, vmax: 10 }
       const { ext, note } = sized(ctx, craft, Math.hypot(want.f, want.c) * 1.1)
       const sc = ext / (Math.hypot(want.f, want.c) * 1.1)
       const route = [0, 0.25, 0.5, 0.75, 1].map(t => add(add(s, fwd, want.f * sc * t), UP, want.c * sc * smooth(Math.min(1, t * 1.4))))
-      const head = Math.atan2(-s.x, -s.y) / DEGR
+      const head = Math.atan2(fwd.x, fwd.y) / DEGR
       return move(fly(ctx, {
         route, craft, duration: ctx.duration, seed: 5,
         aim: fromLook(ctx, ctx.duration, (u, pos) => {
           const k = smooth(clamp((u - 0.45) / 0.45, 0, 1))
           const t = anglesTo(pos, SUBJECT)
-          return { heading: head + wrapD(t.heading - head) * k, pitch: t.pitch * k }
+          return { heading: head + wrap180(t.heading - head) * k, pitch: t.pitch * k }
         }),
       }), note)
     },
   },
   {
-    id: 'tiltUpReveal', name: 'Tilt-Up Reveal', category: 'Approach & Reveal',
+    id: 'tiltUpReveal', name: 'Tilt-Up Reveal', category: 'Approach & Reveal', fromAside: true,
     description: 'Starts looking straight down at the ground, flies toward the subject and tilts up to reveal it on the horizon.',
     build: ctx => {
       const s = here(ctx), rH = Math.hypot(s.x, s.y)
-      const fwd = unit({ x: -s.x, y: -s.y, z: 0 })
+      const fwd = toward(ctx, s)
       const { ext, note } = sized(ctx, DRONE, Math.min(Math.max(60, 0.3 * rH), rH * 0.8))
-      const head = Math.atan2(-s.x, -s.y) / DEGR
+      const head = Math.atan2(fwd.x, fwd.y) / DEGR
       return move(fly(ctx, {
         route: [s, add(s, fwd, ext / 2), add(s, fwd, ext)], craft: DRONE, duration: ctx.duration, seed: 9,
         aim: (u, pos) => ({ heading: head, pitch: -80 + (anglesTo(pos, SUBJECT).pitch + 80) * easeInOut(clamp(u * 1.15, 0, 1)) }),
@@ -314,7 +323,7 @@ const CAMERA_PRESETS: QuickPreset[] = [
     description: 'Hand-flown: fly past the subject at a steady speed while the operator pans to hold it. Big parallax, real pan lag.',
     build: ctx => {
       const s = here(ctx), rH = Math.hypot(s.x, s.y)
-      const toS = unit({ x: -s.x, y: -s.y, z: 0 })
+      const toS = toward(ctx, s)
       const perp: Vec3 = { x: toS.y, y: -toS.x, z: 0 }
       const dir = unit(add({ x: perp.x * Math.cos(25 * DEGR), y: perp.y * Math.cos(25 * DEGR), z: 0 }, toS, Math.sin(25 * DEGR)))
       const { ext, note } = sized(ctx, HAND, Math.max(60, 1.2 * rH), false)
@@ -334,7 +343,7 @@ const CAMERA_PRESETS: QuickPreset[] = [
       const route = [s, { x: s.x * 0.5, y: s.y * 0.5, z: (s.z + z) / 2 }, over, polar(beyond * 0.5, a0 + 180, z), polar(beyond, a0 + 180, z)]
       const fit = fixedShape(ctx, DRONE, pathLen(route), 'flyover')
       const ahead = polar(beyond * 2.5, a0 + 180, 0)
-      const fwd = unit({ x: -s.x, y: -s.y, z: 0 })
+      const fwd = toward(ctx, s)
       return move(fly(ctx, {
         route, craft: fit.craft, duration: fit.duration, seed: 13,
         aim: fromLook(ctx, fit.duration, (_u, pos) => {
@@ -415,37 +424,68 @@ const CAMERA_PRESETS: QuickPreset[] = [
       const s = here(ctx), rH = Math.hypot(s.x, s.y)
       const D = clamp(ctx.duration, 5, 12)
       const L = reach(CRAFT.fpv, D) * 0.85
-      const fwd = unit({ x: -s.x, y: -s.y, z: 0 })
+      const fwd = toward(ctx, s)
       const side: Vec3 = { x: fwd.y, y: -fwd.x, z: 0 }
-      const c = Math.min(rH, 0.45 * L)
+      const c = clamp(rH, 0.12 * L, 0.45 * L) // from close above, a short run-up
       const at = (f: number, sd: number, z: number): Vec3 => ({ ...add(add({ x: s.x, y: s.y, z: 0 }, fwd, f), side, sd), z })
       const route = [s, at(c, 0, s.z + 8), at(c + 0.15 * L, 0, Math.max(12, s.z * 0.25)), at(c + 0.3 * L, 0.08 * L, 8), at(c + 0.45 * L, 0.2 * L, 6)]
+      let way = { heading: Math.atan2(fwd.x, fwd.y) / DEGR, pitch: anglesTo(s, route[1]).pitch }
       return move(fly(ctx, {
         route, craft: CRAFT.fpv, duration: D, seed: 17, rate: 8,
-        // the camera points where the quad flies; from rest, along the first leg
-        aim: fromLook(ctx, D, (_u, _pos, vel) => (Math.hypot(vel.x, vel.y, vel.z) < 0.5
-          ? anglesTo(s, route[1])
-          : { heading: Math.atan2(vel.x, vel.y) / DEGR, pitch: Math.atan2(vel.z, Math.hypot(vel.x, vel.y) + 1e-3) / DEGR })),
+        // the camera points where the quad flies: along the first leg until it moves, and on as it last flew when it stops
+        aim: fromLook(ctx, D, (_u, _pos, vel) => {
+          const over = Math.hypot(vel.x, vel.y)
+          if (Math.hypot(over, vel.z) >= 0.5) way = { heading: over >= Math.max(1, 0.08 * Math.abs(vel.z)) ? Math.atan2(vel.x, vel.y) / DEGR : way.heading, pitch: Math.atan2(vel.z, over + 1e-3) / DEGR }
+          return way
+        }),
       }), rH > c + 1 ? 'dives at the point it can reach, short of the subject' : undefined, { project: { bodyId: 'gopro-hero11', lensId: 'gopro-hero11-wide', rigId: 'fpv-freestyle' }, values: { focal: 2.7 } })
     },
   },
 ]
 
+/** What the preset does in this view, or why it can do nothing there. */
+export function buildPreset(p: QuickPreset, ctx: PresetContext): PresetResult | string {
+  if (CAMERA_CATEGORIES.includes(p.category)) {
+    const s = here(ctx)
+    if (len3(s) < 2) return 'the camera is right at its subject. Fly back a little first'
+    if (p.fromAside === true && Math.hypot(s.x, s.y) < 5) return 'the camera is straight above its subject. Fly to one side first'
+  }
+  return p.build(ctx)
+}
+
+// --- Conditions ------------------------------------------------------------------
+// Low sun goes by the sun's height: half past six is a warm evening in Chicago in June and deep night in Sydney.
+type Half = 'morning' | 'evening'
+/** the hour the sun is this high, with a word when it never is on that date */
+function low(ctx: PresetContext, elevation: number, half: Half): { hour: number; note: string } {
+  const { hour, never } = sunHour(elevation, half, ctx.values.lat, ctx.dayOfYear)
+  return { hour, note: never == null ? clock(hour) : `the sun gets no ${never} here on this date` }
+}
+/** the sun moving between two heights over the shot */
+function sweep(ctx: PresetContext, from: number, to: number, half: Half): { keys: Keyframe[]; note?: string } {
+  const a = low(ctx, from, half), b = low(ctx, to, half)
+  if (Math.abs(b.hour - a.hour) > 0.25) return { keys: [k(0, a.hour, 'linear'), k(ctx.duration, b.hour, 'linear')], note: `${clock(a.hour)} to ${clock(b.hour)}` }
+  // a day without a sunset (or without a sun): the hours around where it is lowest (or highest)
+  const mid = Math.min(22.5, Math.max(1.5, a.hour))
+  return { keys: [k(0, mid - 1.5, 'linear'), k(ctx.duration, mid + 1.5, 'linear')], note: a.note }
+}
+const DRY = { fog: 0, rain: 0, snow: 0, lightning: 0 }
+
 export const QUICK_PRESETS: QuickPreset[] = [
   ...CAMERA_PRESETS,
   // --- Time & weather ------------------------------------------------------
-  { id: 'goldenHour', name: 'Golden Hour', category: 'Time & Weather', description: 'Low warm sun about an hour before sunset.', build: () => ({ values: { timeOfDay: 18.6, coverage: 0.25, haze: 0.25, fog: 0, rain: 0, snow: 0 } }) },
-  { id: 'blueHour', name: 'Blue Hour', category: 'Time & Weather', description: 'Just after sunset: deep blue ambient light.', build: () => ({ values: { timeOfDay: 20.4, coverage: 0.15, haze: 0.2, rain: 0, snow: 0 } }) },
-  { id: 'harshNoon', name: 'Midday Sun', category: 'Time & Weather', description: 'High contrast overhead sun with fair-weather cumulus.', build: () => ({ values: { timeOfDay: 12.8, coverage: 0.3, haze: 0.1, fog: 0, rain: 0, snow: 0 } }) },
+  { id: 'goldenHour', name: 'Golden Hour', category: 'Time & Weather', description: 'Low warm sun about an hour before sunset.', build: ctx => { const { hour, note } = low(ctx, 8, 'evening'); return { values: { ...DRY, timeOfDay: hour, coverage: 0.25, haze: 0.25 }, note } } },
+  { id: 'blueHour', name: 'Blue Hour', category: 'Time & Weather', description: 'Just after sunset: deep blue ambient light.', build: ctx => { const { hour, note } = low(ctx, -6, 'evening'); return { values: { ...DRY, timeOfDay: hour, coverage: 0.15, haze: 0.2 }, note } } },
+  { id: 'harshNoon', name: 'Midday Sun', category: 'Time & Weather', description: 'High contrast overhead sun with fair-weather cumulus.', build: () => ({ project: { cloudType: 'cumulus' }, values: { ...DRY, timeOfDay: 12.8, coverage: 0.3, haze: 0.1 } }) },
   {
     id: 'sunsetLapse', name: 'Sunset Timelapse', category: 'Time & Weather',
     description: 'Sun sets over the shot duration — pair with any motion for a hyperlapse.',
-    build: ctx => ({ tracks: { timeOfDay: [k(0, 18.2, 'linear'), k(ctx.duration, 20.6, 'linear')] }, values: { coverage: 0.3 } }),
+    build: ctx => { const { keys, note } = sweep(ctx, 13, -9, 'evening'); return { tracks: { timeOfDay: keys }, values: { ...DRY, coverage: 0.3 }, note } },
   },
   {
     id: 'sunriseLapse', name: 'Sunrise Timelapse', category: 'Time & Weather',
     description: 'From pre-dawn blue to morning light with fog burning off.',
-    build: ctx => ({ tracks: { timeOfDay: [k(0, 4.9, 'linear'), k(ctx.duration, 7.4, 'linear')], fog: [k(0, 0.7, 'ease'), k(ctx.duration, 0.05, 'ease')] } }),
+    build: ctx => { const { keys, note } = sweep(ctx, -8, 18, 'morning'); return { tracks: { timeOfDay: keys, fog: [k(0, 0.7, 'ease'), k(ctx.duration, 0.05, 'ease')] }, values: { rain: 0, snow: 0, lightning: 0 }, note } },
   },
   {
     id: 'stormRoll', name: 'Storm Rolls In', category: 'Time & Weather',
@@ -456,7 +496,7 @@ export const QUICK_PRESETS: QuickPreset[] = [
     }),
   },
   { id: 'overcast', name: 'Overcast', category: 'Time & Weather', description: 'Flat, soft light under a low stratus deck.', build: () => ({ project: { cloudType: 'stratus' }, values: { coverage: 0.85, haze: 0.35, rain: 0, snow: 0 } }) },
-  { id: 'morningFog', name: 'Morning Fog', category: 'Time & Weather', description: 'Low sun and ground fog hugging the terrain.', build: () => ({ values: { timeOfDay: 7.2, fog: 0.75, haze: 0.5, coverage: 0.15, rain: 0 } }) },
+  { id: 'morningFog', name: 'Morning Fog', category: 'Time & Weather', description: 'Low sun and ground fog hugging the terrain.', build: ctx => { const { hour, note } = low(ctx, 12, 'morning'); return { values: { ...DRY, timeOfDay: hour, fog: 0.75, haze: 0.5, coverage: 0.15 }, note } } },
   { id: 'snowfall', name: 'Snowfall', category: 'Time & Weather', description: 'Grey sky with steady falling snow.', build: () => ({ project: { cloudType: 'stratus' }, values: { coverage: 0.9, snow: 0.7, rain: 0, haze: 0.45, kelvin: 6200 } }) },
   { id: 'rainy', name: 'Rain', category: 'Time & Weather', description: 'Overcast with steady rain streaks and wet haze.', build: () => ({ project: { cloudType: 'stratus' }, values: { coverage: 0.95, rain: 0.6, snow: 0, haze: 0.5, wind: 0.5 } }) },
   { id: 'cirrus', name: 'High Cirrus', category: 'Time & Weather', description: 'Clear lower sky with wispy high-altitude cloud.', build: () => ({ project: { cloudType: 'cirrus' }, values: { coverage: 0.5, haze: 0.1 } }) },

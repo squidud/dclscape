@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import * as Astronomy from 'astronomy-engine'
 import { app } from './app.mjs'
 
 const near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what ?? 'value'}: ${a} is not within ${by} of ${b}`)
@@ -34,6 +35,54 @@ test('shortcuts work on every keyboard', () => {
   for (const [key, code, is] of [['z', 'KeyY', 'z'], ['a', 'KeyQ', 'a'], ['m', 'Semicolon', 'm'], [',', 'KeyM', ','], ['ö', 'Semicolon', 'ö']]) assert.equal(at(key, code), is, key)
   assert.deepEqual([at('&', 'Digit1'), at('!', 'Digit1'), at('1', 'Numpad1')], ['1', '1', '1'])
   assert.deepEqual([at('Escape', 'Escape'), at('ArrowUp', 'ArrowUp'), at(' ', 'Space')], ['escape', 'arrowup', ' '])
+})
+
+test('low-sun presets go by the sun, wherever and whenever', () => {
+  // the sun the view uses
+  const height = (hour, lat, lon, day) => {
+    const date = app.solarDate(2026, day, hour, lon), at = new Astronomy.Observer(lat, lon, 0), e = Astronomy.Equator('Sun', date, at, true, true)
+    return Astronomy.Horizon(date, at, e.ra, e.dec).altitude
+  }
+  const places = { Chicago: [41.88, -87.63], Sydney: [-33.86, 151.21], Quito: [-0.18, -78.47], Rio: [-22.95, -43.21], Bergen: [60.39, 5.32] }
+  const at = (id, lat, day) => app.QUICK_PRESETS.find(p => p.id === id).build({ subject: { lon: 0, lat, alt: 0 }, values: { lat, lon: 0 }, duration: 10, dayOfYear: day })
+  for (const [name, [lat, lon]] of Object.entries(places)) for (const day of [1, 80, 172, 266, 355]) {
+    for (const [id, want] of [['goldenHour', 8], ['blueHour', -6], ['morningFog', 12]]) {
+      const r = at(id, lat, day)
+      if (/no (higher|lower)/.test(r.note)) assert.equal(name, 'Bergen')
+      else near(height(r.values.timeOfDay, lat, lon, day), want, 0.5, `${id} in ${name}, day ${day}`)
+    }
+    for (const [id, a, b] of [['sunsetLapse', 13, -9], ['sunriseLapse', -8, 18]]) {
+      const { tracks: { timeOfDay: k }, note } = at(id, lat, day)
+      assert.ok(k[0].v >= 0 && k[1].v <= 24 && k[1].v - k[0].v > 0.9, `${id} in ${name}: ${k[0].v} to ${k[1].v}`)
+      if (name !== 'Bergen') { near(height(k[0].v, lat, lon, day), a, 0.5, note); near(height(k[1].v, lat, lon, day), b, 0.5, note) }
+    }
+  }
+  // the far north: no night in June, no day in December
+  assert.deepEqual([app.sunHour(-6, 'evening', 78, 172).never, app.sunHour(8, 'evening', 78, 355).never], ['lower', 'higher'])
+  near(app.sunHour(8, 'evening', 78, 355).hour, 12, 0.3)
+  near(app.sunHour(-6, 'evening', 78, 172).hour, 24, 0.3)
+})
+
+test('every camera move flies from wherever the camera is', () => {
+  const D = 111320, subject = { lon: -87.6359, lat: 41.8789, alt: 180 }, cos = Math.cos(subject.lat * Math.PI / 180)
+  const moves = app.QUICK_PRESETS.filter(p => app.CAMERA_CATEGORIES.includes(p.category))
+  assert.ok(moves.length > 15)
+  const refused = new Set()
+  for (const p of moves) for (const [x, y, z] of [[300, 200, 120], [4000, -2500, 900], [12, 5, 6], [0, 0, 250], [0, 0, 0], [400, 0, 2]]) for (const [heading, pitch] of [[0, -90], [180, 20], [-120, -30]]) for (const duration of [4, 30]) {
+    const values = { ...app.DEFAULT_VALUES, lon: subject.lon + x / (D * cos), lat: subject.lat + y / D, alt: subject.alt + z, heading, pitch, roll: 0, focal: 24 }
+    const r = app.buildPreset(p, { subject, values, duration, dayOfYear: 172, sensorWidth: 36 }), what = `${p.id} from ${x}, ${y}, ${z} looking ${heading}, ${pitch} over ${duration} s`
+    if (typeof r === 'string') { refused.add(`${p.id} ${x},${y},${z}`); continue }
+    for (const [id, keys] of Object.entries(r.tracks)) {
+      assert.ok(keys.length > 0 && keys.every(k => Number.isFinite(k.t) && Number.isFinite(k.v)), `${what}: ${id}`)
+      for (let i = 1; i < keys.length; i++) assert.ok(keys[i].t - keys[i - 1].t > 0.02, `${what}: ${id} keys at ${keys[i].t}`)
+    }
+    const h = t => app.evaluateTrack(r.tracks.heading, t, false), alt = r.tracks.alt.map(k => k.v)
+    for (let t = 0.1; t < r.duration; t += 0.1) assert.ok(Math.abs(h(t) - h(t - 0.1)) * 10 < 250, `${what}: turns ${Math.round(Math.abs(h(t) - h(t - 0.1)) * 10)}° a second at ${t.toFixed(1)}`)
+    // none goes lower than it starts and than its subject
+    assert.ok(Math.min(...alt) > subject.alt + Math.min(0, z) - 1, `${what}: down to ${Math.min(...alt) - subject.alt}`)
+  }
+  assert.deepEqual([...refused].filter(s => !s.endsWith(' 0,0,0')), ['tiltUpReveal 0,0,250'])
+  assert.deepEqual([540, -900, 190, -190, 0, 359.5].map(app.wrap180).map(v => Math.abs(v) === 180 ? 180 : v), [180, 180, -170, 170, 0, -0.5])
 })
 
 test('the map credit names everyone once, and fits the picture', () => {

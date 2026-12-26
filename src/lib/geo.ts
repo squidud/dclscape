@@ -98,6 +98,9 @@ export function readPose(cam: Camera): Pose {
   return { lon: g.lon, lat: g.lat, alt: g.alt, heading, pitch, roll }
 }
 
+/** An angle as the shortest way round: -180 to 180 degrees, however often it has gone round. */
+export const wrap180 = (a: number): number => a - 360 * Math.round(a / 360)
+
 /** Offset a geodetic point by metres east/north. */
 export function offsetGeo(lon: number, lat: number, east: number, north: number): { lon: number; lat: number } {
   const R = 6378137
