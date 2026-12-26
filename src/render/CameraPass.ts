@@ -4,17 +4,12 @@
 // Stage A (linear light): lens distortion & anamorphic mumps, diffraction
 //   softening, lateral chromatic aberration, optical vignetting, halation,
 //   precipitation, exposure, white balance. (Glare, ghosts and dirt live in
-//   GlarePass.)  In export this stage is accumulated across sub-frames for true
-//   shutter-angle motion blur.
+//   GlarePass.)
 // Stage B (encode): sensor grain, sharpening, then either a display
 //   transform (AgX / ACES / soft filmic / a real camera's own colour -> sRGB) or a camera log encoding.
 
 import { Pass } from 'postprocessing'
 import {
-  AddEquation,
-  CustomBlending,
-  OneFactor,
-  FloatType,
   HalfFloatType,
   LinearFilter,
   Matrix3,
@@ -48,7 +43,6 @@ uniform float vignette;
 uniform float lensContrast;
 uniform float halation;
 uniform float weight;
-uniform float fieldParity;
 uniform float fieldLines; // interlaced line raster (e.g. 480), 0 = progressive
 uniform int raw; // debug preview: pass the buffer through untouched
 uniform float time;
@@ -91,8 +85,6 @@ vec3 sampleSoft(vec2 uv) {
 }
 
 void main() {
-  // interlaced export: each field keeps only its own lines of the camera's raster (top line = 0)
-  if (fieldParity >= 0.0 && mod(floor((1.0 - vUv.y) * fieldLines), 2.0) != fieldParity) discard;
   if (raw == 1) { gl_FragColor = vec4(sanitize(texture2D(inputBuffer, vUv).rgb) * weight, weight); return; }
   // rolling shutter: rows are read top→bottom, so later rows see the
   // camera rotated further (skew on pans, squash/stretch on tilts)
@@ -509,7 +501,6 @@ export interface CameraPassParams {
   raw: boolean
   overlay: number
   medium: number
-  fieldParity: number
   /** line count of an interlaced camera's raster (480 for NTSC-era video), 0 = progressive */
   fieldLines: number
   codec: { on: boolean; comp: number; nr: number; sharp: number; c420: boolean; punch: number; block: number }
@@ -521,11 +512,6 @@ export class CameraPass extends Pass {
   private tempTarget: WebGLRenderTarget
   /** the previous preview frame: the earlier field when weaving interlaced video */
   private prevTarget: WebGLRenderTarget
-  /** When set, the pass accumulates stage A into this target instead. */
-  accumTarget: WebGLRenderTarget | null = null
-  accumWeight = 1
-  /** Where the encoded output goes when not on screen (export). */
-  outputTarget: WebGLRenderTarget | null = null
   params: CameraPassParams
   /** width of the delivery format, for focus peaking */
   peakOutputWidth = 1920
@@ -538,7 +524,7 @@ export class CameraPass extends Pass {
     this.params = {
       exposure: 10, wbGains: new Vector3(1, 1, 1), distortion: 0, mumps: 0, lensFill: 1, ca: 0, vignette: 0, lensContrast: 0, halation: 0,
       diffBlur: 0, rsSkew: new Vector2(), rain: 0, snow: 0, wind: 0, time: 0,
-      mode: 0, curve: 1, transform: 0, look: new Float32Array(72), gamut: new Matrix3(), grain: 0, sharpen: 0, dynamicRange: 13, raw: false, overlay: 0, medium: 0, fieldParity: -1, fieldLines: 0, codec: { on: false, comp: 0, nr: 0, sharp: 0, c420: false, punch: 0, block: 8 },
+      mode: 0, curve: 1, transform: 0, look: new Float32Array(72), gamut: new Matrix3(), grain: 0, sharpen: 0, dynamicRange: 13, raw: false, overlay: 0, medium: 0, fieldLines: 0, codec: { on: false, comp: 0, nr: 0, sharp: 0, c420: false, punch: 0, block: 8 },
     }
     const uA: Record<string, Uniform> = { inputBuffer: new Uniform(null), weight: new Uniform(1), aspect: new Uniform(1.77), texelA: new Uniform(new Vector2()) }
     for (const [k, v] of Object.entries(this.params)) if (!(k in uA)) uA[k] = new Uniform(typeof v === 'boolean' ? (v ? 1 : 0) : v)
@@ -605,29 +591,8 @@ export class CameraPass extends Pass {
   override render(renderer: WebGLRenderer, inputBuffer: WebGLRenderTarget): void {
     this.syncUniforms()
     this.materialA.uniforms.inputBuffer.value = inputBuffer.texture
-    const accumulating = this.accumTarget != null
     // stage A
     this.fullscreenMaterial = this.materialA
-    if (accumulating) {
-      // plain sum: the shader already writes colour × weight. (three's
-      // AdditiveBlending multiplies by source alpha = weight again, which made
-      // multi-sample exports weight² — N samples came out N× too dark.)
-      this.materialA.blending = CustomBlending
-      this.materialA.blendEquation = AddEquation
-      this.materialA.blendSrc = OneFactor
-      this.materialA.blendDst = OneFactor
-      this.materialA.blendEquationAlpha = AddEquation
-      this.materialA.blendSrcAlpha = OneFactor
-      this.materialA.blendDstAlpha = OneFactor
-      this.materialA.uniforms.weight.value = this.accumWeight
-      renderer.setRenderTarget(this.accumTarget)
-      const ac = renderer.autoClear
-      renderer.autoClear = false
-      renderer.render(this.scene, this.camera)
-      renderer.autoClear = ac
-      this.materialA.blending = NoBlending
-      return // stage B runs once via encode()
-    }
     this.materialA.uniforms.weight.value = 1
     renderer.setRenderTarget(this.tempTarget)
     renderer.render(this.scene, this.camera)
@@ -637,9 +602,9 @@ export class CameraPass extends Pass {
     this.materialB.uniforms.prevBuffer.value = this.prevTarget.texture
     // a small preview can't show 480 lines: keep at least one pixel row per line
     this.materialB.uniforms.interlace.value = weave ? Math.min(this.params.fieldLines, this.tempTarget.height) : 0
-    this.materialB.uniforms.srgbOut.value = this.outputTarget == null || this.params.mode === 0
+    this.materialB.uniforms.srgbOut.value = true
     this.fullscreenMaterial = this.materialB
-    renderer.setRenderTarget(this.outputTarget)
+    renderer.setRenderTarget(null)
     renderer.render(this.scene, this.camera)
     this.fullscreenMaterial = this.materialA
     // this frame becomes the earlier field of the next one
@@ -648,23 +613,6 @@ export class CameraPass extends Pass {
       this.tempTarget = this.prevTarget
       this.prevTarget = t
     }
-  }
-
-  /** Encode an accumulation buffer into `target` (export path). */
-  encode(renderer: WebGLRenderer, accum: WebGLRenderTarget, target: WebGLRenderTarget, srgb: boolean): void {
-    this.syncUniforms()
-    this.materialB.uniforms.accumBuffer.value = accum.texture
-    this.materialB.uniforms.interlace.value = 0 // export weaves real fields into the accumulation
-    this.materialB.uniforms.srgbOut.value = srgb
-    this.fullscreenMaterial = this.materialB
-    renderer.setRenderTarget(target)
-    renderer.render(this.scene, this.camera)
-    this.fullscreenMaterial = this.materialA
-    renderer.setRenderTarget(null)
-  }
-
-  static createFloatTarget(w: number, h: number): WebGLRenderTarget {
-    return new WebGLRenderTarget(w, h, { type: FloatType, depthBuffer: false })
   }
 
   override dispose(): void {

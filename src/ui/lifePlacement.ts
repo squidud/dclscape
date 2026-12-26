@@ -305,3 +305,16 @@ export function placeLifeAt(el: HTMLElement, clientX: number, clientY: number, k
   st.setUI({ status: `Placed ${typeLabel(kind, d.type).toLowerCase()}` })
   return true
 }
+
+/** Place a new flock or aircraft where the camera is now: the flock circles that spot, the aircraft flies through it the way the camera looks. */
+export function placeLifeAtCamera(kind: LifeKind): boolean {
+  const cam = runtime.camera ?? runtime.rig, st = getState()
+  if (cam == null) return false
+  if (st.ui.placeLifeId != null) st.setUI({ placeLifeId: null })
+  const g = ecefToGeo(cam.position), type = nextType(kind)
+  const groundAlt = Math.min(groundUnder(g.lon, g.lat) ?? g.alt - Math.max(0, runtime.agl), g.alt)
+  const heading = ((cameraHeading() % 360) + 360) % 360
+  commit({ kind, type, lon: g.lon, lat: g.lat, groundAlt, height: Math.max(2, g.alt - groundAlt), heading, surface: false, raised: false, aiming: false, dist: 0 }, false)
+  st.setUI({ status: `Placed ${typeLabel(kind, type).toLowerCase()} at the camera` })
+  return true
+}

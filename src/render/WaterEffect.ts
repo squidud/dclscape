@@ -295,7 +295,7 @@ float cloudSunTransmittance(vec3 viewPos) {
 }
 #endif
 
-// whole-number hash of a cell: the same in the browser and the native engine (sin() of large numbers was not)
+// whole-number hash of a cell: the same in the viewport and the render engine (sin() of large numbers was not)
 float cellHash(vec2 p) { uvec2 q = uvec2(ivec2(floor(p + 0.5))) * uvec2(1597334673u, 3812015801u); return float((q.x ^ q.y) * 1597334673u) * 2.3283064e-10; }
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
@@ -651,7 +651,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   float sigma2 = (0.003 + 0.00512 * windSpeed) * waveHeight * waveHeight * sigK;
   const int NW = 24;
 // each wave's length factor, direction and phase: fixed numbers, because hashing them with
-// sin() gave the browser and the native engine different seas
+// sin() gave the viewport and the render engine different seas
 const float WAVE_LEN[24] = float[24](0.85000, 1.13363, 0.87643, 1.12612, 0.85242, 0.89421, 1.02773, 1.08800, 1.05241, 0.85722, 0.87700, 0.85102, 1.05270, 1.11782, 0.93150, 1.10518, 1.06636, 0.85959, 1.11134, 1.02639, 1.02176, 1.04957, 1.05435, 0.97165);
 const float WAVE_ANG[24] = float[24](-0.23425, 0.79207, 0.02797, -0.55063, 0.42387, -0.08921, -0.94589, 0.14223, -0.34453, 0.64253, -0.00269, -0.69319, 0.30471, -0.17353, 0.88957, 0.06461, -0.46815, 0.50381, -0.04729, -0.84630, 0.19944, -0.27470, 0.73372, 0.01103);
 const float WAVE_PH[24] = float[24](0.00000, 4.43424, 5.34110, 3.76211, 4.17471, 2.25045, 5.84238, 3.14839, 3.30327, 0.50452, 1.76230, 4.80314, 3.21271, 1.62090, 5.98418, 0.83692, 4.27810, 2.28560, 3.74966, 1.50769, 3.50431, 2.37051, 2.18384, 0.18243);

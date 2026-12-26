@@ -35,7 +35,7 @@ uniform vec3 camEnuM;
 uniform float amount;         // 0 none, 1 deep
 uniform float pxAngle;
 
-// whole-number hash of a cell: the same in the browser and the native engine (sin() of large numbers was not)
+// whole-number hash of a cell: the same in the viewport and the render engine (sin() of large numbers was not)
 float sHash(vec2 p) { uvec2 q = uvec2(ivec2(floor(p + 0.5))) * uvec2(1597334673u, 3812015801u); return float((q.x ^ q.y) * 1597334673u) * 2.3283064e-10; }
 float sNoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);

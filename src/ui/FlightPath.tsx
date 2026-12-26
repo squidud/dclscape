@@ -14,7 +14,7 @@ import { Clock, Crosshair, Diamond, ListChecks, LocateFixed, Maximize, Minus, Mo
 import { openContextMenu } from './ContextMenu'
 import { useEffect, useId, useMemo, useRef, useState, type FC } from 'react'
 import { distanceMeters, enu, geoToECEF, offsetGeo, readPose } from '../lib/geo'
-import { dragHandle, evaluateTrack, joinHandles, PARAM_MAP, segmentHandles, upsertKey, type Interp, type Keyframe, type Tracks } from '../lib/timeline'
+import { DEFAULT_INTERP, dragHandle, joinHandles, mateOf, PARAM_MAP, segmentHandles, upsertKey, valueAt, type Interp, type Keyframe, type Tracks } from '../lib/timeline'
 import { cityNet } from '../render/CityLights'
 import { groundAlt } from '../render/terrain'
 import type { Network } from '../sim/ground'
@@ -87,7 +87,7 @@ function track(onMove: (ev: PointerEvent) => void, onUp?: (ev: PointerEvent) => 
 }
 
 /** Replace the key nearest `t` (within eps, keeping its time and easing) or insert one. */
-function writeAt(tracks: Tracks, id: string, t: number, v: number, eps: number, interp: Interp = 'smooth'): Keyframe[] {
+function writeAt(tracks: Tracks, id: string, t: number, v: number, eps: number, interp: Interp = DEFAULT_INTERP): Keyframe[] {
   const list = tracks[id] ?? []
   let best = -1, bd = Infinity
   list.forEach((k, i) => { const d = Math.abs(k.t - t); if (d < bd) { bd = d; best = i } })
@@ -162,7 +162,7 @@ export const FlightPath: FC = () => {
   }, [hasCam])
 
   const val = (p: string, t: number, pr: Project = project): number => {
-    const v = evaluateTrack(pr.tracks[p], t, PARAM_MAP[p]?.angle === true)
+    const v = valueAt(pr.tracks, p, t)
     if (v != null) return v
     if (!CAM_IDS.some(q => (pr.tracks[q]?.length ?? 0) > 0) && rigPose != null && p in rigPose) return rigPose[p as keyof typeof rigPose] as number
     return pr.values[p]
@@ -226,7 +226,7 @@ export const FlightPath: FC = () => {
       const p = geoLocal(lon, lat)
       let heading = val('heading', t)
       if (aimMode === 'target') { const tg = geoLocal(val('tLon', t), val('tLat', t)); heading = Math.atan2(tg.x - p.x, tg.y - p.y) / DEG }
-      return { t, refs, interp: interp ?? 'smooth', lon, lat, alt: val('alt', t), heading, pitch: val('pitch', t), ...p }
+      return { t, refs, interp: interp ?? DEFAULT_INTERP, lon, lat, alt: val('alt', t), heading, pitch: val('pitch', t), ...p }
     })
   }, [tracks, values, fps, aimMode, origin]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -495,7 +495,7 @@ export const FlightPath: FC = () => {
       const end = list[side === 'ho' ? a + 1 : a].t
       if (Math.abs(end - far) > eps) return []
       far = end
-      const [reach, dv] = segmentHandles(list, a, PARAM_MAP[p]?.angle === true)[side]
+      const [reach, dv] = segmentHandles(list, a, PARAM_MAP[p]?.angle === true, mateOf(tracks, p))[side]
       h.ids[p] = list[i].id; h.reach = reach; h.at[p] = list[i].v + dv; h.t = list[i].t + reach * (end - list[i].t); h.corner ||= list[i].corner === true
     }
     return [h]
@@ -515,8 +515,8 @@ export const FlightPath: FC = () => {
         for (const [p, v1] of Object.entries(to)) {
           const list = tr[p] ?? [], i = list.findIndex(q => q.id === h.ids[p]), a = h.side === 'ho' ? i : i - 1
           if (i < 0 || a < 0 || a >= list.length - 1) continue
-          const angle = PARAM_MAP[p]?.angle === true
-          tr[p] = dragHandle(list, h.ids[p], h.side, [segmentHandles(list, a, angle)[h.side][0], v1 - list[i].v], angle, ev.altKey)
+          const angle = PARAM_MAP[p]?.angle === true, mate = mateOf(tr, p)
+          tr[p] = dragHandle(list, h.ids[p], h.side, [segmentHandles(list, a, angle, mate)[h.side][0], v1 - list[i].v], angle, ev.altKey, mate)
         }
         return tr
       })

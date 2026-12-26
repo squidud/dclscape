@@ -1,7 +1,6 @@
 import { LiquidFill } from './Liquid'
 import { useRef, useState, type FC } from 'react'
 import { canEncodeH264, formatEta, partialVideo, pickDirectory, runExport, type ExportFormat, type ExportProgress } from '../render/exporter'
-import { engineSupport } from '../render/nativeExport'
 import { RESOLUTIONS } from '../lib/bodies'
 import { safeName } from '../lib/safeName'
 import { noteProblem } from '../lib/problems'
@@ -57,9 +56,8 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
             const res = RESOLUTIONS.find(r => r.id === project.resolutionId) ?? RESOLUTIONS[0]
             const format: ExportFormat = await canEncodeH264(res.w, res.h) ? 'mp4' : 'png8'
             const { motionSamples, tileQuality, warmup } = QUALITY.high
-            options = { format, start: 0, end: project.duration, still: false, motionSamples, waitForTiles: true, tileQuality, warmup }
+            options = { format, start: 0, end: project.duration, still: false, motionSamples, tileQuality, warmup }
           }
-          const renderer = options.renderer !== 'browser' && engineSupport(options.format) == null ? 'engine' : 'browser'
           const start = Math.max(0, Math.min(options.still ? project.duration : Math.max(0, project.duration - 1 / project.fps), options.still || options.customRange ? options.start : 0))
           const end = options.still ? start : Math.min(project.duration, Math.max(start + 1 / project.fps, options.customRange ? options.end : project.duration))
           const turn = `Shot ${ids.indexOf(shot.id) + 1} of ${ids.length}`
@@ -69,7 +67,7 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
           }
           setNow(turn)
           update(shot.id, { label: 'Preparing', value: null })
-          await runExport({ ...options, renderer, start, end, directory: output, outputName: `${String(index + 1).padStart(2, '0')}_${safeName(project.name, 'Shot')}` }, progress, controller.signal)
+          await runExport({ ...options, start, end, directory: output, outputName: `${String(index + 1).padStart(2, '0')}_${safeName(project.name, 'Shot')}` }, progress, controller.signal)
           update(shot.id, { label: 'Rendered' })
         } catch (e) {
           const cancelled = controller.signal.aborted

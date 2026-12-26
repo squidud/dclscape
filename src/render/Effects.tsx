@@ -342,7 +342,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         camera, height: Math.max(1, gl.domElement.height), mask: waterMask.target.texture, wind: v.wind ?? 0.3,
         time: integratedTime(project.tracks, 'waveSpeed', t, v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1,
         windMost: peak(project.tracks, 'wind', v.wind ?? 0.3), waveMost: peak(project.tracks, 'waveHeight', v.waveHeight ?? 1), turning: (project.tracks.waveDir?.length ?? 0) > 1,
-        strength: (project.liveWater ?? true) && np != null ? 1 : 0, rays: runtime.exportMode && runtime.exportSubframes <= 1 ? 32 : previewMode === 'fast' ? 10 : 16,
+        strength: (project.liveWater ?? true) && np != null ? 1 : 0, rays: runtime.exportMode ? 32 : previewMode === 'fast' ? 10 : 16,
         normalBuffer: debugView ? null : np?.renderTarget.texture ?? null, glass: v.glassReflect ?? 1,
         air: airLoss(v, ecefToGeo(camera.position).alt, clouds != null), glassMix: [v.glassGlint ?? 1, v.glassMirror ?? 1, v.glassFar ?? 1], glassMap: glassMarks?.coming === true ? { map: glassMarks.target.texture, sky: glassMarks.city.target.texture, toView: glassMarks.toView, reach: glassMarks.reach, gain: (1 - 0.7 * (v.fog ?? 0)) * (1 - 0.5 * (v.rain ?? 0)) * (1 - 0.35 * cov * cov) } : null, glassShow: getSettings().glassModelShow && !runtime.exportMode,
         sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
@@ -443,13 +443,8 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     p.bokehEdge = lens.bokehEdge
     p.onion = lens.onionRings
     p.edgeSoft = lens.edgeSoftness * 2 * (lens.tStopMin / Math.max(p.fNumber, lens.tStopMin))
-    // Export: each motion-blur sub-frame gathers with a rotated sample pattern,
-    // so their noise averages out across the shutter: a total of ~384 samples
-    // costs 48 per sub-frame at 8 sub-frames instead of 256.
-    const S = runtime.exportSubframes
-    p.quality = runtime.exportMode ? (S > 1 ? Math.max(48, Math.min(256, Math.round(384 / S))) : 256) : previewMode === 'fast' ? 32 : 96
-    const jit = (runtime as unknown as { jitter?: [number, number] }).jitter
-    p.spin = runtime.exportMode && S > 1 && jit != null ? [(jit[0] + 0.5) * 2 * Math.PI, jit[1] + 0.5] : [0, 0.5]
+    p.quality = runtime.exportMode ? 256 : previewMode === 'fast' ? 32 : 96
+    p.spin = [0, 0.5]
     // renders the exporter throws away (tile settling, warm-up) skip the lens
     // blur and glare: neither carries state between frames
     const warm = runtime.exportMode && runtime.exportWarm
@@ -650,11 +645,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       pp.camVel.copy(ps.vel)
       pp.camLocal.copy(ps.local)
       pp.enuBasis.copy(ps.basis)
-      // in export each motion-blur sub-frame covers its own slice of the shutter
-      // (sub-frames are spread over the shutter at spacing t/(n-1); segments
-      // slightly overlap so the summed streak is continuous, not beaded)
-      const nSub = runtime.exportMode ? Math.max(1, runtime.exportSubframes) : 1
-      pp.shutter = (ex?.t ?? 1 / 48) * (nSub > 1 ? 1.2 / (nSub - 1) : 1)
+      pp.shutter = ex?.t ?? 1 / 48
       pp.time = runtime.exportMode ? t : ps.clock
       pp.focusDist = runtime.autoFocus
       pp.agl = fogState.current.ground != null ? fogState.current.camAlt - fogState.current.ground : runtime.agl

@@ -11,7 +11,7 @@ import type { ParamValues } from '../lib/timeline'
 export interface GlassRecord {
   on: boolean
   record: () => void
-  keep: (step: () => void, ms: number, stop: () => void, all?: boolean) => Promise<void>
+  keep: (step: () => void, ms: number, stop: () => void, all?: boolean, walls?: boolean) => Promise<void>
   play: (frame: number, gl: WebGLRenderer) => Promise<void>
   recorded: () => {
     looks: { at: Vector3; f: Vector3; glass: Uint8Array; geo: Uint8Array; panes: Uint8Array }[]
@@ -67,28 +67,18 @@ export interface Runtime {
   exposureAdaptDt: number
   /** the rig has been moved away from the keyed pose at the playhead */
   poseOffKey: boolean
-  /** motion-blur sub-frames per exported frame (each covers 1/n of the shutter) */
-  exportSubframes: number
   /** export: this render is only settling tiles / warming temporal effects (its image is discarded) */
   exportWarm: boolean
   /** export: this render only settles tiles (no clouds drawn; the next renders re-converge them) */
   exportSettling: boolean
+  /** export: this step only moves the camera and the traffic: nothing is drawn (pace.ts) */
+  exportUnseen: boolean
   /** a placement click just happened: the click that follows must not start flying (performance.now ms) */
   ignoreClickUntil: number
   /** export: volumetric cloud quality preset for this render */
   exportClouds: 'high' | 'ultra'
-  /**
-   * export in pieces: set while a render only draws the scene into one piece
-   * of the frame (pixels, top-left origin, of the full output frame). The
-   * camera then has a view offset for that piece and no effects run.
-   */
-  exportRegion: { x: number; y: number; w: number; h: number } | null
   /** the camera renders this much wider than the frame for the lens model (lensFill), set by CameraRig */
   lensFill: number
-  /** export in pieces is on for this frame: autofocus moves only when the exporter says so */
-  regionExport: boolean
-  /** export in pieces: shot time to advance focus by on the next step (Infinity = snap) */
-  focusAdaptDt: number
   exportTime: number
   /** an export is waiting for the road heights to settle: the lights' ground map takes new heights at once instead of easing */
   groundSnap: boolean
@@ -140,15 +130,12 @@ export const runtime: Runtime = {
   externalClock: false,
   exposureAdaptDt: 0,
   poseOffKey: false,
-  exportSubframes: 1,
   exportWarm: false,
   exportSettling: false,
+  exportUnseen: false,
   ignoreClickUntil: 0,
   exportClouds: 'high',
-  exportRegion: null,
   lensFill: 1,
-  regionExport: false,
-  focusAdaptDt: 0,
   exportTime: 0,
   groundSnap: false,
   tilesBusy: () => false,

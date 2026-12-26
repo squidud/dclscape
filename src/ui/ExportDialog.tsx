@@ -7,8 +7,8 @@ import { LOG_FORMATS } from '../lib/color'
 import { formatTimecode } from '../lib/timeline'
 import { VIDEO_QUALITY, canEncodeH264, engineSpace, estimateEngine, hasEngineTimes, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress, type VideoQuality, partialVideo } from '../render/exporter'
 import { ffmpegAvailable, installFfmpeg, isTauri, tempSpace } from '../lib/native'
-import { engineSupport } from '../render/nativeExport'
-import { CloseButton, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
+import { whyNoRender } from '../render/nativeExport'
+import { CloseButton, Row, Section, Segmented, Select, Slider } from './controls'
 import { useWindowKeys } from './keyboard'
 import { noteProblem } from '../lib/problems'
 import { reportBug } from './ReportDialog'
@@ -52,11 +52,8 @@ export const ExportDialog: FC = () => {
   const [quality, setQuality] = useState<keyof typeof QUALITY>(() => (Object.keys(QUALITY) as (keyof typeof QUALITY)[]).find(q => QUALITY[q].tileQuality === saved?.tileQuality) ?? 'high')
   const [videoQ, setVideoQ] = useState<VideoQuality>(saved?.videoQuality ?? 'high')
   const [samples, setSamples] = useState(saved?.motionSamples ?? QUALITY.high.motionSamples)
-  const [waitTiles, setWaitTiles] = useState(saved?.waitForTiles ?? true)
   const [cloudQ, setCloudQ] = useState<'high' | 'ultra'>(saved?.cloudQuality ?? 'high')
-  const [renderer, setRenderer] = useState<'engine' | 'browser'>(saved?.renderer ?? 'engine')
-  const engineWhy = engineSupport(format)
-  const useEngine = renderer === 'engine' && engineWhy == null
+  const blocked = whyNoRender()
   const [progress, setProgress] = useState<ExportProgress | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
   const [space, setSpace] = useState<number | null>(null)
@@ -94,8 +91,8 @@ export const ExportDialog: FC = () => {
     } finally { stop?.() }
   }
   const settings: ProjectExportSettings = {
-    format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, customRange: !still && trim != null, motionSamples: samples, waitForTiles: waitTiles, cloudQuality: cloudQ, videoQuality: videoQ,
-    tileQuality: QUALITY[quality].tileQuality, warmup: QUALITY[quality].warmup, renderer: useEngine ? 'engine' : 'browser',
+    format, start: still ? stillAt : range[0], end: still ? stillAt : range[1], still, customRange: !still && trim != null, motionSamples: samples, cloudQuality: cloudQ, videoQuality: videoQ,
+    tileQuality: QUALITY[quality].tileQuality, warmup: QUALITY[quality].warmup,
   }
 
   const start = async (): Promise<void> => {
@@ -153,7 +150,7 @@ export const ExportDialog: FC = () => {
               )}
               {(format === 'png16-log' || format === 'mp4-log' || format === 'mov-log') && <p className="hint">{fmt.note}</p>}
               {isMp4 && !still && <Row label="Video quality" hint="How much the finished video is compressed. Best makes a larger file than High, for grading or editing further"><Segmented value={videoQ} onChange={v => setVideoQ(v as VideoQuality)} options={(['small', 'high', 'best'] as const).map(k => ({ value: k, label: VIDEO_QUALITY[k].label }))} /></Row>}
-              {!h264 && <p className="hint warn">This browser can't encode H.264 at {res.w}×{res.h}. Use an image sequence or a lower resolution.</p>}
+              {!h264 && <p className="hint warn">This computer can't encode H.264 at {res.w}×{res.h}. Use an image sequence or a lower resolution.</p>}
             </Section>
             {still ? (
             <Section title="Frame & Size">
@@ -169,35 +166,26 @@ export const ExportDialog: FC = () => {
               <p className="hint">{frames} frames · {p.fps} fps · {(frames / p.fps).toFixed(1)} s</p>
             </Section>
             )}
-            <Section title="Renderer">
-              <Segmented value={useEngine ? 'engine' : 'browser'} onChange={v => setRenderer(v as 'engine' | 'browser')} options={[{ value: 'engine', label: 'Native engine' }, { value: 'browser', label: 'Browser' }]} />
-              <p className="hint">{engineWhy != null
-                ? `The native engine works ${engineWhy}; this render uses the browser renderer.`
-                : useEngine
-                  ? 'Renders on your GPU outside the browser: full map detail at any size, much faster after the first frame. The app first steps through the shot to record each frame.'
-                  : 'The renderer in the viewport. Slower at high detail; use it if the native engine has a problem.'}</p>
-              {useEngine && getBody(p.bodyId).medium === 3 && <p className="hint">This camera's 1080i line combing on fast motion is only in the browser renderer. Everything else in its look is the same.</p>}
-            </Section>
             <Section title="Quality">
               <Segmented value={quality} onChange={q => { const next = q as keyof typeof QUALITY; setQuality(next); setSamples(QUALITY[next].motionSamples) }} options={Object.entries(QUALITY).map(([k, v]) => ({ value: k, label: v.label }))} />
               <Row label="Motion blur" hint={`Sub-frames across the ${p.shutterAngle}° shutter; also anti-aliases`}><Slider value={samples} min={1} max={32} step={1} onChange={setSamples} /></Row>
-              <Row label="Wait for full detail"><Toggle value={waitTiles} onChange={setWaitTiles} /></Row>
               <Row label="Clouds" hint="Ultra marches finer close to the camera and sharpens cloud shadows; it costs several times the render time and rarely shows in aerials"><Segmented value={cloudQ} onChange={v => setCloudQ(v as 'high' | 'ultra')} options={[{ value: 'high', label: 'As preview' }, { value: 'ultra', label: 'Ultra' }]} /></Row>
+              {getBody(p.bodyId).medium === 3 && !still && <p className="hint">The preview shows this camera's 1080i line combing on fast motion. Renders leave it out.</p>}
             </Section>
           </div>
           <footer className="modal-foot export-foot">
-            {useEngine && (() => {
+            {blocked != null ? <p className="hint warn">{blocked}</p> : (() => {
               const e = estimateEngine(res.w, res.h, samples, QUALITY[quality].tileQuality, cloudQ, still ? 1 : frames)
               return <p className="hint">{e != null
-                ? `Estimated render time: ${formatDuration(e.total)} (from your past native-engine renders; the map download for frame 1 varies with the place and view).`
-                : hasEngineTimes() ? 'Render time estimate: shown after your first native-engine video on this computer (a still has no later frames to time).' : 'Render time estimate: shown after your first native-engine render on this computer.'}</p>
+                ? `Estimated render time: ${formatDuration(e.total)} (from your past renders; the map download for frame 1 varies with the place and view).`
+                : hasEngineTimes() ? 'Render time estimate: shown after your first video on this computer (a still has no later frames to time).' : 'Render time estimate: shown after your first render on this computer.'}</p>
             })()}
-            {useEngine && space != null && space < need && <p className="hint warn">Only {(space / 1e9).toFixed(0)} GB free on the drive with the temporary folder. This render may need about {(need / 1e9).toFixed(0)} GB there while it runs.</p>}
+            {space != null && space < need && <p className="hint warn">Only {(space / 1e9).toFixed(0)} GB free on the drive with the temporary folder. This render may need about {(need / 1e9).toFixed(0)} GB there while it runs.</p>}
             {error != null && <p className="hint warn" role="alert">{error}{error.startsWith('Export cancelled') ? null : <> <button className="link" onClick={reportBug}>Report this</button></>}</p>}
             {done && <p className="ok">{still ? 'Still saved.' : 'Export complete.'}</p>}
             <div className="foot-actions">
               <button onClick={() => { set(() => ({ exportSettings: settings })); setUI({ status: 'Render settings saved for this shot', exportOpen: false }) }}>Save shot settings</button>
-              <button className="primary big" onClick={() => void start()} disabled={movBlocked}>{still ? 'Render still' : isMp4 ? 'Render MP4' : 'Choose folder & render'}</button>
+              <button className="primary big" onClick={() => void start()} disabled={movBlocked || blocked != null}>{still ? 'Render still' : isMp4 ? 'Render MP4' : 'Choose folder & render'}</button>
             </div>
           </footer>
         </>) : (

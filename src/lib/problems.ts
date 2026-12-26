@@ -1,10 +1,10 @@
 // What went wrong lately, for a bug report. Kept in this window only, until it is closed; nothing is sent by itself.
 
-const KEEP = 5, STORE = 'dcl-problems', ISSUES = 'https://github.com/squidud/dclscape/issues/new'
-/** the desktop app opens links under 2000 characters (links.rs) */
-export const MOST_URL = 1990
+const KEEP = 5, STORE = 'dcl-problems'
+/** the small program that keeps the reports (tools/reports) */
+const REPORTS = 'https://matthewreichard.space/dclscape/report'
 
-/** Takes out what a public report must not hold: keys, the names of files and folders, and addresses of map data. */
+/** Takes out what a report must not hold: keys, the names of files and folders, and addresses of map data. */
 export function scrub(text: string): string {
   return text
     .replace(/(?:https?|tauri):\/\/(?:tauri\.)?localhost(?::\d+)?\/([^\s?)]*)(?:\?[^\s):]*)?/g, '$1') // the app's own code: worth knowing
@@ -32,22 +32,16 @@ export function watchProblems(): void {
   addEventListener('unhandledrejection', e => noteProblem((e as PromiseRejectionEvent).reason))
 }
 
-/** the report as it is posted */
+/** the report as it is sent */
 export function reportText(what: string, facts: string[], errors: string[]): string {
-  return [what.trim(), `**Details**\n${facts.map(f => `- ${f}`).join('\n')}`, errors.length > 0 ? `**Recent errors**\n\`\`\`\n${errors.join('\n')}\n\`\`\`` : ''].filter(x => x !== '').join('\n\n')
+  return [what.trim(), `Details\n${facts.map(f => `- ${f}`).join('\n')}`, errors.length > 0 ? `Recent errors\n${errors.join('\n')}` : ''].filter(x => x !== '').join('\n\n')
 }
 
-/**
- * GitHub's page for a new report, filled in. A link holds only so much: older errors go first, then all of them.
- * `whole`: everything is in it (otherwise the text has to be pasted there).
- */
-export function reportLink(what: string, facts: string[], errors: string[]): { url: string; whole: boolean } {
-  const first = what.trim().split('\n')[0].trim(), short = [...first]
-  const title = first === '' ? '' : short.length > 70 ? `${short.slice(0, 69).join('').trimEnd()}…` : first
-  const link = (body: string): string => `${ISSUES}?${new URLSearchParams({ labels: 'bug', title, body })}`
-  for (let from = 0; from <= errors.length; from++) {
-    const url = link(reportText(what, facts, errors.slice(from)))
-    if (url.length <= MOST_URL) return { url, whole: from === 0 }
-  }
-  return { url: link('(Paste the report here: it is on your clipboard.)'), whole: false }
+/** Sends a report. Returns what went wrong, for the user, or null. */
+export async function sendReport(text: string, contact: string): Promise<string | null> {
+  try {
+    const r = await fetch(REPORTS, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, contact }), credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(20000) })
+    if (r.ok) return null
+    return r.status === 429 ? 'That was a lot of reports in a short time. Try again in an hour.' : `The report was not taken (${r.status}). Try again later.`
+  } catch { return 'Could not send it. Check the internet and try again.' }
 }

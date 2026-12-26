@@ -43,8 +43,6 @@ const _dq = new Quaternion()
 const _axisX = new Vector3(1, 0, 0)
 const _axisZ = new Vector3(0, 0, 1)
 const raycaster = new Raycaster()
-const _afP = new Vector3()
-const _rp = new Vector3()
 raycaster.firstHitOnly = true
 
 // --- path kinematics of the keyframed move (for manoeuvre-coupled shake) -------
@@ -59,17 +57,8 @@ export function nudgeFlySpeed(dir: 1 | -1): void {
 export const CameraRig: FC = () => {
   const camera = useThree(s => s.camera) as PerspectiveCamera
   const gl = useThree(s => s.gl)
-  const size = useThree(s => s.size)
   const viewMode = useStore(s => s.ui.viewMode)
   const rig = useMemo(() => new PerspectiveCamera(50, 1, 1, 1e7), [])
-  // export in pieces: tile raycasts only mean something while the piece
-  // that contains the point is the one loaded
-  const regionSees = (p: Vector3): boolean => {
-    if (!runtime.regionExport) return true
-    if (runtime.exportRegion == null) return false
-    _rp.copy(p).project(camera)
-    return Math.abs(_rp.x) <= 1 && Math.abs(_rp.y) <= 1 && _rp.z < 1
-  }
   const controlsRef = useRef<GlobeControls | null>(null)
   const dragging = useRef(false)
   const lastTime = useRef(-1)
@@ -316,24 +305,14 @@ export const CameraRig: FC = () => {
       // (a subject point below the terrain would otherwise focus nowhere)
       const tgt = geoToECEF(v.tLon, v.tLat, v.tAlt, _v)
       const dist = rig.position.distanceTo(tgt)
-      // export in pieces: only the piece around the subject has its tiles loaded
-      if (runtime.frameCounter % 6 === 0 && runtime.tiles != null && regionSees(tgt)) {
+      if (runtime.frameCounter % 6 === 0 && runtime.tiles != null) {
         raycaster.set(rig.position, tgt.clone().sub(rig.position).normalize())
         const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]
         trackHit.current = hit != null && hit.distance < dist ? hit.distance : -1
       }
       focusTarget = trackHit.current > 0 ? trackHit.current : dist
     } else if (project.focusMode === 'auto') {
-      if (runtime.regionExport) {
-        // export in pieces: the depth buffer holds one piece at a time, so
-        // focus on the tiles under the AF point while their piece is loaded
-        const af = viewNdc(...(project.afPoint ?? [0, 0]) as [number, number])
-        if (runtime.exportRegion != null && runtime.tiles != null && regionSees(_afP.set(af.x, af.y, 0.5).unproject(rig))) {
-          raycaster.setFromCamera(af, rig)
-          const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]
-          runtime.centerDepth = hit != null ? hit.distance : 1e5
-        }
-      } else if (runtime.frameCounter % 6 === 0) {
+      if (runtime.frameCounter % 6 === 0) {
         // the AF point is in frame coordinates: through the lens to the camera's
         const af = viewNdc(...(project.afPoint ?? [0, 0]) as [number, number])
         // the rendered depth sees birds, aircraft and vehicles too;
@@ -351,15 +330,7 @@ export const CameraRig: FC = () => {
       focusTarget = runtime.centerDepth
     }
     focusTarget = Math.max(lens.minFocus, focusTarget)
-    let k = project.focusMode === 'manual' || runtime.exportMode && project.focusMode !== 'auto' ? 1 : 1 - Math.exp(-dt * 6)
-    if (runtime.exportMode && runtime.regionExport) {
-      // every piece of a frame and its composite must share one lens
-      // (focus breathing changes the field of view): focus moves once per
-      // frame, before the first piece is drawn
-      const fdt = runtime.focusAdaptDt
-      runtime.focusAdaptDt = 0
-      k = fdt === Infinity || project.focusMode !== 'auto' && fdt > 0 ? 1 : 1 - Math.exp(-fdt * 6)
-    }
+    const k = project.focusMode === 'manual' || runtime.exportMode && project.focusMode !== 'auto' ? 1 : 1 - Math.exp(-dt * 6)
     smoothFocus.current = Math.exp(Math.log(smoothFocus.current) + (Math.log(focusTarget) - Math.log(smoothFocus.current)) * k)
     runtime.autoFocus = smoothFocus.current
 
@@ -428,14 +399,6 @@ export const CameraRig: FC = () => {
       camera.projectionMatrix.elements[9] += Math.cos(rot) * shiftMm / halfH * viewSY / fill
       camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
     }
-    // sub-pixel jitter for supersampled export
-    const jitter = (runtime as unknown as { jitter?: [number, number] }).jitter
-    if (runtime.exportMode && jitter != null) {
-      // in pixels of the output frame (a cropped camera's NDC spans fewer)
-      camera.projectionMatrix.elements[8] += (jitter[0] * 2) / size.width * viewSX
-      camera.projectionMatrix.elements[9] += (jitter[1] * 2) / size.height * viewSY
-      camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
-    }
     camera.updateMatrixWorld(true)
 
     // --- angular velocity (camera-local) for rolling-shutter skew ---------------
@@ -458,7 +421,7 @@ export const CameraRig: FC = () => {
     } else if (avDt < -1e-5) _prevQ.copy(camera.quaternion) // shot time went back (an export's next shutter interval): measure from here, keep the speed
 
     // --- height above ground (HUD + terrain avoidance) ------------------------
-    if (runtime.frameCounter % (flying ? 4 : 15) === 0 && runtime.tiles != null && regionSees(_rp.copy(rig.position).addScaledVector(up, -Math.max(1, runtime.agl)))) {
+    if (runtime.frameCounter % (flying ? 4 : 15) === 0 && runtime.tiles != null) {
       raycaster.set(rig.position, up.clone().negate())
       const hit = raycaster.intersectObject(runtime.tiles.group, true)[0]
       if (hit != null) runtime.agl = hit.distance

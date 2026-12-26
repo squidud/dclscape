@@ -1,10 +1,13 @@
 // Keyframe model. Every animatable parameter is a track of keyframes; each
 // keyframe's interpolation mode governs the segment that starts at it.
 
-export type Interp = 'smooth' | 'linear' | 'ease' | 'easeIn' | 'easeOut' | 'hold' | 'bezier'
+export type Interp = 'flow' | 'smooth' | 'linear' | 'ease' | 'easeIn' | 'easeOut' | 'hold' | 'bezier'
 
 /** a curve handle: how far it reaches into its segment (0-1 of the time to the next/previous key), and its value above or below the key */
 export type Handle = [reach: number, dv: number]
+
+/** what a new keyframe gets */
+export const DEFAULT_INTERP: Interp = 'flow'
 
 export interface Keyframe {
   id: string
@@ -167,6 +170,139 @@ function prepare(keys: Keyframe[], angle: boolean): Prepared {
   return p
 }
 
+// ---- Aerial Flow ('flow' segments) --------------------------------------
+// Constant speed between keys, as with linear ones, and around each key one soft change from the old speed to
+// the new. The change spans the key (or lies on the faster side of it, when one side is much slower), so the
+// track still goes exactly through every key, holds stay still and a rise doesn't dip first. The speeds are
+// solved for together, since what a change takes from a segment its constant part has to make up for.
+// Longitude and latitude are one movement: a corner on the map is flown as a curve, though either of the two
+// may stand still or turn back there.
+
+/** the other half of a position on the map: its keys, and how long one unit of it is in units of this track */
+export interface Mate { keys: Keyframe[]; stretch: number }
+const PAIRS: Record<string, string> = { lon: 'lat', lat: 'lon', tLon: 'tLat', tLat: 'tLon' }
+
+export function mateOf(tracks: Tracks, id: string): Mate | undefined {
+  const other = PAIRS[id], keys = other != null ? tracks[other] : undefined
+  if (keys == null || keys.length < 2) return undefined
+  const isLon = id.endsWith('on'), lat = (isLon ? keys : tracks[id])?.[0]?.v ?? 0
+  const c = Math.max(0.05, Math.cos(lat * Math.PI / 180))
+  return { keys, stretch: isLon ? 1 / c : c }
+}
+
+/** how much of a segment a change of speed may take at a key inside the move, and at its two ends; and at most (s) */
+const BEND = 0.35, BEND_MAX = 3.5, START = 0.25, START_MAX = 2.5
+/** the most a change may take from the slower segment's way (of its length), so that one never turns back */
+const TAKE = 0.15
+
+/** what a soft step from 0 to 1 has gone through by u, and what it still falls short of 1 from u on */
+const stepSum = (u: number): number => (u <= 0 ? 0 : u >= 1 ? 0.5 + (u - 1) : u * u * u * (1 - u / 2))
+const stepRest = (u: number): number => stepSum(1 - Math.min(1, Math.max(0, u)))
+const step = (u: number): number => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u))
+
+/** the change of speed at a key: from `before` to `after`, `wl` seconds ahead of it to `wr` past it */
+interface Bend { wl: number; wr: number; before: number; after: number }
+interface Flow { u: number[]; at: (Bend | undefined)[] }
+const flowCache = new WeakMap<Keyframe[], { angle: boolean; mate?: Keyframe[]; stretch?: number; f: Flow }>()
+
+/** where a key's speed changes when it lasts at most this long on both sides */
+function window(d0: number, d1: number, e0: number, e1: number, h0: number, h1: number): [number, number] {
+  const s0 = Math.hypot(d0, e0), s1 = Math.hypot(d1, e1)
+  let wl = Math.min(BEND * h0, BEND_MAX), wr = Math.min(BEND * h1, BEND_MAX)
+  ;[wl, wr] = [Math.min(wl, 2.5 * wr), Math.min(wr, 2.5 * wl)]
+  if (s0 > 0 && s1 > 0 && d0 * d1 + e0 * e1 < -0.9 * s0 * s1) {
+    // turning back: it stands still for a moment right at the key
+    const want = s0 / (s0 + s1)
+    let lo = 0, hi = 1
+    for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (step(m) < want) lo = m; else hi = m }
+    const w = Math.min(wl / lo, wr / (1 - lo))
+    return [w * lo, w * (1 - lo)]
+  }
+  const change = Math.hypot(d1 - d0, e1 - e0)
+  // the slower side gives way
+  const fit = (own: number, other: number, room: number): number => {
+    const takes = (w: number): number => change * (w + other) * stepSum(w / (w + other))
+    if (takes(own) <= room) return own
+    let lo = 0, hi = own
+    for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (takes(m) < room) lo = m; else hi = m }
+    return lo
+  }
+  if (change > 0) { if (s0 < s1) wl = fit(wl, wr, TAKE * s0 * h0); else wr = fit(wr, wl, TAKE * s1 * h1) }
+  return [wl, wr]
+}
+
+/** the straight line through the keys, at t */
+function straight(keys: Keyframe[], t: number): number {
+  if (t <= keys[0].t) return keys[0].v
+  for (let i = 1; i < keys.length; i++) if (t <= keys[i].t) return keys[i - 1].v + (keys[i].v - keys[i - 1].v) * (t - keys[i - 1].t) / Math.max(1e-9, keys[i].t - keys[i - 1].t)
+  return keys[keys.length - 1].v
+}
+
+function prepareFlow(keys: Keyframe[], angle: boolean, mate?: Mate): Flow {
+  const hit = flowCache.get(keys)
+  if (hit != null && hit.angle === angle && hit.mate === mate?.keys && hit.stretch === mate?.stretch) return hit.f
+  const n = keys.length, { u } = prepare(keys, angle), t = keys.map(k => k.t)
+  const h = (i: number): number => Math.max(1e-9, t[i + 1] - t[i]), d = (i: number): number => (u[i + 1] - u[i]) / h(i)
+  const other = mate != null ? t.map(q => straight(mate.keys, q) * mate.stretch) : null
+  const e = (i: number): number => (other == null ? 0 : (other[i + 1] - other[i]) / h(i))
+  /** the speed at key i on the side of segment j, which is not a flowing one */
+  const speedOf = (i: number, j: number): number => {
+    if (j < 0 || j >= n - 1) return 0
+    switch (keys[j].interp) {
+      case 'linear': return d(j)
+      case 'easeIn': return j < i ? 3 * d(j) : 0
+      case 'easeOut': return j < i ? 0 : 3 * d(j)
+      case 'bezier': return keys[i].corner === true ? 0 : handleSlope(keys, i, j < i ? 'hi' : 'ho')
+      case 'smooth': return (u[i + 1] - u[i - 1]) / Math.max(1e-9, t[i + 1] - t[i - 1])
+      default: return 0
+    }
+  }
+  const at: (Bend | undefined)[] = new Array(n)
+  for (let a = 0; a < n - 1; a++) {
+    if (keys[a].interp !== 'flow') continue
+    let b = a
+    while (b < n - 1 && keys[b].interp === 'flow') b++
+    // the run covers keys a..b
+    const bends: Bend[] = []
+    for (let i = a; i <= b; i++) {
+      if (i > a && i < b) { const [wl, wr] = window(d(i - 1), d(i), e(i - 1), e(i), h(i - 1), h(i)); bends.push({ wl, wr, before: 0, after: 0 }); continue }
+      const j = i === a ? i : i - 1, v = speedOf(i, i === a ? i - 1 : i)
+      let w = Math.min(START * h(j), START_MAX)
+      const takes = Math.abs(v - d(j)) / 2, room = TAKE * Math.abs(d(j)) * h(j)
+      if (v !== 0 && takes * w > room) w = Math.max(0.1 * h(j), room / takes)
+      bends.push(i === a ? { wl: 0, wr: w, before: v, after: 0 } : { wl: w, wr: 0, before: 0, after: v })
+    }
+    // constant speeds c, with: h c + what the changes at both ends add = the way between the keys
+    const m = b - a, lo: number[] = [], di: number[] = [], up: number[] = [], c: number[] = []
+    for (let j = 0; j < m; j++) {
+      const p = bends[j], q = bends[j + 1]
+      const wp = p.wl + p.wr, wq = q.wl + q.wr
+      const g = wp > 0 ? wp * stepRest(p.wl / wp) : 0, f = wq > 0 ? wq * stepSum(q.wl / wq) : 0
+      lo.push(j > 0 ? g : 0); up.push(j < m - 1 ? f : 0); di.push(h(a + j) - g - f)
+      c.push(u[a + j + 1] - u[a + j] - (j === 0 ? g * p.before : 0) - (j === m - 1 ? f * q.after : 0))
+    }
+    for (let j = 1; j < m; j++) { const w = lo[j] / di[j - 1]; di[j] -= w * up[j - 1]; c[j] -= w * c[j - 1] }
+    for (let j = m - 1; j >= 0; j--) c[j] = (c[j] - (j < m - 1 ? up[j] * c[j + 1] : 0)) / di[j]
+    for (let j = 0; j < m; j++) { bends[j].after = c[j]; bends[j + 1].before = c[j] }
+    // (a run's last key may begin another segment, which has its own way of starting)
+    for (let i = a; i <= b; i++) at[i] = bends[i - a]
+    a = b - 1
+  }
+  const f = { u, at }
+  flowCache.set(keys, { angle, mate: mate?.keys, stretch: mate?.stretch, f })
+  return f
+}
+
+/** the value x seconds into segment i */
+function flowAt(f: Flow, i: number, x: number, h: number): number {
+  const p = f.at[i]!, q = f.at[i + 1]!, c = p.after, wp = p.wl + p.wr, wq = q.wl + q.wr
+  let v = f.u[i] + c * x
+  if (wp > 0) v -= (c - p.before) * wp * (stepRest(p.wl / wp) - stepRest((p.wl + x) / wp))
+  if (wq > 0 && x > h - q.wl) v += (q.after - c) * wq * stepSum((x - h + q.wl) / wq)
+  return v
+}
+const flowSpeed = (b: Bend): number => b.before + (b.after - b.before) * (b.wl + b.wr > 0 ? step(b.wl / (b.wl + b.wr)) : 1)
+
 // ---- curve handles ('bezier' segments) ----------------------------------
 
 const FLAT: Handle = [1 / 3, 0]
@@ -193,7 +329,7 @@ function bezierAt(u: number, a: number, b: number): number {
 }
 
 /** the handles that draw segment i (key i to i + 1) as it is now, whatever its interpolation */
-export function segmentHandles(keys: Keyframe[], i: number, angle = false): { ho: Handle; hi: Handle } {
+export function segmentHandles(keys: Keyframe[], i: number, angle = false, mate?: Mate): { ho: Handle; hi: Handle } {
   const k0 = keys[i], k1 = keys[i + 1], d = (angle ? unwrapNear(k1.v, k0.v) : k1.v) - k0.v
   switch (k0.interp) {
     case 'bezier': return { ho: k0.ho ?? FLAT, hi: k1.hi ?? FLAT }
@@ -202,6 +338,21 @@ export function segmentHandles(keys: Keyframe[], i: number, angle = false): { ho
     case 'ease': return { ho: [0.65, 0], hi: [0.65, 0] }
     case 'easeIn': return { ho: [1 / 3, 0], hi: [1 / 3, -d] }
     case 'easeOut': return { ho: [1 / 3, d], hi: [1 / 3, 0] }
+    case 'flow': {
+      // the handles lie along the curve at their keys; of how far they may reach, what comes closest to its shape
+      const f = prepareFlow(keys, angle, mate), h = Math.max(1e-9, k1.t - k0.t), m0 = flowSpeed(f.at[i]!) * h, m1 = flowSpeed(f.at[i + 1]!) * h
+      let best = Infinity, a = 1 / 3, b = 1 / 3
+      const shape = Array.from({ length: 15 }, (_, n) => flowAt(f, i, h * (n + 1) / 16, h) - f.u[i])
+      for (let p = 0.05; p < 0.71; p += 0.05) for (let q = 0.05; q < 0.71; q += 0.05) {
+        let off = 0
+        for (let n = 0; n < 15 && off < best; n++) {
+          const s = bezierAt((n + 1) / 16, p, q), r = 1 - s
+          off = Math.max(off, Math.abs(3 * r * r * s * p * m0 + 3 * r * s * s * (d - q * m1) + s * s * s * d - shape[n]))
+        }
+        if (off < best) { best = off; a = p; b = q }
+      }
+      return { ho: [a, m0 * a], hi: [b, -m1 * b] }
+    }
     default: {
       const { m } = prepare(keys, angle), h = (k1.t - k0.t) / 3
       return { ho: [1 / 3, m[i] * h], hi: [1 / 3, -m[i + 1] * h] }
@@ -210,30 +361,30 @@ export function segmentHandles(keys: Keyframe[], i: number, angle = false): { ho
 }
 
 /** the same track with segment i drawn by handles; its shape stays */
-function withHandles(keys: Keyframe[], i: number, angle: boolean): Keyframe[] {
+function withHandles(keys: Keyframe[], i: number, angle: boolean, mate?: Mate): Keyframe[] {
   if (i < 0 || i >= keys.length - 1 || keys[i].interp === 'bezier') return keys
-  const { ho, hi } = segmentHandles(keys, i, angle)
+  const { ho, hi } = segmentHandles(keys, i, angle, mate)
   return keys.map((k, n) => (n === i ? { ...k, interp: 'bezier', ho } : n === i + 1 ? { ...k, hi } : k))
 }
 
-/** the segments that start at these keys get handles that keep their shape */
-export function toHandles(keys: Keyframe[], ids: Set<string>, angle = false): Keyframe[] {
+/** the segments that start at these keys get handles that keep their shape (Aerial Flow: nearly) */
+export function toHandles(keys: Keyframe[], ids: Set<string>, angle = false, mate?: Mate): Keyframe[] {
   let out = keys
   keys.forEach((k, i) => {
     if (!ids.has(k.id)) return
-    out = i < keys.length - 1 ? withHandles(out, i, angle) : out.map((q, n) => (n === i ? { ...q, interp: 'bezier' } : q))
+    out = i < keys.length - 1 ? withHandles(out, i, angle, mate) : out.map((q, n) => (n === i ? { ...q, interp: 'bezier' } : q))
   })
   return out
 }
 
 /** moves one handle of a key. The other side follows in line, unless `corner` (or the key already is one). */
-export function dragHandle(keys: Keyframe[], id: string, side: 'hi' | 'ho', to: Handle, angle = false, corner = false): Keyframe[] {
+export function dragHandle(keys: Keyframe[], id: string, side: 'hi' | 'ho', to: Handle, angle = false, corner = false, mate?: Mate): Keyframe[] {
   const i = keys.findIndex(k => k.id === id), seg = side === 'ho' ? i : i - 1, across = side === 'ho' ? i - 1 : i
   if (i < 0 || seg < 0 || seg >= keys.length - 1) return keys
-  let out = withHandles(keys, seg, angle)
+  let out = withHandles(keys, seg, angle, mate)
   const split = corner || keys[i].corner === true
-  // a smooth neighbour follows the handle by itself, but a corner must hold it where it is
-  if (split && keys[across]?.interp === 'smooth') out = withHandles(out, across, angle)
+  // a smooth or flowing neighbour follows the handle by itself, but a corner must hold it where it is
+  if (split && (keys[across]?.interp === 'smooth' || keys[across]?.interp === 'flow')) out = withHandles(out, across, angle, mate)
   out = out.map((k, n) => (n === i ? { ...k, [side]: [Math.max(0.01, Math.min(1, to[0])), to[1]] as Handle, ...(split ? { corner: true } : {}) } : k))
   return split ? out : alignHandles(out, i, side)
 }
@@ -263,11 +414,12 @@ export function placeKey(keys: Keyframe[], key: Keyframe, angle: boolean): Keyfr
   const mix = (a: Handle, b: Handle): Handle => [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s]
   const p0: Handle = [0, k0.v], p1: Handle = [ho[0], k0.v + ho[1]], p2: Handle = [1 - hi[0], v1 + hi[1]], p3: Handle = [1, v1]
   const a = mix(p0, p1), b = mix(p1, p2), c = mix(p2, p3), d = mix(a, b), e = mix(b, c), at = mix(d, e)
-  const mid: Keyframe = key.interp === 'smooth' ? { ...key, interp: 'bezier', hi: [(u - d[0]) / u, d[1] - at[1]], ho: [(e[0] - u) / (1 - u), e[1] - at[1]] } : { ...key, hi: key.hi ?? [(u - d[0]) / u, d[1] - at[1]] }
+  const mid: Keyframe = key.interp === 'smooth' || key.interp === 'flow' ? { ...key, interp: 'bezier', hi: [(u - d[0]) / u, d[1] - at[1]], ho: [(e[0] - u) / (1 - u), e[1] - at[1]] } : { ...key, hi: key.hi ?? [(u - d[0]) / u, d[1] - at[1]] }
   return sortKeys([...keys.map((k, n): Keyframe => (n === i ? { ...k, ho: [a[0] / u, a[1] - k0.v] } : n === i + 1 ? { ...k, hi: [(1 - c[0]) / (1 - u), c[1] - v1] } : k)), mid])
 }
 
-export function evaluateTrack(keys: Keyframe[] | undefined, t: number, angle = false): number | undefined {
+/** `mate`: for longitude and latitude, the other of the two (mateOf); valueAt() sees to it */
+export function evaluateTrack(keys: Keyframe[] | undefined, t: number, angle = false, mate?: Mate): number | undefined {
   if (keys == null || keys.length === 0) return undefined
   if (keys.length === 1 || t <= keys[0].t) return keys[0].v
   const last = keys[keys.length - 1]
@@ -291,6 +443,10 @@ export function evaluateTrack(keys: Keyframe[] | undefined, t: number, angle = f
       const a = k0.ho ?? FLAT, b = k1.hi ?? FLAT, s = bezierAt(u, a[0], b[0]), r = 1 - s
       return r * r * r * v0 + 3 * r * r * s * (v0 + a[1]) + 3 * r * s * s * (v1 + b[1]) + s * s * s * v1
     }
+    case 'flow': {
+      const f = prepareFlow(keys, angle, mate)
+      return flowAt(f, i, t - k0.t, dt) + v0 - f.u[i] // (on the key value's own 360° branch)
+    }
     case 'smooth':
     default: {
       const p = prepare(keys, angle)
@@ -299,6 +455,9 @@ export function evaluateTrack(keys: Keyframe[] | undefined, t: number, angle = f
     }
   }
 }
+
+/** what a setting's keys give at t; undefined when it has none */
+export const valueAt = (tracks: Tracks, id: string, t: number): number | undefined => evaluateTrack(tracks[id], t, PARAM_MAP[id]?.angle === true, mateOf(tracks, id))
 
 /**
  * How far something has come by time t when its speed follows keyframes (traffic, clouds, waves): the speed's integral
@@ -379,7 +538,7 @@ export function inRange(id: string, v: number): number {
 export function evaluateAll(tracks: Tracks, t: number, base: ParamValues): ParamValues {
   const out: ParamValues = { ...base }
   for (const [id, keys] of Object.entries(tracks)) {
-    const v = evaluateTrack(keys, t, PARAM_MAP[id]?.angle === true)
+    const v = evaluateTrack(keys, t, PARAM_MAP[id]?.angle === true, mateOf(tracks, id))
     // (a curve with handles can swing past its keys: a focal length below zero has no picture)
     if (v != null) out[id] = CAMERA.has(PARAM_MAP[id]?.group) ? v : inRange(id, v)
   }
@@ -390,7 +549,7 @@ export function sortKeys(keys: Keyframe[]): Keyframe[] {
   return [...keys].sort((a, b) => a.t - b.t)
 }
 
-export function upsertKey(keys: Keyframe[] | undefined, t: number, v: number, interp: Interp = 'smooth', eps = 1 / 120, angle = false): Keyframe[] {
+export function upsertKey(keys: Keyframe[] | undefined, t: number, v: number, interp: Interp = DEFAULT_INTERP, eps = 1 / 120, angle = false): Keyframe[] {
   const list = [...(keys ?? [])]
   const existing = list.findIndex(k => Math.abs(k.t - t) < eps)
   if (existing >= 0) list[existing] = { ...list[existing], v }

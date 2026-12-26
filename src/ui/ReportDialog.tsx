@@ -1,12 +1,12 @@
-// Report a bug: what happened, in the user's words, with the facts that help to find it. It opens GitHub's page for a
-// new report, filled in; nothing leaves the computer before the user posts it there.
+// Report a bug: what happened, in the user's words, with the facts that help to find it. It goes to DCLScape's own
+// server when the user presses Send, and nowhere before; everything that goes is shown in the window.
 
-import { Check, Copy, ExternalLink } from 'lucide-react'
+import { Check, Copy, Send } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FC } from 'react'
 import { createPortal } from 'react-dom'
 import { RESOLUTIONS } from '../lib/bodies'
-import { isTauri, openLink } from '../lib/native'
-import { problems, reportLink, reportText } from '../lib/problems'
+import { isTauri } from '../lib/native'
+import { problems, reportText, sendReport } from '../lib/problems'
 import { runtime } from '../state/runtime'
 import { getState } from '../state/store'
 import { CloseButton, Toggle } from './controls'
@@ -17,7 +17,7 @@ const OPEN = 'dclscape-report'
 export const reportBug = (): void => { window.dispatchEvent(new Event(OPEN)) }
 
 /** what was typed stays when the window is closed by accident */
-let draft = ''
+let draft = '', contact = ''
 
 async function system(): Promise<string> {
   const ua = navigator.userAgent, web = /(?:Edg|Chrome|Version)\/([\d]+)/.exec(ua)?.[1]
@@ -47,30 +47,36 @@ function facts(os: string, place: boolean): string[] {
 
 const ReportDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
   const [what, setWhat] = useState(draft)
+  const [mail, setMail] = useState(contact)
+  const [state, setState] = useState<'write' | 'sending' | 'sent'>('write')
   const [place, setPlace] = useState(false)
   const [os, setOs] = useState('')
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
   const [errors] = useState(problems)
   const win = useWindowKeys(onClose), box = useRef<HTMLTextAreaElement>(null), id = useId()
   useEffect(() => { void system().then(setOs); box.current?.focus() }, [])
-  const list = facts(os, place), empty = what.trim() === ''
+  const list = facts(os, place), off = what.trim() === '' || state !== 'write'
 
   const copy = async (): Promise<boolean> => navigator.clipboard.writeText(reportText(what, list, errors)).then(() => true, () => false)
   const send = async (): Promise<void> => {
-    const { url, whole } = reportLink(what, list, errors), copied = !whole && await copy()
-    openLink(url)
-    setNote({ ok: true, text: `GitHub opens in your browser. Look it over there and submit it.${copied ? ' The full report is on your clipboard.' : ''}` })
+    setState('sending'); setNote(null)
+    const wrong = await sendReport(reportText(what, list, errors), mail.trim())
+    setState(wrong == null ? 'sent' : 'write')
+    if (wrong == null) draft = ''
+    setNote({ ok: wrong == null, text: wrong ?? 'Sent. Thank you!' })
   }
 
   return createPortal(
     <div className="modal-bg" onPointerDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div className="modal report" ref={win} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Report a bug"
-        onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !empty) void send() }}>
+        onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !off) void send() }}>
         <header><h2>Report a bug</h2><div className="spacer" /><CloseButton onClose={onClose} /></header>
         <div className="report-body">
           <label htmlFor={id}>What happened?</label>
-          <textarea id={id} ref={box} rows={6} maxLength={4000} value={what} placeholder="What you did, what you expected, and what you saw instead"
+          <textarea id={id} ref={box} rows={6} maxLength={4000} value={what} readOnly={state !== 'write'} placeholder="What you did, what you expected, and what you saw instead"
             onChange={e => { draft = e.target.value; setWhat(draft); setNote(null) }} />
+          <label htmlFor={`${id}m`}>Your email <small>only if you’d like an answer</small></label>
+          <input id={`${id}m`} type="email" autoComplete="email" maxLength={200} value={mail} readOnly={state !== 'write'} onChange={e => { contact = e.target.value; setMail(contact) }} />
           <div className="report-row">
             <span>Include the camera’s position<small>Helps when it only happens in one place</small></span>
             <Toggle value={place} onChange={setPlace} />
@@ -79,12 +85,13 @@ const ReportDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
             <summary>Sent along with it</summary>
             <pre className="selectable">{[...list, ...(errors.length > 0 ? ['', 'Recent errors', ...errors] : [])].join('\n')}</pre>
           </details>
-          <p className="hint">Reports are public on GitHub, where you need a free account. You can add pictures there. Map keys, file names and your project are left out.</p>
+          <p className="hint">The report goes to DCLScape’s developer and isn’t published. Map keys, file names and your project are left out.</p>
         </div>
         <footer className="modal-foot">
-          <button disabled={empty} onClick={() => void copy().then(ok => setNote({ ok, text: ok ? 'Copied.' : 'Could not copy the report.' }))}><Copy size={13} /> Copy</button>
+          <button disabled={what.trim() === ''} onClick={() => void copy().then(ok => setNote({ ok, text: ok ? 'Copied.' : 'Could not copy the report.' }))}><Copy size={13} /> Copy</button>
           <span className={`report-note${note?.ok === false ? ' warn' : ''}`} role="status">{note != null && <>{note.ok && <Check size={13} />}{note.text}</>}</span>
-          <button className="primary" disabled={empty} onClick={() => void send()}>Continue on GitHub <ExternalLink size={13} /></button>
+          {state === 'sent' ? <button className="primary" autoFocus onClick={onClose}>Close</button>
+            : <button className="primary" disabled={off} onClick={() => void send()}><Send size={13} /> {state === 'sending' ? 'Sending…' : 'Send'}</button>}
         </footer>
       </div>
     </div>, document.body)

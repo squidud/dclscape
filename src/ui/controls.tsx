@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FC, type ReactNode } from 'react'
 import { DEFAULT_VALUES, beginGesture, getState, oneStep, useStore } from '../state/store'
 import { openLink } from '../lib/native'
 import { useGlide } from './motion'
-import { PARAM_MAP, evaluateTrack } from '../lib/timeline'
+import { PARAM_MAP, evaluateTrack, mateOf } from '../lib/timeline'
 
 export const Section: FC<{ title: string; children: ReactNode; right?: ReactNode; collapsed?: boolean }> = ({ title, children, right, collapsed = false }) => {
   const [open, setOpen] = useState(!collapsed)
@@ -214,7 +214,7 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
   const prevKey = animated ? keys!.filter(k => k.t < time - 1 / 60).reduce<number | null>((b, k) => b == null || k.t > b ? k.t : b, null) : null
   const nextKey = animated ? keys!.filter(k => k.t > time + 1 / 60).reduce<number | null>((b, k) => b == null || k.t < b ? k.t : b, null) : null
   const jump = (t: number | null): void => { if (t != null) getState().setUI({ time: t, playing: false }) }
-  const shown = animated ? evaluateTrack(keys, time, def.angle === true) ?? value : value
+  const shown = animated ? evaluateTrack(keys, time, def.angle === true, mateOf(getState().project.tracks, id)) ?? value : value
   // the camera's position and aim have no meaningful default to reset to
   const reset = NO_RESET.has(id) ? undefined : DEFAULT_VALUES[id]
   return (

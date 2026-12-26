@@ -17,7 +17,7 @@ import { captureTraffic, captureVehicleEnv, takeTrafficLibrary } from './nativeT
 type Num3 = [number, number, number]
 type Any = any // eslint-disable-line @typescript-eslint/no-explicit-any
 
-/** Where the engine listens: the desktop app starts the bundled one; the browser dev server can use a hand-started one (localStorage dclEnginePort). */
+/** Where the engine listens: the desktop app starts the bundled one; a page on the dev server can use a hand-started one (localStorage dclEnginePort). */
 export async function enginePort(): Promise<number | null> {
   if (isTauri()) {
     const { invoke } = await import('@tauri-apps/api/core')
@@ -27,15 +27,14 @@ export async function enginePort(): Promise<number | null> {
   return Number.isFinite(p) && p > 0 ? p : null
 }
 
-/** Can this project export through the engine? (reason when not) */
-export function engineSupport(format: string): string | null {
+/** Why this project can't be rendered here, or null */
+export function whyNoRender(): string | null {
   const st = getState()
   const src = st.project.source
-  if (!isTauri() && localStorage.getItem('dclEnginePort') == null) return 'only in the desktop app'
-  if (src.type !== 'google' && src.type !== 'ion') return 'only for Google 3D Tiles (directly or through Cesium ion)'
-  if (src.type === 'google' && src.googleKey === '') return 'needs a Google Maps key'
-  if (src.type === 'ion' && src.ionToken === '') return 'needs a Cesium ion token'
-  if (!['mp4', 'png8', 'jpg', 'mp4-log', 'mov', 'mov-log', 'png16-log', 'exr'].includes(format)) return 'not for this format yet'
+  if (!isTauri() && localStorage.getItem('dclEnginePort') == null) return 'Rendering needs the desktop app.'
+  if (src.type !== 'google' && src.type !== 'ion') return 'Only Google 3D Tiles can be rendered, directly or through Cesium ion. A tileset from a web address can only be viewed.'
+  if (src.type === 'google' && src.googleKey === '') return 'Rendering needs your Google Maps key (Source, at the left).'
+  if (src.type === 'ion' && src.ionToken === '') return 'Rendering needs your Cesium ion token (Source, at the left).'
   return null
 }
 

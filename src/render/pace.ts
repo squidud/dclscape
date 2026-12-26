@@ -1,6 +1,8 @@
 // Draws the view only a few times a second while a window covers it (the camera library, the lens editor, the
 // settings, the export window before it starts). It went on at full speed underneath, and the blur behind the
 // window was worked out again for each of its pictures: that made the window itself slow.
+// An export records every sub-frame of the motion blur (camera, lens, traffic), which needs no picture either:
+// drawing them took most of the time "Preparing frames" lasted.
 
 import type { EffectComposer } from 'postprocessing'
 import { runtime } from '../state/runtime'
@@ -17,6 +19,7 @@ export function pace(composer: EffectComposer): void {
   let last = 0, missed = 0
   composer.render = (dt = 0) => {
     const now = performance.now()
+    if (runtime.exportUnseen) { missed += dt; return }
     if (covers.length > 0 && !runtime.exportMode && !runtime.externalClock && now - last < COVERED_MS) { missed += dt; return }
     draw(dt + missed)
     last = now

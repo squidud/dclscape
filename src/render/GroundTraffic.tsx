@@ -27,7 +27,7 @@ import { stableGround } from '../lib/stableGround'
 import { distanceMeters, ecefToGeo, enu, geoToECEF } from '../lib/geo'
 import { K_CAL } from '../lib/exposure'
 import {
-  PAINTS, R_EARTH, RADIUS, RAILCARS, VEHICLES, fetchNetwork, storedNetwork, filterHeights, laneTau, networkKey, pathPoint, railTrains, routePoint,
+  PAINTS, R_EARTH, RADIUS, RAILCARS, VEHICLES, fetchNetwork, storedNetwork, filterHeights, setLevels, laneTau, networkKey, pathPoint, railTrains, routePoint,
   type Network, type OsmError, type OsmErrorKind, type Path, type TrainState,
 } from '../sim/ground'
 import { roadShows, setPicture, shows } from './inPicture'
@@ -703,8 +703,8 @@ export const GroundTraffic: FC = () => {
     group.matrixWorld.copy(group.matrix)
     group.updateMatrixWorld(true)
     const s: Sample[] = []
-    for (const r of n.roads) for (let i = 0; i < r.x.length; i++) s.push({ p: r, i, rail: false })
-    for (const r of n.rails) for (let i = 0; i < r.x.length; i++) s.push({ p: r, i, rail: true })
+    for (const r of n.roads) for (let i = 0; i < r.x.length; i++) if (r.gap[i] === 0) s.push({ p: r, i, rail: false })
+    for (const r of n.rails) for (let i = 0; i < r.x.length; i++) if (r.gap[i] === 0) s.push({ p: r, i, rail: true })
     samples.current = s
     groundStatus.hTotal = 1; groundStatus.hDone = 0 // real counts at the first distance sort
     cursor.current = s.length // forces a distance sort (and HUD counts) on the next frame
@@ -949,22 +949,23 @@ export const GroundTraffic: FC = () => {
         // A ray from above hits the top of whatever stands over the road
         // first: a docked ship, a crane, tree canopy, an overpass. Photogrammetry
         // is a shell, so the ray comes out again and the LAST hit is the ground.
-        // Bridges and viaducts are the exception: there the deck is the top hit.
-        _ray.firstHitOnly = s.p.elev[s.i] === 1
+        // On bridges and viaducts the deck is the top hit, mostly: all of them are
+        // kept, and the road's course decides (roadLevels).
+        _ray.firstHitOnly = false
         const hits = _ray.intersectObject(runtime.tiles.group, true)
         if (hits.length === 0) {
           // Nothing under this road point (a gap in the tiles). Once the tiles
           // have all loaded, count it as settled so the HUD's progress can
           // finish (it used to sit at 99% forever); keep retrying it.
-          if (s.bare !== true && Number.isNaN(s.p.raw[s.i]) && !runtime.tilesBusy()) { s.bare = true; if (s.vis === true) groundStatus.hDone++ }
+          if (s.bare !== true && Number.isNaN(s.p.raw[s.i]) && !runtime.tilesBusy()) { s.bare = true; s.p.gap[s.i] = 1; dirty.current.add(s.p); changed(s); if (s.vis === true) groundStatus.hDone++ }
           // nothing to re-measure against: counts as checked (an export would wait on it otherwise)
           if (stale) { s.g = tileChanges.gen; if (s.vis === true) provVis.current-- }
           if (s.bare !== true && Number.isNaN(s.p.raw[s.i])) rest.current.open = true
           continue
         }
-        if (s.bare === true) { s.bare = false; if (s.vis === true && Number.isNaN(s.p.raw[s.i])) groundStatus.hDone-- }
-        const hit = s.p.elev[s.i] === 1 ? hits[0] : hits[hits.length - 1]
-        const h = ecefToGeo(hit.point).alt
+        if (s.bare === true) { s.bare = false; s.p.gap[s.i] = 0; if (s.vis === true && Number.isNaN(s.p.raw[s.i])) groundStatus.hDone-- }
+        const before = s.p.levels.get(s.i), h = setLevels(s.p, s.i, hits.map(q => ecefToGeo(q.point).alt)), after = s.p.levels.get(s.i)
+        const same = before === after || (before != null && after != null && before.length === after.length && before.every((q, k) => q === after[k]))
         if (Number.isNaN(s.p.raw[s.i])) { s.p.sampled++; if (s.vis === true) groundStatus.hDone++ }
         // a coarse tile measured first and a finer one has since loaded: the
         // cars there are settling onto the real road (shown in the HUD)
@@ -972,7 +973,7 @@ export const GroundTraffic: FC = () => {
         if (stale && s.vis === true) provVis.current--
         if (Math.abs(h - s.p.raw[s.i]) > 2.5) groundStatus.moves = (groundStatus.moves ?? 0) + 1
         s.g = tileChanges.gen
-        if (h === s.p.raw[s.i]) continue
+        if (h === s.p.raw[s.i] && same) continue
         s.p.raw[s.i] = h
         dirty.current.add(s.p)
         changed(s)

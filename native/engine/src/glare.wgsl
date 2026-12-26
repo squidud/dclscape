@@ -74,7 +74,7 @@ fn func_in(uv: vec2<f32>) -> vec3<f32> {
   return a.rgb / max(a.a, 1e-6);
 }
 
-// mip chain as the browser builds it (ANGLE/D3D GenerateMips): each texel of
+// mip chain as the viewport builds it (ANGLE/D3D GenerateMips): each texel of
 // the smaller level is one bilinear sample of the level above at its centre.
 // On odd sizes this does not weigh every texel equally; the app's glare (veil,
 // halo, dirt lighting) was tuned on exactly this. tex_in = the level above.

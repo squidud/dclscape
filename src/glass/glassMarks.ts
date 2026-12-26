@@ -488,8 +488,10 @@ export class GlassMarksPass extends Pass {
    * draw frames until every wall new in this view has its look (or `ms` have gone by), then keep what the panes mirror.
    * A look found in any frame counts for the whole shot, so walls whose tiles are still on their way, and second looks,
    * are only waited for when `all` is set (the first and last frame), and nothing is waited for that makes no headway.
+   * Without `walls` only the mirrored surroundings are waited for: the walls go on being looked at meanwhile, and a
+   * frame a moment later waits for them.
    */
-  async keep(step: () => void, ms: number, stop: () => void, all = true): Promise<void> {
+  async keep(step: () => void, ms: number, stop: () => void, all = true, walls = true): Promise<void> {
     if (this.kept == null) return
     const t0 = performance.now()
     let from = -1, least = Infinity, at = t0
@@ -498,8 +500,8 @@ export class GlassMarksPass extends Pass {
       step()
       await new Promise(r => setTimeout(r, 12))
       if (from < 0) from = this.plans
-      if (this.plans < from + 2) continue
-      const s = this.stats, open = (all ? s.waiting + this.looking : s.fresh + this.lookingNew) + this.mirrored.stats.waiting
+      if (walls && this.plans < from + 2) continue
+      const s = this.stats, open = (all ? s.waiting + this.looking : walls ? s.fresh + this.lookingNew : 0) + this.mirrored.stats.waiting
       if (open === 0) break
       if (open < least) { least = open; at = performance.now() } else if (!all && performance.now() - at > 1000) break
     }

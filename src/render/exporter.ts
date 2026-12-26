@@ -1,34 +1,26 @@
-// Offline renderer. Takes over the R3F loop, renders every output frame at
-// full resolution with:
-//  - tiles streamed to completion (or a timeout) at export-grade detail,
-//  - temporal warm-up for the volumetric clouds,
-//  - N sub-frames spread over the shutter interval, each with sub-pixel
-//    jitter, accumulated in linear light => true shutter-angle motion blur
-//    and supersampled anti-aliasing,
-//  - a single encode to Rec.709 display or camera log.
+// Offline renderer. The app takes over its own render loop, steps through the shot small and at low
+// map detail, and records what every frame and motion-blur sub-frame would draw (nativeExport.ts).
+// The native engine renders those frames at full size and full map detail; here they get labels and
+// credits, and are written as a video, a sequence or a still.
 
 import { getSettings } from '../state/settings'
 import { CanvasSource, Quality, canEncodeVideo } from 'mediabunny'
 import { chooseFile, openMp4, writeDest } from './videoOut'
 import { groundStatus } from './GroundTraffic'
-import { cityNet } from './CityLights'
 import { Scheduler } from '3d-tiles-renderer/core'
-import { DataTexture, DataUtils, FloatType, HalfFloatType, RGBAFormat, PerspectiveCamera, type Camera, type WebGLRenderTarget } from 'three'
+import { DataTexture, DataUtils, FloatType, HalfFloatType, RGBAFormat, PerspectiveCamera } from 'three'
 import { EXRExporter, ZIP_COMPRESSION } from 'three/addons/exporters/EXRExporter.js'
 
 import { getState } from '../state/store'
 import { runtime } from '../state/runtime'
 import { passRefs } from './Effects'
-import { CameraPass } from './CameraPass'
 import { drawAnnotations, needsDepth, trackSample, type Annotation, type DepthMap, type TrackSample } from './annotations'
 import { encodePNG16, toImageData } from './encoders'
-import { PIECE_MARGIN, PieceRenderer, slotBytes, type Piece } from './pieceRender'
-import { getBody, RESOLUTIONS } from '../lib/bodies'
+import { RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { encodeProres, freeName, keepAwake, nativePickDirectory, writeBytes } from '../lib/native'
 import { safeName } from '../lib/safeName'
 import { Credits, creditRows } from '../lib/credits'
-import { tileMemory } from './tileMemory'
 import * as NE from './nativeExport'
 import { resetTrafficLibrary } from './nativeTraffic'
 
@@ -43,7 +35,6 @@ export interface ExportOptions {
   end: number
   customRange?: boolean // a deliberately trimmed video range
   motionSamples: number // sub-frames per frame
-  waitForTiles: boolean
   tileQuality: number // errorTarget (lower = more detail)
   warmup: number // frames rendered before capture for temporal effects
   /** volumetric clouds: 'high' as in the preview (default), 'ultra' finer steps near the camera and sharper cloud shadows */
@@ -54,12 +45,6 @@ export interface ExportOptions {
   still?: boolean
   directory?: FileSystemDirectoryHandle
   outputName?: string
-  /** draw every frame in n x n pieces from the start (otherwise only once the view doesn't fit in the tile cache) */
-  pieces?: number
-  /** 'engine': render through the native engine (nativeExport.ts); default the browser renderer */
-  renderer?: 'browser' | 'engine'
-  /** testing: draw only these regions of the frame (pixels, top-left origin), the rest stays empty */
-  onlyRegions?: { x: number; y: number; w: number; h: number }[]
 }
 
 export interface R3FHandles {
@@ -70,12 +55,6 @@ export interface R3FHandles {
   getDpr: () => number
 }
 export const r3f: { current: R3FHandles | null } = { current: null }
-
-const halton = (i: number, b: number): number => {
-  let f = 1, r = 0
-  while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b) }
-  return r
-}
 
 // A hidden or minimised window gets no animation frames and throttled
 // timers (one per second, then one per minute). The tile renderer runs its
@@ -176,27 +155,14 @@ interface Sink {
 /** the playable part of the last export that ended early (the export window names it) */
 export const partialVideo: { path: string | null } = { path: null }
 
-// the camera at the frame's own time (no sub-frame offset, jitter or render
-// piece): labels are drawn with this, so they sit at the centre of the motion blur
+// the camera at the frame's own time (no sub-frame offset): labels are drawn with this, so they sit at the centre of the motion blur
 const labelCam = new PerspectiveCamera()
 let labelTime = 0
 /** the frame's scene depth at half size, for labels hidden behind the scene (read just before encoding) */
 let labelDepth: DepthMap | null = null
-// frames from the native engine are already 8-bit (and dithered there): no second dither
-let exactPixels = false
 let labelDepthWanted: Annotation[] = []
 labelCam.matrixAutoUpdate = false
 labelCam.matrixWorldAutoUpdate = false
-function snapLabelCam(): void {
-  const c = runtime.camera
-  if (c == null) return
-  labelTime = runtime.exportTime
-  labelCam.matrixWorld.copy(c.matrixWorld)
-  labelCam.matrixWorldInverse.copy(c.matrixWorldInverse)
-  labelCam.projectionMatrix.copy(c.projectionMatrix)
-  labelCam.projectionMatrixInverse.copy(c.projectionMatrixInverse)
-}
-
 // 2D track data: each label's anchor and box corners per frame (JSON and CSV), so
 // compositors can attach their own graphics in Nuke or After Effects
 async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: () => string): Promise<Sink> {
@@ -279,7 +245,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
       folder: dest.path?.replace(/[^\\/]*$/, ''),
       abort: () => out.abort(written),
       write: async (frame, px) => {
-        ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
+        ctx.putImageData(toImageData(px, w, h), 0, 0)
         if (burnLabels) drawLabels(ctx)
         if (burn) drawCredit(ctx, credit(), w, h)
         await source.add(frame / fps, 1 / fps)
@@ -322,7 +288,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
         if (log) {
           await put(fdir, `${name}.${pad(frame)}.png`, await encodePNG16(px, w, h, { Software: 'DCLScape', Description: fmt.name }))
         } else {
-          ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
+          ctx.putImageData(toImageData(px, w, h), 0, 0)
           if (burnLabels) drawLabels(ctx)
           if (burn) drawCredit(ctx, credit(), w, h)
           await put(fdir, `${name}.${pad(frame)}.png`, await canvas.convertToBlob({ type: 'image/png' }))
@@ -365,17 +331,14 @@ Labels: ${name}.labels.#####.png, transparent, the same frames (straight alpha).
 
   if (opts.format === 'exr') {
     const exporter = new EXRExporter()
-    const tgt = CameraPass.createFloatTarget(w, h)
     return {
       write: async (frame, px) => {
-        // EXRExporter reads from a render target; upload via a texture copy
-        // is avoided by re-reading the encode target directly (see below).
         const labelsDone = writeLabels(frame)
         const data = await exrData(exporter, px, w, h)
         await writeFile(`${name}.${pad(frame)}.exr`, new Blob([data as BlobPart], { type: 'image/x-exr' }))
         await labelsDone
       },
-      close: async () => { tgt.dispose(); await readme() },
+      close: readme,
     }
   }
   if (opts.format === 'png16-log') {
@@ -393,7 +356,7 @@ Labels: ${name}.labels.#####.png, transparent, the same frames (straight alpha).
   return {
     write: async (frame, px) => {
       await writeLabels(frame)
-      ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
+      ctx.putImageData(toImageData(px, w, h), 0, 0)
       if (burnLabels) drawLabels(ctx)
       if (burn) drawCredit(ctx, credit(), w, h)
       await writeFile(`${name}.${pad(frame)}.png`, await canvas.convertToBlob({ type: 'image/png' }))
@@ -421,7 +384,7 @@ export async function pickDirectory(): Promise<FileSystemDirectoryHandle> {
   const native = await nativePickDirectory()
   if (native != null) return native
   const w = window as unknown as { showDirectoryPicker?: (o?: object) => Promise<FileSystemDirectoryHandle> }
-  if (w.showDirectoryPicker == null) throw new Error('Image sequences need a Chromium-based browser (folder access).')
+  if (w.showDirectoryPicker == null) throw new Error('This needs the desktop app: folders cannot be written from here.')
   return await w.showDirectoryPicker({ mode: 'readwrite', id: 'dclscape-export' })
 }
 
@@ -434,9 +397,7 @@ const FILE_KINDS: Record<string, { desc: string; mime: string }> = {
   csv: { desc: 'Track data (CSV)', mime: 'text/csv' },
 }
 
-/** the frame as EXR: from the encode target (browser render) or the pixels given (native engine) */
 async function exrData(exporter: EXRExporter, px: Float32Array, w: number, h: number): Promise<Uint8Array> {
-  if (!exactPixels) return await exporter.parse(runtime.gl!, exportTargets.out!, { type: HalfFloatType, compression: ZIP_COMPRESSION })
   const tex = new DataTexture(px, w, h, RGBAFormat, FloatType)
   return await exporter.parse(tex, { type: HalfFloatType, compression: ZIP_COMPRESSION })
 }
@@ -456,7 +417,7 @@ async function makeStillSink(opts: ExportOptions, w: number, h: number, fps: num
       } else {
         const canvas = new OffscreenCanvas(w, h)
         const ctx = canvas.getContext('2d')!
-        ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
+        ctx.putImageData(toImageData(px, w, h), 0, 0)
         drawLabels?.(ctx)
         if (burn) drawCredit(ctx, credit(), w, h)
         const jpg = opts.format === 'jpg'
@@ -477,8 +438,6 @@ async function saveFile(blob: Blob, name: string, directory?: FileSystemDirector
   }
   await writeDest(await chooseFile(name, FILE_KINDS[name.split('.').pop()!.toLowerCase()] ?? FILE_KINDS.mp4), blob)
 }
-
-const exportTargets: { accum: WebGLRenderTarget | null; out: WebGLRenderTarget | null } = { accum: null, out: null }
 
 export interface ExportProgress {
   frame: number; total: number; stage: string; eta: number; preview?: string; previewNote?: string
@@ -618,520 +577,8 @@ export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgr
   opts = { ...opts } // (the folder chosen for this render is noted in it; the caller's settings belong to the project)
   keepAwake(true)
   try {
-    await (opts.renderer === 'engine' ? runEngineExport : runBrowserExport)(opts, onProgress, signal)
+    await render(opts, onProgress, signal)
   } finally { keepAwake(false) }
-}
-
-async function runBrowserExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
-  const st = getState()
-  const { project } = st
-  const medium = getBody(project.bodyId).medium
-  const gl = runtime.gl, composer = runtime.composer, handles = r3f.current, passes = passRefs.current
-  if (gl == null || composer == null || handles == null || passes == null || runtime.advance == null) throw new Error('Renderer not ready')
-  const res = RESOLUTIONS.find(r => r.id === project.resolutionId) ?? RESOLUTIONS[0]
-  const { w, h } = res
-  const fps = project.fps
-  const total = opts.still === true ? 1 : Math.max(1, Math.round((opts.end - opts.start) * fps))
-  const name = opts.outputName ?? safeName(project.name, 'dclscape')
-  const credits = new Credits()
-  credits.add(runtime.attribution, runtime.osmCredit)
-  const isLog = opts.format === 'mp4-log' || opts.format === 'mov-log' || opts.format === 'png16-log' || opts.format === 'exr'
-
-  onProgress({ frame: 0, total, stage: 'Choose where to save', eta: 0 })
-  const sink = await makeSink(opts, w, h, fps, name, () => credits.line)
-
-  // take over rendering
-  const prevSize = handles.getSize()
-  const prevDpr = handles.getDpr()
-  const prevError = runtime.tiles?.errorTarget ?? 8
-  handles.setFrameloop('never')
-  handles.setDpr(1)
-  handles.setSize(w, h)
-  const glass = runtime.glass?.on === true ? runtime.glass : null
-  runtime.exportClouds = opts.cloudQuality ?? 'high' // read by Effects when `exporting` flips
-  st.setUI({ exporting: true, playing: false })
-  runtime.exportMode = true
-  if (runtime.tiles != null) runtime.tiles.errorTarget = opts.tileQuality
-  // Tile parsing is latency-bound (decode runs off-thread): 5 at a time
-  // managed ~12 tiles/s, 64 ~60/s. And only load what the frame shows: no
-  // ancestor fallbacks or off-screen siblings (they only smooth camera moves).
-  const tq = runtime.tiles as unknown as TilesExportView | null
-  const fade = tq?.plugins.find(p => typeof p.fadeDuration === 'number') ?? null
-  const prevTiles = tq == null ? null : { jobs: tq.parseQueue.maxJobs, anc: tq.loadAncestors, sib: tq.loadSiblings, fade: fade?.fadeDuration ?? 0, minSize: tq.lruCache.minSize, maxSize: tq.lruCache.maxSize, dl: tq.downloadQueue.maxJobs, dlOrigin: tq.downloadQueue.maxJobsPerOrigin }
-  // export in pieces: the whole-frame composite renders must not touch the
-  // tile set (a full-frame update would queue every tile of the view)
-  const tilesUpdate = tq?.update ?? null
-  if (tq != null && tilesUpdate != null) tq.update = () => { if (!(runtime.regionExport && runtime.exportRegion == null)) tilesUpdate.call(tq) }
-  const frames = messageFrames()
-  Scheduler.setXRSession(frames as unknown as XRSession)
-  if (tq != null) {
-    tq.parseQueue.maxJobs = 64; tq.loadAncestors = false; tq.loadSiblings = false
-    // downloads are latency-bound too: 25 at a time streamed ~75 tiles/s
-    // from Google, 128 ~220/s
-    tq.downloadQueue.maxJobs = 128
-    if (tq.downloadQueue.maxJobsPerOrigin != null) tq.downloadQueue.maxJobsPerOrigin = 128
-    // only memory limits a render: at full detail the tileset's index nodes
-    // alone pass the cache's 30,000-entry cap (they take a few KB each)
-    tq.lruCache.minSize = 200000; tq.lruCache.maxSize = 250000
-    // tiles fade in over real time: a piece drawn right after loading would
-    // catch them half transparent
-    if (fade != null) fade.fadeDuration = 0
-    // a new detail setting alone doesn't trigger a tile update (only camera moves do)
-    tq.dispatchEvent({ type: 'needs-update' })
-  }
-  const accum = CameraPass.createFloatTarget(w, h)
-  const out = CameraPass.createFloatTarget(w, h)
-  exportTargets.accum = accum
-  exportTargets.out = out
-  const px = new Float32Array(w * h * 4)
-  const cam = passes.camera
-  const savedMode = cam.params.mode
-  let clock = performance.now()
-  const step = (dtMs: number): void => { clock += dtMs; runtime.advance!(clock); credits.add(runtime.mapCredits(), runtime.osmCredit) }
-  const t0 = performance.now()
-
-  // Export in pieces (see pieceRender.ts): switched on when the whole view
-  // doesn't fit in the tile cache at this detail.
-  let pieces: Piece[] | null = opts.onlyRegions != null ? opts.onlyRegions.map(r => ({ ...r })) : opts.pieces != null && opts.pieces > 1 ? gridPieces(w, h, opts.pieces) : null
-  let pr: PieceRenderer | null = null
-  // the camera at the shutter's start and end, so a piece loads the tiles
-  // every sub-frame sees (a moving camera sweeps past the piece's edges)
-  const shutterCams = [new PerspectiveCamera(), new PerspectiveCamera()]
-  const dropShutterCams = (): void => { for (const c of shutterCams) if (tq?.hasCamera(c) === true) tq.deleteCamera(c) }
-  const setPiece = (p: Piece | null): void => {
-    const c = runtime.camera
-    if (p == null) { c?.clearViewOffset(); runtime.exportRegion = null; pr?.endDraw(); dropShutterCams(); return }
-    const m = PIECE_MARGIN
-    c?.setViewOffset(w, h, p.x - m, p.y - m, p.w + 2 * m, p.h + 2 * m)
-    runtime.exportRegion = p
-    pr!.beginDraw(p, m)
-    tq?.dispatchEvent({ type: 'needs-update' })
-  }
-
-  /**
-   * Stream tiles for the current view (whole frame or one piece) until they
-   * and the traffic on them settle. 'overflow' = the view needs more tile
-   * data than the cache holds (the cache refuses tiles and nothing is loading).
-   * There is no fixed time limit: at full detail the tileset's index alone
-   * takes minutes to stream for a cold view, and a limit cut those renders
-   * short with most of the detail missing. 'timeout' = a minute without a
-   * single tile arriving.
-   */
-  // why the last 'overflow' fired, for the error message if pieces can't get small enough
-  let overflowWhy = ''
-  const cacheNote = (): string => {
-    const st = tq?.stats as unknown as { used?: number; inCache?: number; refused?: number } | undefined, lru = tq?.lruCache as unknown as { cachedBytes?: number; maxBytesSize?: number } | undefined
-    const cams = (tq as unknown as { cameras?: unknown[] } | null)?.cameras?.length ?? 0
-    return `${st?.used ?? '?'} tiles in use, ${st?.inCache ?? '?'} cached, ${Math.round((lru?.cachedBytes ?? 0) / 2 ** 20)} of ${Math.round((lru?.maxBytesSize ?? 0) / 2 ** 20)} MB, ${st?.refused ?? 0} refused, ${cams} cameras`
-  }
-  // how far over the cache the last overflowing view was (1 = unknown): a
-  // piece that needs 6x the cache is cut 3x3 at once instead of quartered,
-  // loaded, overflowed and quartered again
-  let overflowRatio = 1
-  const settle = async (f: number, stuck: number, stage: () => string): Promise<'done' | 'overflow' | 'timeout'> => {
-    overflowRatio = 1
-    runtime.exportSettling = true
-    const settleStart = performance.now()
-    let calm = 0
-    let lastRender = -Infinity, lastUpdate = -Infinity, updateCost = 0, renderCost = 0, slowUpdates = 0
-    // some cars can never be placed (no tile surface under that stretch
-    // of road: over water, off the loaded area): wait while placement is
-    // still making progress, not until every last one is placed. That
-    // wait used to run the full 25 s on every frame.
-    let lastUnplaced = Infinity, progressAt = performance.now()
-    let refusedSince = -1
-    let lastLoaded = -1, loadedAt = performance.now(), awayAt = -Infinity
-    // tiles that finished loading since the last check. The queue counters
-    // alone can read empty between checks while tiles still arrive: a tile
-    // restored from system memory loads within one update, so a view opening
-    // up level by level looked settled and was drawn with tiles missing
-    let loads = 0, lastLoads = 0
-    const onLoad = (): void => { loads++ }
-    tq?.addEventListener('load-model', onLoad)
-    tq?.addEventListener('load-tileset', onLoad)
-    try {
-      while (calm < 3) {
-        const ld = tq?.stats.loaded ?? 0
-        if (ld !== lastLoaded) { lastLoaded = ld; loadedAt = performance.now() }
-        if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
-        if (runtime.mapAway()) awayAt = performance.now()
-        if (performance.now() - Math.max(loadedAt, awayAt) > 60000 || performance.now() - loadedAt > PATIENCE) return 'timeout'
-        // Tile parsing needs the main thread, and two things compete with it:
-        // a full-size render (~0.4 s at 4K, ~2 s once tens of thousands of
-        // tiles are in view) and the tile update, which walks every tile in
-        // view (~10 µs each: a second at full detail over a whole 4K view).
-        // While tiles stream, render (to refresh traffic and the tile set)
-        // at most a fifth of the time and update at most a quarter; the
-        // download and parse queues run on their own in between.
-        const now = performance.now()
-        if (now - lastRender > Math.max(1000, 5 * renderCost) || calm > 0 || !runtime.tilesBusy()) {
-          step(1000 / fps)
-          lastRender = performance.now()
-          renderCost = lastRender - now
-        } else if (now - lastUpdate > Math.max(250, 4 * updateCost)) {
-          tq?.dispatchEvent({ type: 'needs-update' })
-          runtime.tiles?.update()
-          lastUpdate = performance.now()
-          updateCost = lastUpdate - now
-          // a view this big starves parsing however rarely it updates:
-          // smaller pieces walk fewer tiles
-          slowUpdates = updateCost > 400 && runtime.tilesBusy() ? slowUpdates + 1 : 0
-          if (slowUpdates >= 3) { overflowWhy = `tile updates too slow (${Math.round(updateCost)} ms); ${cacheNote()}`; return 'overflow' }
-          // Split early: the tile update already knows how many tiles this view
-          // wants. Waiting for the cache to fill and refuse first downloaded
-          // ~3 GB of tiles for a piece that was split anyway (Tokyo, Ultra 4K:
-          // ~45 s lost per oversized piece). Bytes per tile come from what has
-          // loaded so far; the wanted count only grows as the tree opens up, so
-          // this can't fire on a view that would fit.
-          if (tq != null) {
-            const s = tq.stats as unknown as { used: number; loaded: number }, lru = tq.lruCache as unknown as { cachedBytes: number; maxBytesSize: number }
-            if (s.loaded > 800 && s.used > 4000) {
-              // bytes per tile: what has loaded so far, but at least 140 kB,
-              // measured on full-detail city views (21k tiles in use filled
-              // 2.9 GB). Early in a load most loaded tiles are coarse parents
-              // and the average alone said a whole 4K frame of Tokyo would fit.
-              // (compressed textures: ~46% of that, measured 1,073 vs 2,330 MB;
-              // ~69% with their copy for system memory, 1,573 MB)
-              const packed = tileMemory.plugin?.active === true && tileMemory.compress
-              const need = s.used * Math.max(lru.cachedBytes / s.loaded, (packed ? (tileMemory.keep ? 0.69 : 0.46) : 1) * 140 * 1024)
-              if (need > lru.maxBytesSize * 1.1) {
-                overflowWhy = `view needs ~${Math.round(need / 2 ** 20)} MB of tiles; ${cacheNote()}`
-                overflowRatio = need / lru.maxBytesSize
-                return 'overflow'
-              }
-            }
-          }
-        }
-        // downloads finish far faster than tiles parse: hold them back while
-        // a backlog waits (each holds its file in memory until parsed)
-        if (tq != null) {
-          const jobs = (tq.stats.parsing ?? 0) > 400 ? 8 : 128
-          tq.downloadQueue.maxJobs = jobs
-          if (tq.downloadQueue.maxJobsPerOrigin != null) tq.downloadQueue.maxJobsPerOrigin = jobs
-        }
-        await sleep(50)
-        const st = tq?.stats
-        // refused: the cache is full of tiles this view uses
-        const refused = st != null && st.refused > 0
-        // overflow: tiles refused and nothing left loading, or the cache
-        // staying full while it refuses (evicting tiles it then needs again)
-        if (refused && (!runtime.tilesBusy() || tq!.lruCache.isFull())) {
-          if (refusedSince < 0) refusedSince = performance.now()
-          else if (performance.now() - refusedSince > (runtime.tilesBusy() ? 5000 : 2000)) { overflowWhy = `tile cache full; ${cacheNote()}`; return 'overflow' }
-        } else refusedSince = -1
-        // traffic: cars in view are hidden until their road height is measured
-        // from the tiles; wait for that too so they don't pop in mid-shot
-        // and for heights still moving as finer tiles arrive (capped: a moving
-        // camera keeps refining tiles, and that must not stall every frame)
-        const un = groundStatus.unplaced ?? 0
-        if (un < lastUnplaced || runtime.tilesBusy()) { if (un < lastUnplaced) lastUnplaced = un; progressAt = performance.now() }
-        // and road points in view measured while tiles were loading, until re-measured (capped too)
-        const placing = runtime.groundTraffic && ((un > stuck && performance.now() - progressAt < 1500) || (groundStatus.refining === true && performance.now() - settleStart < 4000)
-          || ((groundStatus.provisional ?? 0) > 0 && !runtime.tilesBusy() && performance.now() - settleStart < 20000))
-        const arrived = loads !== lastLoads
-        lastLoads = loads
-        calm = runtime.tilesBusy() || arrived || refused || placing ? 0 : calm + 1
-        if (performance.now() - awayAt < 60000 && performance.now() - loadedAt > 5000) onProgress({ frame: f, total, ...MAP_AWAY })
-        else onProgress({ frame: f, total, stage: runtime.tilesBusy() || refused ? stage() : placing ? 'Placing traffic' : 'Settling', eta: 0 })
-      }
-      return 'done'
-    } finally {
-      tq?.removeEventListener('load-model', onLoad)
-      tq?.removeEventListener('load-tileset', onLoad)
-      runtime.exportSettling = false
-    }
-  }
-
-  try {
-    if (glass != null || cityNet.active) {
-      // The road heights first. Then the windows (and what they mirror) for the whole shot first, at preview size and detail: at full detail
-      // the tiles come and go piece by piece, and windows found on the way would pop in.
-      const rw = Math.max(320, Math.round(w / 4))
-      if (runtime.tiles != null) runtime.tiles.errorTarget = prevError
-      if (tq != null && prevTiles != null) { tq.loadAncestors = prevTiles.anc; tq.loadSiblings = prevTiles.sib }
-      handles.setSize(rw, Math.max(180, Math.round(rw * h / w)))
-      runtime.exportWarm = true
-      cam.outputTarget = null
-      runtime.exportTime = opts.start
-      await settleGround(() => step(1000 / fps), signal)
-      glass?.record()
-      for (let f = 0; glass != null && f < total; f++) {
-        runtime.exportTime = opts.start + f / fps
-        await glass.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') }, f === 0 || f === total - 1)
-        onProgress({ frame: 0, total, stage: 'Finding windows', eta: 0, line: `Finding windows · frame ${f + 1} / ${total}` })
-      }
-      await glass?.play(0, gl)
-      // back to the start, not with the jump from the shot's end
-      enterShot(opts.start, fps, () => step(1000 / fps))
-      handles.setSize(w, h)
-      if (runtime.tiles != null) runtime.tiles.errorTarget = opts.tileQuality
-      if (tq != null) { tq.loadAncestors = false; tq.loadSiblings = false; tq.dispatchEvent({ type: 'needs-update' }) }
-    } else enterShot(opts.start, fps, () => step(1000 / fps))
-    await sleep(50)
-    // cars the previous frame could not place (no surface under them): the
-    // next frame doesn't wait for those again
-    let stuck = 0
-    for (let f = 0; f < total; f++) {
-      if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
-      const t = opts.start + f / fps
-      const S = Math.max(1, opts.motionSamples)
-      // the real exposure time of this frame (auto/shutter-priority exposure
-      // may pick a faster shutter than the nominal angle), so motion blur in
-      // the render matches the exposure the HUD shows and the preview uses
-      const weave = !opts.still && !isLog && (medium === 2 || medium === 3)
-      const fields = weave ? 2 : 1
-      const shutter = Math.min(runtime.exposure?.t ?? (project.shutterAngle / 360) / fps, 1 / (fps * fields))
-      // the sub-frames across the shutter interval (one per field and sample)
-      const subs: { time: number; jitter: [number, number]; parity: number }[] = []
-      for (let field = 0; field < fields; field++) {
-        const fieldTime = weave ? (field - 0.5) / (2 * fps) : 0
-        for (let s = 0; s < S; s++) {
-          subs.push({
-            time: t + fieldTime + (S > 1 ? (s / (S - 1) - 0.5) * shutter : 0),
-            jitter: S > 1 ? [halton(s + 1, 2) - 0.5, halton(s + 1, 3) - 0.5] : [0, 0],
-            parity: weave ? field : -1, // field 0 (top lines) is exposed first
-          })
-        }
-      }
-      const subDt = 1000 / fps / (S * fields)
-      const setSub = (sub: { time: number; jitter: [number, number]; parity: number }): void => {
-        runtime.exportTime = sub.time
-        ;(runtime as unknown as { jitter?: [number, number] }).jitter = sub.jitter
-        cam.params.fieldParity = sub.parity
-      }
-      const atFrameTime = (): void => {
-        runtime.exportTime = t
-        ;(runtime as unknown as { jitter?: [number, number] }).jitter = [0, 0]
-        cam.params.fieldParity = -1
-      }
-
-      // 1. stream tiles for this viewpoint
-      cam.accumTarget = null
-      cam.outputTarget = out // keep preview off-screen
-      atFrameTime()
-      runtime.exportWarm = true
-      if (pieces == null && opts.waitForTiles) {
-        // the first frame loads the whole view from cold (minutes at full
-        // detail in 4K); later frames only add what the move reveals
-        const r = await settle(f, stuck, () => 'Streaming tiles')
-        stuck = groundStatus.unplaced ?? 0
-        if (r === 'timeout') throw new Error('Map tile loading stalled for 60 seconds. Please check the map source and retry the export.')
-        if (r === 'overflow') {
-          // the whole view needs more tile data than fits: from here on the
-          // frame is drawn in pieces, each with its own tiles
-          pieces = gridPieces(w, h, splitsFor(overflowRatio))
-        }
-      }
-
-      if (pieces == null) {
-        // 2. warm temporal effects at this time
-        for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
-        await glass?.play(f, gl)
-        // auto exposure: frame 0 starts settled (as the paused preview is),
-        // then it adapts once per frame in shot time
-        runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
-        step(1000 / fps)
-        step(1000 / fps) // let the meter's async read land
-        snapLabelCam()
-        runtime.exportWarm = false
-
-        // 3. accumulate sub-frames across the shutter interval
-        gl.setRenderTarget(accum)
-        gl.setClearColor(0x000000, 0)
-        gl.clear(true, false, false)
-        cam.accumTarget = accum
-        cam.accumWeight = 1 / S
-        runtime.exportSubframes = S
-        for (const sub of subs) { setSub(sub); step(subDt) }
-        cam.params.fieldParity = -1
-        cam.accumTarget = null
-      } else {
-        // 2-3. in pieces: draw every piece's geometry for each sub-frame,
-        // then run the effects on the whole frame. Storage for all sub-frames
-        // at once would take S x 174 MB at 4K: past ~2 GB the sub-frames go
-        // in batches, each loading the pieces' tiles again.
-        if (runtime.camera == null || runtime.scene == null) throw new Error('Renderer not ready')
-        pr ??= new PieceRenderer(gl, composer, runtime.scene, runtime.camera, w, h)
-        runtime.regionExport = true
-        // focus moves once per frame, before any piece is drawn (all pieces
-        // and the composite must share one lens: focus breathing changes the
-        // field of view)
-        runtime.focusAdaptDt = f === 0 ? Infinity : 1 / fps
-        const perBatch = Math.max(2, Math.floor(2 * 2 ** 30 / slotBytes(w, h)))
-        // slot 0: the frame time without jitter (warm-up and metering renders)
-        const batches: number[][] = []
-        for (let i = 0; i < subs.length;) {
-          const n = Math.min(subs.length - i, batches.length === 0 ? perBatch - 1 : perBatch)
-          batches.push(Array.from({ length: n }, (_, k) => i + k))
-          i += n
-        }
-        pr.ensureSlots(Math.min(perBatch, subs.length + 1))
-        gl.setRenderTarget(accum)
-        gl.setClearColor(0x000000, 0)
-        gl.clear(true, false, false)
-        for (let b = 0; b < batches.length; b++) {
-          const batch = batches[b]
-          const first = b === 0 ? 1 : 0 // slot of the batch's first sub-frame
-          for (let i = 0; i < pieces.length; i++) {
-            if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
-            const p = pieces[i]
-            setPiece(p)
-            runtime.exportWarm = true
-            if (subs.length > 1 && tq != null && runtime.camera != null) {
-              const ends = [subs[0], subs[subs.length - 1]]
-              ends.forEach((sub, k) => {
-                setSub(sub)
-                step(subDt)
-                const sc = shutterCams[k]
-                sc.copy(runtime.camera!)
-                sc.matrixWorld.copy(runtime.camera!.matrixWorld)
-                sc.matrixWorldInverse.copy(runtime.camera!.matrixWorldInverse)
-                sc.projectionMatrix.copy(runtime.camera!.projectionMatrix)
-                sc.projectionMatrixInverse.copy(runtime.camera!.projectionMatrixInverse)
-                sc.matrixAutoUpdate = false
-                sc.matrixWorldAutoUpdate = false
-                if (!tq.hasCamera(sc)) tq.setCamera(sc)
-                tq.setResolution(sc, p.w + 2 * PIECE_MARGIN, p.h + 2 * PIECE_MARGIN)
-              })
-            }
-            atFrameTime()
-            const label = (): string => `Streaming tiles · piece ${i + 1}/${pieces!.length}${batches.length > 1 ? ` · pass ${b + 1}/${batches.length}` : ''}`
-            const r = opts.waitForTiles ? await settle(f, 0, label) : 'done'
-            if (r === 'timeout') throw new Error(`Map tile loading stalled on piece ${i + 1} of ${pieces.length}. Please check the map source and retry the export.`)
-            if (r === 'overflow') {
-              if (p.w < 2 || p.h < 2) throw new Error(`The tile cache cannot hold the smallest render region at the requested map detail (frame ${f + 1}, piece at ${p.x},${p.y}: ${overflowWhy}).`)
-              // still too much for the cache: quarter this piece (for every
-              // later frame too) and redo it
-              pieces.splice(i, 1, ...splitPiece(p, splitsFor(overflowRatio)))
-              i--
-              continue
-            }
-            if (b === 0) { step(1000 / fps); pr.store(0, p, PIECE_MARGIN) }
-            batch.forEach((si, k) => { setSub(subs[si]); step(subDt); pr!.store(first + k, p, PIECE_MARGIN) })
-          }
-          setPiece(null)
-          runtime.exportWarm = b === 0
-          if (b === 0) {
-            // warm temporal effects and meter on the whole frame
-            atFrameTime()
-            pr.beginRestore(0)
-            for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
-            await glass?.play(f, gl)
-            runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
-            step(1000 / fps)
-            step(1000 / fps)
-            snapLabelCam()
-            runtime.exportWarm = false
-          }
-          cam.accumTarget = accum
-          cam.accumWeight = 1 / S
-          runtime.exportSubframes = S
-          batch.forEach((si, k) => { pr!.beginRestore(first + k); setSub(subs[si]); step(subDt) })
-          cam.accumTarget = null
-          pr.endRestore()
-        }
-        cam.params.fieldParity = -1
-        runtime.regionExport = false
-      }
-
-      // 4. encode once
-      cam.params.mode = isLog ? 1 : 0
-      if (opts.format === 'exr') {
-        cam.params.curve = 0
-        cam.params.gamut.identity()
-      }
-      cam.encode(gl, accum, out, !isLog)
-      cam.params.mode = savedMode
-      gl.readRenderTargetPixels(out, 0, 0, w, h, px)
-      labelDepth = needsDepth(labelDepthWanted, labelTime) ? runtime.readDepth(Math.ceil(w / 2), Math.ceil(h / 2)) : null
-      await sink.write(f, px, w, h)
-
-      const elapsed = (performance.now() - t0) / 1000
-      const eta = (elapsed / (f + 1)) * (total - f - 1)
-      onProgress({ frame: f + 1, total, stage: 'Rendering', eta, preview: f % 6 === 0 ? previewURL(px, w, h) : undefined })
-    }
-    onProgress({ frame: total, total, stage: 'Finalising', eta: 0 })
-    await sink.close()
-  } catch (e) {
-    partialVideo.path = await sink.abort?.().catch(() => null) ?? null
-    throw e
-  } finally {
-    Scheduler.setXRSession(null as unknown as XRSession)
-    frames.close()
-    setPiece(null)
-    dropShutterCams()
-    pr?.dispose()
-    glass?.stop()
-    runtime.regionExport = false
-    runtime.focusAdaptDt = 0
-    cam.accumTarget = null
-    cam.params.fieldParity = -1
-    cam.outputTarget = null
-    cam.params.mode = savedMode
-    runtime.exportMode = false
-    runtime.exportSettling = false
-    runtime.exportSubframes = 1
-    runtime.exportWarm = false
-    ;(runtime as unknown as { jitter?: [number, number] }).jitter = undefined
-    if (runtime.tiles != null) runtime.tiles.errorTarget = prevError
-    if (tq != null && prevTiles != null) {
-      tq.parseQueue.maxJobs = prevTiles.jobs; tq.loadAncestors = prevTiles.anc; tq.loadSiblings = prevTiles.sib
-      if (tilesUpdate != null) tq.update = tilesUpdate
-      tq.lruCache.minSize = prevTiles.minSize; tq.lruCache.maxSize = prevTiles.maxSize
-      tq.downloadQueue.maxJobs = prevTiles.dl
-      if (prevTiles.dlOrigin != null) tq.downloadQueue.maxJobsPerOrigin = prevTiles.dlOrigin
-      if (fade != null) fade.fadeDuration = prevTiles.fade
-      tq.dispatchEvent({ type: 'needs-update' })
-    }
-    accum.dispose()
-    out.dispose()
-    exportTargets.accum = null
-    exportTargets.out = null
-    handles.setSize(prevSize.width, prevSize.height)
-    handles.setDpr(prevDpr)
-    handles.setFrameloop('always')
-    getState().setUI({ exporting: false })
-    runtime.forceApply = true
-  }
-}
-
-interface TilesExportView {
-  parseQueue: { maxJobs: number }
-  downloadQueue: { maxJobs: number; maxJobsPerOrigin?: number }
-  loadAncestors: boolean
-  loadSiblings: boolean
-  stats: { refused: number; loaded: number; parsing: number }
-  hasCamera: (c: Camera) => boolean
-  setCamera: (c: Camera) => boolean
-  deleteCamera: (c: Camera) => boolean
-  setResolution: (c: Camera, w: number, h: number) => boolean
-  lruCache: { isFull: () => boolean; minSize: number; maxSize: number }
-  update: () => void
-  plugins: { fadeDuration?: number }[]
-  dispatchEvent: (e: { type: string }) => void
-  addEventListener: (type: string, cb: () => void) => void
-  removeEventListener: (type: string, cb: () => void) => void
-}
-
-/** The output frame cut into n x n pieces. */
-function gridPieces(w: number, h: number, n: number): Piece[] {
-  const out: Piece[] = []
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const x0 = Math.round(i * w / n), x1 = Math.round((i + 1) * w / n)
-    const y0 = Math.round(j * h / n), y1 = Math.round((j + 1) * h / n)
-    out.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
-  }
-  return out
-}
-
-/** A piece cut into n x n (quarters by default). */
-function splitPiece(p: Piece, n = 2): Piece[] {
-  return gridPieces(p.w, p.h, n).map(q => ({ x: p.x + q.x, y: p.y + q.y, w: q.w, h: q.h }))
-}
-
-/** Cuts per side for a view needing `ratio` times the cache: 2 to 4, with headroom. */
-function splitsFor(ratio: number): number {
-  return Math.min(4, Math.max(2, Math.ceil(Math.sqrt(ratio * 1.3))))
 }
 
 let previewCanvas: OffscreenCanvas | null = null
@@ -1158,25 +605,20 @@ function previewURL(px: Float32Array, w: number, h: number): string {
   return c.toDataURL('image/jpeg', 0.7)
 }
 
-/**
- * Export through the native render engine: the app steps through the shot small and at low map
- * detail, recording what every frame and sub-frame would draw (nativeExport.ts); the engine
- * renders the frames at full size and detail; the app burns in labels and encodes them.
- */
-async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
+async function render(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
   const st = getState()
   const { project } = st
   const handles = r3f.current, passes = passRefs.current
   if (runtime.gl == null || handles == null || passes == null || runtime.advance == null || runtime.camera == null || runtime.tiles == null) throw new Error('Renderer not ready')
-  const why = NE.engineSupport(opts.format)
-  if (why != null) throw new Error(`The native render engine works ${why}.`)
+  const why = NE.whyNoRender()
+  if (why != null) throw new Error(why)
   const port = await NE.enginePort()
-  if (port == null) throw new Error('The native render engine is not available.')
+  if (port == null) throw new Error('The render engine is not available.')
   const base = `http://127.0.0.1:${port}`
   // the engine may have just been started: wait for it to listen
   for (let i = 0; ; i++) {
     try { if ((await fetch(`${base}/ping`)).ok) break } catch { /* not up yet */ }
-    if (i > 100) throw new Error('The native render engine did not start.')
+    if (i > 100) throw new Error('The render engine did not start.')
     await sleep(100)
   }
   const res = RESOLUTIONS.find(r => r.id === project.resolutionId) ?? RESOLUTIONS[0]
@@ -1203,7 +645,6 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   runtime.exportMode = true
   const frames = messageFrames()
   Scheduler.setXRSession(frames as unknown as XRSession)
-  const cam = passes.camera
   let clock = performance.now()
   const step = (dtMs: number): void => { clock += dtMs; runtime.advance!(clock); credits.add(runtime.mapCredits(), runtime.osmCredit) }
   // while frames are prepared the dialog shows the viewport itself (ExportDialog's live slot)
@@ -1236,7 +677,6 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       shutterFrac = shutter * fps
       const subs = Array.from({ length: S }, (_, s) => t + (S > 1 ? (s / (S - 1) - 0.5) * shutter : 0))
       runtime.exportTime = t
-      cam.params.fieldParity = -1
       runtime.exportWarm = true
       // the map and the traffic on it settle before the first frame is recorded; later frames
       // wait only while tiles are still arriving (preview detail: a few seconds at most)
@@ -1260,7 +700,8 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       unplaceable = groundStatus.unplaced ?? 0
       // the windows in this view, and what they mirror
       if (f === 0 && glass != null) first('finding windows')
-      await glass?.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') }, f === 0 || f === total - 1)
+      const ends = f === 0 || f === total - 1
+      await glass?.keep(() => step(1000 / fps), f === 0 ? 60000 : 6000, () => { if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError') }, ends, ends || f % Math.max(1, Math.round(fps / 10)) === 0)
       if (f === 0) enterShot(t, fps, () => step(1000 / fps))
       for (let i = 0; i < opts.warmup; i++) step(1000 / fps)
       runtime.exposureAdaptDt = f === 0 ? Infinity : 1 / fps
@@ -1295,7 +736,8 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       const subCams: number[][] = [], subLens: number[][] = []
       for (let s = 0; s < S; s++) {
         runtime.exportTime = subs[s]
-        step(1000 / fps / S)
+        runtime.exportUnseen = true
+        try { step(1000 / fps / S) } finally { runtime.exportUnseen = false }
         subCams.push(NE.cameraInTiles(runtime.camera as PerspectiveCamera))
         subLens.push(NE.lensOf(runtime.camera as PerspectiveCamera))
         trafficDir = (await up.traffic(f, s)) ?? trafficDir
@@ -1332,14 +774,13 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
     if (!r.ok) throw new Error(`The render engine refused the job: ${await r.text()}`)
     running = true
 
-    // the frames come back in order: labels, credit and encoding as in a browser render
+    // the frames come back in order: labels, credit and encoding
     const canvas = new OffscreenCanvas(w, h)
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!
     const px = new Float32Array(w * h * 4)
     const tr = performance.now()
     const prepSecs = (tr - t0) / 1000
     let tFirst = 0 // when frame 1 (and its map download) was done
-    exactPixels = true
     // live render view: the engine writes the frame so far as preview.jpg (at most twice a second)
     let liveURL: string | null = null, liveAt = 0, liveCaption = ''
     let pctFrame = -1, pctMax = 0
@@ -1378,7 +819,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
         } else if (f === 0) line = 'Preparing frame 1 (the first frame takes longest)'
         else line = `Rendering frame ${f + 1} / ${total}`
         if (eta > 0) line += f > 0 ? ` · ${formatEta(eta)}` : ` · total ${formatDuration(eta)} left`
-        onProgress({ frame: f, total, stage: `${settling ? 'Streaming tiles' : 'Rendering'} (native engine)`, eta, line, detail: liveCaption !== '' ? `${liveCaption}\n${s}` : s, preview: liveURL ?? undefined })
+        onProgress({ frame: f, total, stage: `${settling ? 'Streaming tiles' : 'Rendering'}`, eta, line, detail: liveCaption !== '' ? `${liveCaption}\n${s}` : s, preview: liveURL ?? undefined })
       }, isLog ? 'f16' : 'png')
       if (isLog) {
         // half floats, rows top-down
@@ -1413,7 +854,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       if (f === 0) tFirst = performance.now()
       const perF = f > 0 ? (performance.now() - tFirst) / 1000 / f : est?.perFrame ?? 0
       const eta = perF * (total - f - 1)
-      onProgress({ frame: f + 1, total, stage: 'Rendering (native engine)', eta, line: `Rendered frame ${f + 1} / ${total}${eta > 0 ? ` · ${formatEta(eta)}` : ''}`, preview: f % 6 === 0 ? previewURL(px, w, h) : undefined })
+      onProgress({ frame: f + 1, total, stage: 'Rendering', eta, line: `Rendered frame ${f + 1} / ${total}${eta > 0 ? ` · ${formatEta(eta)}` : ''}`, preview: f % 6 === 0 ? previewURL(px, w, h) : undefined })
     }
     running = false
     if (tFirst > 0) {
@@ -1434,14 +875,12 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
     partialVideo.path = await sink.abort?.().catch(() => null) ?? null
     throw e
   } finally {
-    exactPixels = false
     glass?.stop()
     if (running) await fetch(`${base}/cancel`, { method: 'POST', body: stopWhy }).catch(() => {})
     // what was prepared for the engine can be 20 GB; after an error it stays until the engine starts again, to look into
     if (!failed || signal.aborted) await fetch(`${base}/clear`, { method: 'POST' }).catch(() => {})
     Scheduler.setXRSession(null as unknown as XRSession)
     frames.close()
-    cam.params.fieldParity = -1
     runtime.exportMode = false
     runtime.exportWarm = false
     labelDepth = null

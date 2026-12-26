@@ -93,7 +93,7 @@ Use **Orbit** in the viewport toolbar to look around a subject with the mouse in
 
 ### Birds and aircraft
 
-**Simulation → Placed Birds & Aircraft:** click **Place flock** or **Place aircraft**, then click in the view. A live preview shows where it will go, its height and distance.
+**Simulation → Placed Birds & Aircraft:** click **Place flock** or **Place aircraft**, then click in the view. A live preview shows where it will go, its height and distance. You can also right-click the view and choose **Place here** or **Place at camera**, which puts it where the camera is, facing the same way.
 
 <img src="docs/images/placing.png" alt="A light aircraft placed off Liberty Island at golden hour, marked with its type and height" width="720">
 
@@ -120,9 +120,15 @@ Use **Orbit** in the viewport toolbar to look around a subject with the mouse in
 | Ctrl+O / Ctrl+N | Open / new project |
 | Ctrl+, | Settings |
 
+### Easing
+
+A new key uses **Aerial Flow**. Between keys the camera holds a steady speed; where the speed or direction changes, it passes smoothly from one to the other, and the move starts and stops softly. Most moves need nothing more than their keys.
+
+For another feel, right-click a key (or a selection) and pick another one under **Interpolation**: Smooth, Linear, Ease In/Out, Ease In, Ease Out, Hold or Curve Handles. Keys in older projects keep the easing they had, and presets and recorded flights bring their own.
+
 ### Report a bug
 
-Click the bug icon at the top right, or **Help → Report a Bug**. Say what happened, and DCLScape opens a filled-in report on GitHub for you to check and submit (you need a free account). It lists your DCLScape version, system, graphics card, shot settings and recent errors, and shows you all of it first. Map keys, file names and your project are left out.
+Click the bug icon at the top right, or **Help → Report a Bug**. Say what happened and send it: you need no account. The report lists your DCLScape version, system, graphics card, shot settings and recent errors, and you see all of it first. An e-mail address is optional, for a reply. Map keys, file names and your project are left out.
 
 ### Labels and outlines
 
@@ -135,7 +141,7 @@ Right-click the view: **Add label here** or **Outline this building**. They stay
 
 ### Rendering
 
-**Export** renders with the **native engine** by default: a separate GPU program that ships with the app, renders the map at full detail at any size and is much faster than the viewport after the first frame. The first frame downloads the map tiles it needs, so it takes longest. **Settings → Native render engine** sets how much memory and GPU memory a render may use. Choose **Browser** as the renderer if the engine has a problem.
+**Export** renders with the **native engine**: a separate GPU program that ships with the app, renders the map at full detail at any size and is much faster than the viewport after the first frame. The first frame downloads the map tiles it needs, so it takes longest. **Settings → Native render engine** sets how much memory and GPU memory a render may use. A map from your own **3D Tiles URL** can be viewed but not rendered.
 
 You choose the file before the render starts, and the video is written as it goes. If you cancel, or the render crashes, you keep a playable video of the frames finished so far, named `.partial`. **Video quality** sets how much an MP4 is compressed: High files are clearly smaller than Best, with little visible loss.
 

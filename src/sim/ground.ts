@@ -29,7 +29,11 @@ export interface Path {
   cum: Float32Array // arc length at each vertex
   len: number
   elev: Uint8Array // 1 = on a bridge / viaduct
+  node: Float64Array // the map's own number of this vertex (0: one put in between): roads meet where they share it
   raw: Float32Array // ray-sampled surface heights (ellipsoidal m), NaN = not sampled yet
+  levels: Map<number, number[]> // where the ray met several surfaces: all of them, from below
+  gap: Uint8Array // 1 = nothing to measure here (inside a short tunnel or passage, or no map): the height comes from its neighbours
+  known: Uint8Array // 1 = `h` can be relied on
   h: Float32Array // filtered heights vehicles actually use
   sun: Float32Array // 1 = direct sun reaches this vertex, 0 = in a building's shadow
   sky: Float32Array // how much of the sky's light reaches this vertex (0..1), evened out along the road
@@ -364,29 +368,84 @@ export function pathPoint(p: Path, a: number, dir: number, lateral: number, out:
   out.z = p.h[lo] + (p.h[hi] - p.h[lo]) * f
   out.sun = p.sun[lo] + (p.sun[hi] - p.sun[lo]) * f
   out.sky = p.sky[lo] + (p.sky[hi] - p.sky[lo]) * f
-  return Number.isFinite(p.raw[lo]) && Number.isFinite(p.raw[hi])
+  return p.known[lo] === 1 && p.known[hi] === 1
 }
 
-function makePath(id: number, pts: number[][], elev: number[], maxSeg: number): Path {
-  const xs: number[] = [], ys: number[] = [], es: number[] = []
+/** the longest stretch without a measured height that is bridged (m), and the longest passage under something cars are followed through */
+const GAP_MAX = 330, PASSAGE_MAX = 250
+
+/** `under`: for each stretch between two points, whether it runs under something */
+function makePath(id: number, pts: number[][], elev: number[], under: number[], nodes: number[], maxSeg: number): Path {
+  const xs: number[] = [], ys: number[] = [], es: number[] = [], ns: number[] = [], gs: number[] = []
   for (let i = 0; i < pts.length; i++) {
     if (i > 0) {
       const [x0, y0] = pts[i - 1], [x1, y1] = pts[i]
       const d = Math.hypot(x1 - x0, y1 - y0)
-      if (d < 0.5) continue
+      // (the last one has to stay: another road may go on from there)
+      if (d < 0.5) { if (i === pts.length - 1) ns[ns.length - 1] = nodes[i]; continue }
       const k = Math.ceil(d / maxSeg)
-      for (let j = 1; j < k; j++) { xs.push(x0 + (x1 - x0) * j / k); ys.push(y0 + (y1 - y0) * j / k); es.push(elev[i] & elev[i - 1]) }
+      for (let j = 1; j < k; j++) { xs.push(x0 + (x1 - x0) * j / k); ys.push(y0 + (y1 - y0) * j / k); es.push(elev[i] & elev[i - 1]); ns.push(0); gs.push(under[i - 1]) }
     }
-    xs.push(pts[i][0]); ys.push(pts[i][1]); es.push(elev[i])
+    xs.push(pts[i][0]); ys.push(pts[i][1]); es.push(elev[i]); ns.push(nodes[i]); gs.push(i > 0 && i < pts.length - 1 ? under[i - 1] & under[i] : 0)
   }
   const n = xs.length
   const cum = new Float32Array(n)
   for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1])
   const raw = new Float32Array(n).fill(NaN)
   return {
-    id, x: Float32Array.from(xs), y: Float32Array.from(ys), cum, len: cum[n - 1], elev: Uint8Array.from(es), raw, h: new Float32Array(n), sun: new Float32Array(n).fill(1), sky: new Float32Array(n).fill(0.75), skyRaw: new Float32Array(n).fill(NaN), sampled: 0,
+    id, x: Float32Array.from(xs), y: Float32Array.from(ys), cum, len: cum[n - 1], elev: Uint8Array.from(es), node: Float64Array.from(ns), raw, levels: new Map(), gap: Uint8Array.from(gs), known: new Uint8Array(n), h: new Float32Array(n), sun: new Float32Array(n).fill(1), sky: new Float32Array(n).fill(0.75), skyRaw: new Float32Array(n).fill(NaN), sampled: 0,
     minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys),
   }
+}
+
+/** Keeps every surface over a road point (m, any order). Returns the one to go by until the road as a whole is looked at: a bridge's top one, else the lowest. */
+export function setLevels(p: Path, i: number, hs: number[]): number {
+  const up = [...hs].sort((a, b) => a - b).filter((h, k, l) => k === 0 || h - l[k - 1] > 0.7)
+  if (up.length > 1) p.levels.set(i, up); else p.levels.delete(i)
+  return p.elev[i] === 1 ? up[up.length - 1] : up[0]
+}
+
+/**
+ * Which of the surfaces over each point is the road. A bridge is usually the top one and a street the lowest, but
+ * trusses, portals and elevated railways stand over bridges, and the last metres before a bridge often have another
+ * road or the bank below them. So the road's course decides: a step up or down costs more than an unusual level.
+ */
+function roadLevels(p: Path, grade: number): Float32Array {
+  const out = Float32Array.from(p.raw)
+  // through a crack in the map a ray lands hundreds of metres below: no road is that far from the road around it
+  const near: number[] = []
+  for (let i = 0; i < p.x.length; i++) {
+    if (Number.isNaN(p.raw[i])) continue
+    near.length = 0
+    for (let j = Math.max(0, i - 6); j <= Math.min(p.x.length - 1, i + 6); j++) if (!Number.isNaN(p.raw[j])) near.push(p.raw[j])
+    near.sort((a, b) => a - b)
+    if (Math.abs(p.raw[i] - near[near.length >> 1]) > 60) out[i] = NaN
+  }
+  if (p.levels.size === 0) return out
+  const at: { i: number; hs: number[]; cost: number[]; from: number[] }[] = []
+  for (let i = 0; i < p.x.length; i++) {
+    if (Number.isNaN(out[i])) continue
+    const hs = p.levels.get(i) ?? [p.raw[i]], usual = p.elev[i] === 1 ? hs.length - 1 : 0
+    const cost = hs.map((_, k) => (k === usual ? 0 : p.elev[i] === 1 ? 0.8 : 0.6)), from = hs.map(() => 0)
+    const last = at[at.length - 1]
+    if (last != null) {
+      const free = (p.cum[i] - p.cum[last.i]) * grade + 0.5
+      hs.forEach((h, k) => {
+        let best = Infinity
+        last.hs.forEach((g, q) => { const c = last.cost[q] + Math.max(0, Math.abs(h - g) - free); if (c < best) { best = c; from[k] = q } })
+        cost[k] += best
+      })
+    }
+    at.push({ i, hs, cost, from })
+  }
+  let k = -1
+  for (let n = at.length - 1; n >= 0; n--) {
+    const a = at[n]
+    if (k < 0) k = a.cost.indexOf(Math.min(...a.cost))
+    out[a.i] = a.hs[k]
+    k = a.from[k]
+  }
+  return out
 }
 
 /**
@@ -398,29 +457,45 @@ function makePath(id: number, pts: number[][], elev: number[], maxSeg: number): 
 export function filterHeights(p: Path, grade: number, fallback: number): void {
   const n = p.x.length
   const W = 6
+  const raw = roadLevels(p, grade)
   for (let i = 0; i < n; i++) {
     let best = Infinity
     if (p.elev[i]) {
       const vals: number[] = []
-      for (let j = Math.max(0, i - 1); j <= Math.min(n - 1, i + 1); j++) if (p.elev[j] && !Number.isNaN(p.raw[j])) vals.push(p.raw[j])
+      for (let j = Math.max(0, i - 1); j <= Math.min(n - 1, i + 1); j++) if (p.elev[j] && !Number.isNaN(raw[j])) vals.push(raw[j])
       if (vals.length > 0) { vals.sort((a, b) => a - b); best = vals[vals.length >> 1] }
     } else {
       for (let j = Math.max(0, i - W); j <= Math.min(n - 1, i + W); j++) {
-        if (p.elev[j] || Number.isNaN(p.raw[j])) continue
-        const v = p.raw[j] + Math.abs(p.cum[j] - p.cum[i]) * grade
+        if (p.elev[j] || Number.isNaN(raw[j])) continue
+        const v = raw[j] + Math.abs(p.cum[j] - p.cum[i]) * grade
         if (v < best) best = v
       }
     }
     p.h[i] = best
+    p.known[i] = Number.isNaN(raw[i]) ? 0 : 1
   }
-  // fill gaps from the nearest filtered value, else the fallback ground level
+  // where there is nothing to measure (inside a passage, or a gap in the map) the road runs straight on to its next measured point
+  for (let i = 1; i < n; i++) {
+    const open = (k: number): boolean => p.known[k] === 0 && (p.gap[k] === 1 || !Number.isNaN(p.raw[k]))
+    if (!open(i) || p.known[i - 1] === 0) continue
+    let j = i
+    while (j < n && open(j)) j++
+    if (j < n && p.known[j] === 1 && p.cum[j] - p.cum[i - 1] < GAP_MAX) {
+      for (let k = i; k < j; k++) { p.h[k] = p.h[i - 1] + (p.h[j] - p.h[i - 1]) * (p.cum[k] - p.cum[i - 1]) / (p.cum[j] - p.cum[i - 1]); p.known[k] = 1 }
+    }
+    i = j
+  }
+  // fill the rest from the nearest filtered value, else the fallback ground level
   let last = NaN
   for (let i = 0; i < n; i++) { if (Number.isFinite(p.h[i])) last = p.h[i]; else if (!Number.isNaN(last)) p.h[i] = last }
   last = NaN
   for (let i = n - 1; i >= 0; i--) { if (Number.isFinite(p.h[i])) last = p.h[i]; else p.h[i] = Number.isNaN(last) ? fallback : last }
-  // light smoothing so vehicles don't step
+  // light smoothing so vehicles don't step (where a bridge meets the street too, unless one of the two is far off)
   const tmp = Float32Array.from(p.h)
-  for (let i = 1; i < n - 1; i++) if (p.elev[i] === p.elev[i - 1] && p.elev[i] === p.elev[i + 1]) p.h[i] = (tmp[i - 1] + 2 * tmp[i] + tmp[i + 1]) / 4
+  for (let i = 1; i < n - 1; i++) {
+    if ((p.elev[i] !== p.elev[i - 1] || p.elev[i] !== p.elev[i + 1]) && Math.abs(tmp[i + 1] - tmp[i - 1]) > 3) continue
+    p.h[i] = (tmp[i - 1] + 2 * tmp[i] + tmp[i + 1]) / 4
+  }
 }
 
 // --- OSM fetch + network build -------------------------------------------------------
@@ -733,13 +808,13 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
   const americas = lon0 < -30
 
   interface W {
-    id: number; nodes: number[]; pts: number[][]; elev: number; group: string; tags: Record<string, string>; oneway: boolean
+    id: number; nodes: number[]; pts: number[][]; elev: number; /** runs under something (a short tunnel, a passage through a building) */ under: number; group: string; tags: Record<string, string>; oneway: boolean
     /** rail only: OSM railway:traffic_mode etc. (+1 passenger or mixed, -1 freight, 0 untagged) */
     mode: number
     /** rail only: railway:preferred_direction along `pts` (+1 / -1, 0 both or untagged) */
     pref: number
   }
-  const ways: W[] = []
+  const ways: W[] = [], short = passages(els, toXY)
   const stationsRaw: { x: number; y: number; tram: boolean; metro: boolean }[] = []
   for (const e of els) {
     if (e.type === 'node') {
@@ -751,7 +826,8 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
     if (e.type !== 'way' || e.geometry == null || e.nodes == null || e.geometry.length < 2) continue
     const t = e.tags ?? {}
     const layer = parseFloat(t.layer ?? '0') || 0
-    if ((t.tunnel != null && t.tunnel !== 'no') || t.covered === 'yes' || layer < 0 || t.location === 'underground') continue
+    const under = (t.tunnel != null && t.tunnel !== 'no') || t.covered === 'yes' || layer < 0 || t.location === 'underground' ? 1 : 0
+    if (under === 1 && !short.has(e.id)) continue
     if (t.area === 'yes' || t.access === 'no') continue
     let group: string
     let oneway = false
@@ -771,7 +847,7 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
     let nodes = e.nodes
     const rev = t.oneway === '-1'
     if (rev) { pts = pts.reverse(); nodes = [...nodes].reverse() }
-    const elev = (t.bridge != null && t.bridge !== 'no') || layer > 0 ? 1 : 0
+    const elev = under === 0 && ((t.bridge != null && t.bridge !== 'no') || layer > 0) ? 1 : 0
     // what runs on a main line: railway:traffic_mode is widely mapped (Chicago: Metra,
     // Amtrak and the freight subdivisions all carry it); usage=industrial and
     // passenger=no are freight-only
@@ -781,7 +857,7 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
       : tm === 'freight' || t.usage === 'industrial' || t.passenger === 'no' ? -1 : 0
     const pd = t['railway:preferred_direction']
     const pref = (pd === 'forward' ? 1 : pd === 'backward' ? -1 : 0) * (rev ? -1 : 1)
-    ways.push({ id: e.id, nodes, pts, elev, group, tags: t, oneway, mode, pref })
+    ways.push({ id: e.id, nodes, pts, elev, under, group, tags: t, oneway, mode, pref })
   }
 
   // --- chain ways through junctions ---
@@ -790,22 +866,23 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
     for (const n of [w.nodes[0], w.nodes[w.nodes.length - 1]]) { const l = ends.get(n); if (l) l.push(i); else ends.set(n, [i]) }
   })
   const used = new Uint8Array(ways.length)
+  /** which way it points out at that end */
   const dirOf = (p: number[][], atEnd: boolean): [number, number] => {
     const a = atEnd ? p[p.length - 2] : p[1], b = atEnd ? p[p.length - 1] : p[0]
-    const dx = atEnd ? b[0] - a[0] : a[0] - b[0], dy = atEnd ? b[1] - a[1] : a[1] - b[1]
+    const dx = b[0] - a[0], dy = b[1] - a[1]
     const L = Math.hypot(dx, dy) || 1
     return [dx / L, dy / L]
   }
-  interface Chain { pts: number[][]; elev: number[]; first: W; members: { w: W; rev: boolean }[] }
-  const chains: Chain[] = []
+  interface Chain { pts: number[][]; elev: number[]; under: number[]; nodes: number[]; first: W; members: { w: W; rev: boolean }[] }
+  let chains: Chain[] = []
   for (let i = 0; i < ways.length; i++) {
     if (used[i]) continue
     used[i] = 1
     const w0 = ways[i]
     let pts = w0.pts.slice()
-    let elev = pts.map(() => w0.elev)
+    let elev = pts.map(() => w0.elev), under = pts.slice(1).map(() => w0.under), nodes = w0.nodes.slice()
     let endNode = w0.nodes[w0.nodes.length - 1], startNode = w0.nodes[0]
-    const members = [{ w: w0, rev: false }]
+    const members = [{ w: w0, rev: false }], been = new Set(nodes)
     for (const forward of [true, false]) {
       for (let guard = 0; guard < 2000; guard++) {
         const node = forward ? endNode : startNode
@@ -814,6 +891,8 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
         let best = -1, bestDot = Math.cos(45 * DEG), bestRev = false
         for (const j of cand) {
           if (used[j] || ways[j].group !== w0.group) continue
+          // (a road that would come back to itself ends there: its cars turn into it)
+          if (ways[j].nodes.some(k => k !== node && been.has(k))) continue
           const wj = ways[j]
           const startsHere = wj.nodes[0] === node, endsHere = wj.nodes[wj.nodes.length - 1] === node
           // forward: the next way must start here (or end here if two-way, reversed)
@@ -831,13 +910,15 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
         const wj = ways[best]
         const p = bestRev ? [...wj.pts].reverse() : wj.pts
         const n = bestRev ? [...wj.nodes].reverse() : wj.nodes
+        for (const k of n) been.add(k)
         members.push({ w: wj, rev: bestRev })
-        if (forward) { pts = pts.concat(p.slice(1)); elev = elev.concat(p.slice(1).map(() => wj.elev)); endNode = n[n.length - 1] }
-        else { pts = p.slice(0, -1).concat(pts); elev = p.slice(0, -1).map(() => wj.elev).concat(elev); startNode = n[0] }
+        if (forward) { pts = pts.concat(p.slice(1)); elev = elev.concat(p.slice(1).map(() => wj.elev)); under = under.concat(p.slice(1).map(() => wj.under)); nodes = nodes.concat(n.slice(1)); endNode = n[n.length - 1] }
+        else { pts = p.slice(0, -1).concat(pts); elev = p.slice(0, -1).map(() => wj.elev).concat(elev); under = p.slice(1).map(() => wj.under).concat(under); nodes = n.slice(0, -1).concat(nodes); startNode = n[0] }
       }
     }
-    chains.push({ pts, elev, first: w0, members })
+    chains.push({ pts, elev, under, nodes, first: w0, members })
   }
+  chains = joinRoads(chains, dirOf)
 
   // --- roads ---
   const roads: Road[] = []
@@ -850,7 +931,7 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
     const t = c.first.tags
     if (c.first.group.startsWith('r:')) {
       const cls = c.first.group.split(':')[1] as RoadClass
-      const path = makePath(pid++, c.pts, c.elev, 18)
+      const path = makePath(pid++, c.pts, c.elev, c.under, c.nodes, 18)
       if (path.len < 40) continue
       roadKm += path.len / 1000
       const oneway = c.first.oneway
@@ -892,7 +973,7 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
       roads.push(road)
     } else {
       const kind = c.first.group.split(':')[1] as RailKind
-      const path = makePath(pid++, c.pts, c.elev, 15)
+      const path = makePath(pid++, c.pts, c.elev, c.under, c.nodes, 15)
       if (path.len < 150) continue
       railKm += path.len / 1000
       // length-weighted votes over the chain's OSM ways
@@ -989,6 +1070,69 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
   linkRails(rails)
 
   return { lon0, lat0, roads, rails, leftHand, americas, stats: { roadKm, railKm, stations: nStations }, water: { river: new Float32Array(water.river), still: new Float32Array(water.still), harbour: new Float32Array(water.harbour), sea: new Float32Array(seaEdges(coastWays, SEA_HALF)) }, coast }
+}
+
+/**
+ * The roads that run under something for a short way (a wide bridge, a building over the street): cars drive on through
+ * these, out of sight, and come out on the other side. Longer tunnels are left out, with everything under the ground.
+ */
+function passages(els: (OsmWay | OsmNode)[], toXY: (lon: number, lat: number) => [number, number]): Set<number> {
+  const list: { e: OsmWay; len: number }[] = [], at = new Map<number, number[]>()
+  for (const e of els) {
+    const t = e.tags
+    if (e.type !== 'way' || t?.highway == null || e.geometry == null || e.nodes == null || e.geometry.length < 2) continue
+    if (!((t.tunnel != null && t.tunnel !== 'no') || t.covered === 'yes' || (parseFloat(t.layer ?? '0') || 0) < 0)) continue
+    let len = 0
+    for (let i = 1; i < e.geometry.length; i++) { const a = toXY(e.geometry[i - 1].lon, e.geometry[i - 1].lat), b = toXY(e.geometry[i].lon, e.geometry[i].lat); len += Math.hypot(b[0] - a[0], b[1] - a[1]) }
+    for (const n of e.nodes) { const l = at.get(n); if (l == null) at.set(n, [list.length]); else l.push(list.length) }
+    list.push({ e, len })
+  }
+  // tunnels are mapped in pieces: those that hang together count as one
+  const out = new Set<number>(), seen = new Uint8Array(list.length)
+  for (let i = 0; i < list.length; i++) {
+    if (seen[i] === 1) continue
+    const all = [i]
+    let len = 0
+    seen[i] = 1
+    for (let q = 0; q < all.length; q++) { len += list[all[q]].len; for (const n of list[all[q]].e.nodes) for (const j of at.get(n)!) if (seen[j] === 0) { seen[j] = 1; all.push(j) } }
+    if (len <= PASSAGE_MAX) for (const j of all) out.add(list[j].e.id)
+  }
+  return out
+}
+
+/**
+ * A road often changes its class where nothing else meets it, above all at a bridge: there it goes on as one. (As two
+ * roads the cars of one had to find room among the other's, and short pieces in between were left out altogether.)
+ * The longer of the two says what the road is.
+ */
+function joinRoads<W extends { group: string; oneway: boolean }, C extends { pts: number[][]; elev: number[]; under: number[]; nodes: number[]; first: W; members: { w: W; rev: boolean }[] }>(chains: C[], dirOf: (p: number[][], atEnd: boolean) => [number, number]): C[] {
+  const len = (c: C): number => c.pts.reduce((l, p, i) => (i === 0 ? 0 : l + Math.hypot(p[0] - c.pts[i - 1][0], p[1] - c.pts[i - 1][1])), 0)
+  const at = new Map<number, Set<C>>(), rest: C[] = []
+  for (const c of chains) {
+    if (!c.first.group.startsWith('r:')) { rest.push(c); continue }
+    for (const n of c.nodes) { const l = at.get(n); if (l == null) at.set(n, new Set([c])); else l.add(c) }
+  }
+  const roads = new Set(chains.filter(c => c.first.group.startsWith('r:')))
+  for (const [n, here] of at) {
+    if (here.size !== 2) continue
+    let [a, b] = here
+    const ends = (c: C): boolean => c.nodes[0] !== c.nodes[c.nodes.length - 1] && (c.nodes[0] === n || c.nodes[c.nodes.length - 1] === n)
+    if (!ends(a) || !ends(b) || a.first.oneway !== b.first.oneway) continue
+    // a comes to this place and b leaves it
+    if (a.nodes[a.nodes.length - 1] !== n) [a, b] = [b, a]
+    const turned = (c: C): C => ({ ...c, pts: [...c.pts].reverse(), elev: [...c.elev].reverse(), under: [...c.under].reverse(), nodes: [...c.nodes].reverse(), members: [...c.members].reverse().map(m => ({ w: m.w, rev: !m.rev })) })
+    let p = a, q = b
+    if (p.nodes[p.nodes.length - 1] !== n) { if (p.first.oneway) continue; p = turned(p) }
+    if (q.nodes[0] !== n) { if (q.first.oneway) continue; q = turned(q) }
+    const d0 = dirOf(p.pts, true), d1 = dirOf(q.pts, false)
+    if (-(d0[0] * d1[0] + d0[1] * d1[1]) < Math.cos(60 * DEG)) continue
+    // (it must not come back to itself)
+    if (q.nodes.some(k => k !== n && p.nodes.includes(k))) continue
+    const c: C = { ...p, pts: p.pts.concat(q.pts.slice(1)), elev: p.elev.concat(q.elev.slice(1)), under: p.under.concat(q.under), nodes: p.nodes.concat(q.nodes.slice(1)), first: len(p) >= len(q) ? p.first : q.first, members: p.members.concat(q.members) }
+    roads.delete(a); roads.delete(b); roads.add(c)
+    for (const k of c.nodes) { const l = at.get(k)!; l.delete(a); l.delete(b); l.add(c) }
+  }
+  return [...roads, ...rest]
 }
 
 // --- rail junctions --------------------------------------------------------------------

@@ -29,14 +29,17 @@ test('the last few errors are kept, each once, without cancelled work', () => {
   assert.equal(p.length, 5); assert.equal(p.at(-1), 'plain'); assert.ok(!p.some(x => /Cancelled|Resize/.test(x)))
 })
 
-test('the link opens in the desktop app however long the report is', () => {
-  const facts = ['DCLScape 0.7.10', 'Windows 11'], open = u => u.startsWith('https://github.com/squidud/dclscape/issues/new?') && u.length < 2000 && /^[!-~]+$/.test(u) && !/["\\<>^|`]/.test(u)
-  const a = app.reportLink('It "broke" <here> | é 日本 ^`\\\nsecond line', facts, ['one'])
-  assert.ok(open(a.url) && a.whole)
-  const q = new URL(a.url).searchParams
-  assert.equal(q.get('title'), 'It "broke" <here> | é 日本 ^`\\'); assert.match(q.get('body'), /second line[\s\S]*Windows 11[\s\S]*one/)
-  const b = app.reportLink('Short', facts, ['x'.repeat(900), 'y'.repeat(900), 'last one'])
-  assert.ok(open(b.url) && !b.whole); assert.match(new URL(b.url).searchParams.get('body'), /last one/)
-  const c = app.reportLink('日本'.repeat(2000), facts, [])
-  assert.ok(open(c.url) && !c.whole); assert.match(new URL(c.url).searchParams.get('body'), /clipboard/)
+test('a report is sent once, as shown, and says what went wrong if it was not taken', async () => {
+  const real = globalThis.fetch, sent = []
+  const text = app.reportText(' It broke ', ['DCLScape 0.7.11', 'Windows 11'], ['one'])
+  assert.equal(text, 'It broke\n\nDetails\n- DCLScape 0.7.11\n- Windows 11\n\nRecent errors\none')
+  try {
+    let answer = { ok: true, status: 200 }
+    globalThis.fetch = async (url, o) => { sent.push([url, JSON.parse(o.body)]); if (answer == null) throw new TypeError('offline'); return answer }
+    assert.equal(await app.sendReport(text, 'a@b.c'), null)
+    assert.match(sent[0][0], /^https:\/\//); assert.deepEqual(sent[0][1], { text, contact: 'a@b.c' }); assert.equal(sent.length, 1)
+    answer = { ok: false, status: 429 }; assert.match(await app.sendReport(text, ''), /hour/)
+    answer = { ok: false, status: 502 }; assert.match(await app.sendReport(text, ''), /502/)
+    answer = null; assert.match(await app.sendReport(text, ''), /internet/)
+  } finally { globalThis.fetch = real }
 })

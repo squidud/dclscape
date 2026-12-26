@@ -6,8 +6,10 @@
  * Everything is a closed-form function of the timeline time (no state carried
  * between frames), so preview, export and the engine's traffic records agree.
  *
- * Junctions are where two roads share an OSM node (identical vertices after
- * projection); bridges and tunnels share no nodes, so they never stop traffic.
+ * Junctions are where two roads share an OSM node. A road over or under another
+ * shares none with it, so they never stop each other's traffic; roads that split,
+ * merge or cross up on a bridge or a viaduct do. On motorways nothing crosses:
+ * there roads only part and come together.
  *
  * Motion is Newell's car-following model: a car's path is the lower envelope
  * of its free run and the car ahead's path shifted back by (TAU s, one car
@@ -175,13 +177,12 @@ function bearing(r: Road, i: number): number {
 
 /** Junctions and per-lane stop lines for a network (built once, cached). */
 export function junctionsOf(net: Network, seed: number): Junctions {
-  // shared vertices: identical projected coordinates on two or more roads
-  const at = new Map<string, { r: Road; i: number }[]>()
+  // shared vertices
+  const at = new Map<number, { r: Road; i: number }[]>()
   for (const r of net.roads) {
-    if (r.cls === 'motorway') continue
     for (let i = 0; i < r.x.length; i++) {
-      if (r.elev[i] && i > 0 && i < r.x.length - 1) continue
-      const k = `${Math.round(r.x[i] * 10)},${Math.round(r.y[i] * 10)}`
+      const k = r.node[i]
+      if (k === 0) continue
       let l = at.get(k)
       if (l == null) at.set(k, l = [])
       if (!l.some(e => e.r === r)) l.push({ r, i })
@@ -190,9 +191,7 @@ export function junctionsOf(net: Network, seed: number): Junctions {
   const list: Junction[] = []
   const raw: { j: Junction; legs: { r: Road; i: number }[]; joint: boolean }[] = []
   const isEnd = (l: { r: Road; i: number }): boolean => l.i === 0 || l.i === l.r.x.length - 1
-  for (const all of at.values()) {
-    // up on a bridge roads only go on, they don't cross
-    const legs = all.every(isEnd) ? all : all.filter(l => !l.r.elev[l.i])
+  for (const legs of at.values()) {
     if (legs.length < 2) continue
     const x = legs[0].r.x[legs[0].i], y = legs[0].r.y[legs[0].i]
     // the main axis: the highest-ranked road through here
@@ -200,9 +199,10 @@ export function junctionsOf(net: Network, seed: number): Junctions {
     const axis = ((bearing(main.r, main.i) % Math.PI) + Math.PI) % Math.PI
     const majors = legs.filter(l => SIGNAL_CLASSES.has(l.r.cls)).length
     // one road simply going on under another class, or splitting in two carriageways, crosses nothing
-    const joint = legs.every(l => { let d = Math.abs(((bearing(l.r, l.i) % Math.PI) + Math.PI) % Math.PI - axis); d = Math.min(d, Math.PI - d); return d < 0.6 })
+    const motorway = legs.some(l => l.r.cls === 'motorway' && !isEnd(l))
+    const joint = (motorway || legs.every(l => { let d = Math.abs(((bearing(l.r, l.i) % Math.PI) + Math.PI) % Math.PI - axis); d = Math.min(d, Math.PI - d); return d < 0.6 }))
       && legs.filter(l => !isEnd(l)).length < 2
-    if (!joint && legs.some(l => l.r.elev[l.i])) continue
+    if (motorway && !joint) continue
     const signal = majors >= 2 && !joint
     const id = list.length
     const h = (k: number): number => hash(seed, Math.round(x), Math.round(y), 77, k)
@@ -372,13 +372,13 @@ function lanePoint(c: LaneControl, s: number, out: { x: number; y: number; z: nu
   return pathPoint(c.road, c.lane.dir > 0 ? s : c.road.len - s, c.lane.dir, c.lane.offset, out)
 }
 
-interface Way { from: LaneControl; to: LaneControl; kind: Turn['kind']; right: number; sA: number; sB: number; uA: number; uB: number; p: number; atEnd: boolean }
+interface Way { from: LaneControl; to: LaneControl; kind: Turn['kind']; right: number; sA: number; sB: number; uA: number; uB: number; p: number; atEnd: boolean; /** where a road parts from another or joins it at a slant: how far from the node its middle reaches the other's lane (m; before the node: below 0) */ off: number }
 
-/** The order of simulation: bigger roads first, and where a road goes on under another name the part cars come from first. */
+/** The order of simulation: bigger roads first, and where a road goes on under another name or joins another at a slant the part cars come from first. */
 function rankLanes(J: Junctions, ways: Way[]): void {
   const before = new Map<LaneControl, LaneControl[]>()
   for (const w of ways) {
-    if (w.kind !== 'on' || RANK[w.from.road.cls] !== RANK[w.to.road.cls]) continue
+    if (w.kind !== 'on') continue
     const list = before.get(w.to)
     if (list == null) before.set(w.to, [w.from]); else list.push(w.from)
   }
@@ -430,6 +430,9 @@ function findWays(J: Junctions, net: Network, a: { r: Road; i: number }, b: { r:
       let turn = heading(B[0], sB + 1, sB + 13) - heading(A[0], sA - 13, sA - 1)
       turn = Math.atan2(Math.sin(turn), Math.cos(turn))
       const abs = Math.abs(turn)
+      // on the map a slip road starts and ends in the middle of the road it leaves or joins
+      const parts = !atEnd && sB < 2 && abs < 0.8, merges = atEnd && sB > 2 && abs < 0.8
+      if (parts || merges) { const w = slip(A, B, sA, sB, side, parts); if (w != null) out.push({ ...w, right: turn < 0 ? 1 : -1, sA, sB, uA, uB, atEnd }); continue }
       if (abs > 2.6 || (abs < 0.52 && !atEnd)) continue
       const right = turn < 0 ? 1 : -1
       const kind: Turn['kind'] = abs < 0.52 ? 'on' : right * side > 0 ? 'near' : 'far'
@@ -442,23 +445,45 @@ function findWays(J: Junctions, net: Network, a: { r: Road; i: number }, b: { r:
       }
       for (const [from, to, part] of pairs) {
         const p = kind === 'on' ? 3 * part : TURN_P[kind] * (b.r.cls === 'residential' && a.r.cls !== 'residential' ? 0.4 : 1)
-        out.push({ from, to, kind, right, sA, sB, uA, uB, p, atEnd })
+        out.push({ from, to, kind, right, sA, sB, uA, uB, p, atEnd, off: 0 })
       }
     }
   }
 }
 
-function addTurn(J: Junctions, { from, to, kind, right, sA, sB, uA, uB, p, atEnd }: Way): void {
+/** The way from a road into one that parts from it, or from one that joins it: by the lane on that side. */
+function slip(A: LaneControl[], B: LaneControl[], sA: number, sB: number, side: number, parts: boolean): Pick<Way, 'from' | 'to' | 'kind' | 'p' | 'off'> | null {
+  const big = parts ? A : B, small = parts ? B : A, s0 = parts ? sA : sB, step = parts ? 1 : -1, far = parts ? small[0].road.len - 45 : sA - 20
+  /** how far to the right of the big road's middle the small one is, d metres from the node */
+  const beside = (d: number): number => {
+    const r = big[0].road, dir = big[0].lane.dir, s = s0 + step * d
+    pathPoint(r, dir > 0 ? s : r.len - s, dir, 0, _p); const x = _p.x, y = _p.y
+    pathPoint(r, dir > 0 ? s + 1 : r.len - s - 1, dir, 0, _p); const tx = _p.x - x, ty = _p.y - y, l = Math.hypot(tx, ty) || 1
+    const q = small[0].road, sq = parts ? sB + d : sA - d
+    pathPoint(q, small[0].lane.dir > 0 ? sq : q.len - sq, 1, 0, _p)
+    return ((_p.x - x) * ty - (_p.y - y) * tx) / l
+  }
+  const reach = Math.min(90, far)
+  if (reach < 5) return null
+  const kerb = beside(reach) * side > 0, lane = big[kerb ? big.length - 1 : 0]
+  let off = 0
+  while (off < reach && Math.abs(beside(off)) < Math.abs(lane.lane.offset) - 1) off += 2
+  if (parts ? s0 + off + 20 > big[0].road.len : s0 - off < 14) return null
+  const other = small[kerb ? 0 : small.length - 1]
+  return parts ? { from: lane, to: other, kind: 'on', p: big[0].road.cls === small[0].road.cls ? 0.45 : 0.3, off } : { from: other, to: lane, kind: 'on', p: 3, off: -off }
+}
+
+function addTurn(J: Junctions, { from, to, kind, right, sA, sB, uA, uB, p, atEnd, off }: Way): void {
   const later = from.rank < to.rank
   const near = (c: LaneControl, s: number): StopLine | null => c.stops.findLast(st => st.s < s - 3 && s < st.to + 1) ?? null
   const stop = near(from, sA), hold = near(to, sB)
   const R = TURN_R[kind]
   const start = kind === 'on' ? sA - R : sA - right * to.lane.offset - R
   // onto an earlier lane the car sets off from its stop line
-  const sL = stop == null ? Math.max(5, Math.min(sA - 3, start)) : later ? Math.max(stop.s, Math.min(sA - 3, start)) : stop.s
-  const sJ = sB + Math.max(4, kind === 'on' ? R : right * from.lane.offset + R)
+  const sL = off !== 0 ? Math.max(5, sA + off - R) : stop == null ? Math.max(5, Math.min(sA - 3, start)) : later ? Math.max(stop.s, Math.min(sA - 3, start)) : stop.s
+  const sJ = sB + off + Math.max(4, kind === 'on' ? R : right * from.lane.offset + R)
   const t: Turn = {
-    from, to, kind, sL, sJ, ...curve(from, sL, to, sJ), stop, sHold: hold?.s ?? Math.max(0.5, sB < 15 ? 0.5 : sB - 8), p, share: 0, atEnd,
+    from, to, kind, sL, sJ, ...curve(from, sL, to, sJ), stop, sHold: off !== 0 ? Math.max(0.5, sJ - 2 * R - 4) : hold?.s ?? Math.max(0.5, sB < 15 ? 0.5 : sB - 8), p, share: 0, atEnd,
     cross: [], queue: [], next: 0, slots: [], slot: 0,
   }
   // a far turn crosses the oncoming lanes of the bigger road
@@ -1055,7 +1080,7 @@ function turnIn(c: LaneControl, sim: LaneSim, i: number, f: FeedPoint, w: Wish):
   if (c.capacity < Infinity && f.load - Math.max(0, q - f.at) * SERVED * c.capacity > 10) { gone(w); return }
   if (lead != null) {
     const free = pathReach(lead.T, lead.X, lead.n, v, turn.sJ + spacing(lead, car) + (turn.kind === 'on' ? 0 : 2)) + TAU
-    if (free > q + (turn.kind === 'on' ? 1.5 : 1)) { gone(w); return }
+    if (free > q + (turn.kind === 'on' ? 3 : 1)) { gone(w); return }
     q = Math.max(q, free)
   }
   // nobody close behind on the road it slows down on (unless that one turns too)

@@ -6,7 +6,7 @@ import { getState, useStore, type SourceType } from '../state/store'
 import { runtime } from '../state/runtime'
 import { getBody } from '../lib/bodies'
 import { PRESET_CATEGORIES, QUICK_PRESETS, buildPreset, type QuickPreset } from '../lib/presets'
-import { evaluateAll, evaluateTrack, type Tracks } from '../lib/timeline'
+import { evaluateAll, evaluateTrack, mateOf, type Tracks } from '../lib/timeline'
 import { readPose } from '../lib/geo'
 import { groundAlt, PRESET_CLEARANCE } from '../render/terrain'
 import { Row, Section, Segmented, WebLink } from './controls'
@@ -67,8 +67,8 @@ function clampAboveGround(tracks: Tracks, values: Record<string, number>): void 
   let lifted = 0
   for (let i = 1; i < alt.length; i++) {
     const k = alt[i]
-    const lo = lon != null ? evaluateTrack(lon, k.t, false) : values.lon
-    const la = lat != null ? evaluateTrack(lat, k.t, false) : values.lat
+    const lo = lon != null ? evaluateTrack(lon, k.t, false, mateOf(tracks, 'lon')) : values.lon
+    const la = lat != null ? evaluateTrack(lat, k.t, false, mateOf(tracks, 'lat')) : values.lat
     if (lo == null || la == null) continue
     if (i % step !== 0 && i !== alt.length - 1) continue
     const g = groundAlt(lo, la)

@@ -42,7 +42,7 @@ function throttledStorage<S>(): PersistStorage<S> {
 import { kbd } from '../lib/keys'
 import type { LensSpec } from '../lib/lenses'
 import type { Interp, Keyframe, ParamValues, Tracks } from '../lib/timeline'
-import { inRange, sortKeys, upsertKey, newKeyId, toHandles, placeKey, PARAM_MAP } from '../lib/timeline'
+import { inRange, sortKeys, upsertKey, newKeyId, toHandles, placeKey, mateOf, PARAM_MAP } from '../lib/timeline'
 import { LOCATIONS } from '../lib/locations'
 import { LEGACY_SHAKE_TO_RIG } from '../sim/rigs'
 import type { ExportOptions } from '../render/exporter'
@@ -360,7 +360,7 @@ export const useStore = create<Store>()(
           const { project, ui } = get()
           // With auto-key on, or when the param already animates, write a key.
           if (ui.autoKey || (project.tracks[id]?.length ?? 0) > 0) {
-            commit({ ...project, values: { ...project.values, [id]: v }, tracks: { ...project.tracks, [id]: upsertKey(project.tracks[id], ui.time, v, 'smooth', undefined, PARAM_MAP[id]?.angle === true) } }, history)
+            commit({ ...project, values: { ...project.values, [id]: v }, tracks: { ...project.tracks, [id]: upsertKey(project.tracks[id], ui.time, v, undefined, undefined, PARAM_MAP[id]?.angle === true) } }, history)
           } else {
             commit({ ...project, values: { ...project.values, [id]: v } }, history)
           }
@@ -378,7 +378,7 @@ export const useStore = create<Store>()(
           again()
           set({ project: future[0], future: future.slice(1), past: [...past, project] })
         },
-        addKey: (param, t, v, interp = 'smooth') => {
+        addKey: (param, t, v, interp) => {
           const p = get().project
           commit({ ...p, tracks: { ...p.tracks, [param]: upsertKey(p.tracks[param], t, v, interp, undefined, PARAM_MAP[param]?.angle === true) } })
         },
@@ -391,7 +391,7 @@ export const useStore = create<Store>()(
             let best = -1, bd = Infinity
             list.forEach((k, i) => { const d = Math.abs(k.t - t); if (d < bd) { bd = d; best = i } })
             if (best >= 0 && bd <= (eps ?? 1 / 120)) tracks[param] = list.map((k, i) => (i === best ? { ...k, v } : k))
-            else tracks[param] = upsertKey(list, t, v, 'smooth', undefined, PARAM_MAP[param]?.angle === true)
+            else tracks[param] = upsertKey(list, t, v, undefined, undefined, PARAM_MAP[param]?.angle === true)
           }
           commit({ ...p, tracks })
         },
@@ -433,7 +433,7 @@ export const useStore = create<Store>()(
           byParam.forEach((ids, param) => {
             if (tracks[param] == null) return
             // curve handles start from the shape the segment has now
-            if (patch.interp === 'bezier') tracks[param] = toHandles(tracks[param], ids, PARAM_MAP[param]?.angle === true)
+            if (patch.interp === 'bezier') tracks[param] = toHandles(tracks[param], ids, PARAM_MAP[param]?.angle === true, mateOf(p.tracks, param))
             tracks[param] = sortKeys(tracks[param].map(k => (ids.has(k.id) ? { ...k, ...patch } : k)))
           })
           commit({ ...p, tracks })

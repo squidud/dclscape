@@ -1,9 +1,13 @@
+- New default easing: Aerial Flow. The camera holds a steady speed between keys, and changes of speed and direction are smooth without any tuning. Linear, Smooth and the others are still there, and existing keys keep their easing.
 - All 13 cameras in the Camera Library are redrawn after the makers' drawings and photos. The Inspire 3 finally looks like one.
-- Found a bug? The new bug icon beside Settings and Help fills in a report, shows you all of it and opens it on GitHub, where you send it.
+- Found a bug? The new bug icon beside Settings and Help writes a report, shows you all of it and sends it. No account needed.
 - A fresher look, with short movements in tabs, menus, windows and switches. Nothing waits for them, and they follow your system's reduced motion setting.
 - Renders wait when the internet drops, instead of failing, and keep the computer awake from start to end.
 - Closing DCLScape during a render asks first, and an update waits until the render is done.
-- Batch Render uses the native engine too, and shows which shot it is at and how long it takes.
+- Everything renders with the native engine now, Batch Render too; the older browser renderer is gone. A map from your own 3D Tiles address can be viewed but not rendered.
+- "Preparing frames" is several times faster on long 4K shots with motion blur.
+- Right-click the view to place a flock or an aircraft right there, or at the camera.
+- Batch Render shows which shot it is at and how long it takes.
 - Rendering into the same folder again gets a new name, so frames of two renders no longer mix. A full disk is reported before and during a render.
 - Long 4K renders keep the graphics card's full memory. Some became much slower partway.
 - Undo works for every slider: one drag, one step.
@@ -13,6 +17,7 @@
 - The place search reads coordinates and Google Maps links.
 - Every map provider along the shot is credited, and the credit fits narrow videos.
 - Shortcuts and flying work on every keyboard layout.
+- Cars and trains cross bridges without vanishing or sinking into the road.
 - Traffic drives on the correct side in South Korea, Thailand, Cyprus, Jamaica and other places.
 - Holes in the map after a dropped connection fill in by themselves.
 - A damaged project or an error in one panel no longer leaves a black window.

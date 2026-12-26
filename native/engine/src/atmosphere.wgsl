@@ -175,7 +175,7 @@ fn ground_at(uv: vec2<f32>) -> vec4<f32> {
 // ---- fallen snow: a port of the app's SnowEffect. Whitens the photo colour before it is
 // lit, on upward surfaces, broken up by world-anchored noise; not on open water, mapped
 // roads (plowed: wet, a little darker) or half of the tree canopy ----
-// whole-number hash of a cell: the same in the browser and the native engine (sin() of large numbers was not)
+// whole-number hash of a cell: the same in the viewport and the render engine (sin() of large numbers was not)
 fn s_hash(p: vec2<f32>) -> f32 {
   let q = bitcast<vec2<u32>>(vec2<i32>(floor(p + 0.5))) * vec2<u32>(1597334673u, 3812015801u);
   return f32((q.x ^ q.y) * 1597334673u) * 2.3283064e-10;

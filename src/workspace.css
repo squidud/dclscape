@@ -450,6 +450,7 @@ input.year { width: 76px; flex: 0 0 76px; margin-left: auto; text-align: right; 
 .modal.report { width: min(500px, calc(100vw - 32px)); }
 .report-body { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; overflow-y: auto; }
 .report-body > label { font-weight: 500; margin-bottom: -4px; }
+.report-body > label small { margin-left: 6px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .report-body textarea { min-height: 116px; }
 .report-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .report-row small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }

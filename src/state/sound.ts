@@ -14,7 +14,7 @@ const isObject = (v: unknown): v is Loose => typeof v === 'object' && v !== null
 const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 const numbers = (o: Loose, names: string[]): boolean => names.every(n => isNumber(o[n]))
 
-const WAYS: Record<Interp, true> = { smooth: true, linear: true, ease: true, easeIn: true, easeOut: true, hold: true, bezier: true }
+const WAYS: Record<Interp, true> = { flow: true, smooth: true, linear: true, ease: true, easeIn: true, easeOut: true, hold: true, bezier: true }
 
 /** Settings that are one of a few words: another word has no picture. */
 const WORDS: { [K in keyof Project]?: Project[K] extends string ? Record<Project[K], true> : never } = {
@@ -32,7 +32,7 @@ const WORDS: { [K in keyof Project]?: Project[K] extends string ? Record<Project
 /** What parts that may be left out are, where they are there. */
 type Kinds<T> = { [K in keyof T]?: 'string' | 'number' | 'boolean' }
 const LOOK: Kinds<OutlineLook> = { color: 'string', width: 'number', opacity: 'number', under: 'boolean', dash: 'string', glow: 'number', fill: 'number' }
-const EXPORT: Kinds<ExportOptions> = { format: 'string', start: 'number', end: 'number', motionSamples: 'number', waitForTiles: 'boolean', tileQuality: 'number', warmup: 'number' }
+const EXPORT: Kinds<ExportOptions> = { format: 'string', start: 'number', end: 'number', motionSamples: 'number', tileQuality: 'number', warmup: 'number' }
 const LABEL: Kinds<Annotation> = { outline: 'string', wireAngle: 'number', fade: 'number', textSize: 'number' }
 const LENS: Kinds<LensSpec> = { coverage: 'number', coating: 'string', tiltMax: 'number', shiftMax: 'number', housing: 'string', distortionTele: 'number', basis: 'string' }
 function parts(o: Loose, kinds: Record<string, string | undefined>, bad: () => void): void {

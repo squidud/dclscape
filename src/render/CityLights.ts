@@ -277,7 +277,7 @@ export class StreetLightMap {
       for (let i = 0; i + 1 < r.x.length; i++) {
         const x0 = r.x[i], y0 = r.y[i], x1 = r.x[i + 1], y1 = r.y[i + 1]
         const len = Math.hypot(x1 - x0, y1 - y0)
-        if (len < 0.1) continue
+        if (len < 0.1 || (r.gap[i] === 1 && r.gap[i + 1] === 1)) continue // (inside a passage)
         const nx = -(y1 - y0) / len * cw, ny = (x1 - x0) / len * cw
         for (const q of [[x0 - nx, y0 - ny, -1], [x0 + nx, y0 + ny, 1], [x1 + nx, y1 + ny, 1], [x0 - nx, y0 - ny, -1], [x1 + nx, y1 + ny, 1], [x1 - nx, y1 - ny, -1]]) { mPos.push(q[0], q[1], 0); mAcr.push(q[2]) }
       }
@@ -292,7 +292,7 @@ export class StreetLightMap {
       for (let i = 0; i + 1 < r.x.length; i++) {
         const x0 = r.x[i], y0 = r.y[i], x1 = r.x[i + 1], y1 = r.y[i + 1]
         const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy)
-        if (len < 0.1) continue
+        if (len < 0.1 || (r.gap[i] === 1 && r.gap[i + 1] === 1)) continue // (inside a passage)
         const s0 = r.cum[i], s1 = r.cum[i + 1]
         // the lit carriageway, then the built-up strip either side (buildings
         // front a street within ~60 m almost everywhere)

@@ -79,7 +79,7 @@ export function openMp4(d: Dest, fps: number): Mp4Out {
         abort: async () => { await output.cancel(); return null },
       }
     }
-    // a browser keeps an unfinished file to itself until it is closed: nothing to rescue there
+    // the dev page keeps an unfinished file to itself until it is closed: nothing to rescue there
     let ws: FileSystemWritableFileStream | null = null
     const handle = d.handle
     const stream = new WritableStream<StreamTargetChunk>({

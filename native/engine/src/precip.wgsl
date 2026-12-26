@@ -190,7 +190,7 @@ fn sky_dome() -> vec3<f32> {
   let around = textureLoad(env_tex, vec2<i32>(1, 0), 0).rgb;
   return mix(around * 3.0, sk.rgb, smoothstep(0.0, 0.08, sk.a));
 }
-// whole-number hash of a cell: the same in the browser and the native engine (sin() of large numbers was not)
+// whole-number hash of a cell: the same in the viewport and the render engine (sin() of large numbers was not)
 fn r_hash(p: vec2<f32>) -> f32 {
   let q = bitcast<vec2<u32>>(vec2<i32>(floor(p + 0.5))) * vec2<u32>(1597334673u, 3812015801u);
   return f32((q.x ^ q.y) * 1597334673u) * 2.3283064e-10;

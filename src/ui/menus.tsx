@@ -3,13 +3,13 @@
 
 import {
   Bird, ClipboardPaste, Copy, CopyPlus, Crosshair, Diamond, Focus, MapPin, Move, Orbit, Plane, Play, RotateCcw, Trash2,
-  Clock, Spline, Eraser, ListChecks, Eye, EyeOff, LineChart, Tag, Box,
+  Clock, Spline, Eraser, ListChecks, Eye, EyeOff, LineChart, Tag, Box, Video,
 } from 'lucide-react'
 import { Raycaster, Vector2 } from 'three'
 
 import { getState, oneStep } from '../state/store'
 import { runtime } from '../state/runtime'
-import { PARAM_MAP, evaluateTrack, type Interp, type Keyframe } from '../lib/timeline'
+import { DEFAULT_INTERP, PARAM_MAP, valueAt, type Interp, type Keyframe } from '../lib/timeline'
 import { ecefToGeo, offsetGeo } from '../lib/geo'
 import { addShot } from '../state/production'
 import { fmtDistance, fmtHeight } from '../state/settings'
@@ -17,7 +17,7 @@ import type { QuickPreset } from '../lib/presets'
 import type { PlacedLife } from '../sim/traffic'
 import { openContextMenu } from './ContextMenu'
 import { confirmDelete } from './confirm'
-import { cancelPlacing, placeLifeAt, startPlacing, typeLabel } from './lifePlacement'
+import { cancelPlacing, placeLifeAt, placeLifeAtCamera, startPlacing, typeLabel } from './lifePlacement'
 import { applyPreset } from './LeftPanel'
 import { keyCameraPose } from './RightPanel'
 import { addLabelAt, outlineBuildingAt } from './annotationActions'
@@ -26,6 +26,7 @@ import { viewNdc } from '../render/AnnotationLayer'
 type Pt = { clientX: number; clientY: number; target?: EventTarget | null; preventDefault?: () => void; stopPropagation?: () => void }
 
 export const INTERPS: { value: Interp; label: string }[] = [
+  { value: 'flow', label: 'Aerial Flow' },
   { value: 'smooth', label: 'Smooth' }, { value: 'linear', label: 'Linear' }, { value: 'ease', label: 'Ease In/Out' },
   { value: 'easeIn', label: 'Ease In' }, { value: 'easeOut', label: 'Ease Out' }, { value: 'hold', label: 'Hold' },
   { value: 'bezier', label: 'Curve Handles' },
@@ -100,14 +101,13 @@ export function keyMenu(e: Pt, refs: string[], opts: { param?: string } = {}): v
 /** Right-click on an empty stretch of a track lane at time t. */
 export function laneMenu(e: Pt, t: number, param?: string): void {
   const st = getState()
-  const def = param != null ? PARAM_MAP[param] : undefined
   const tf = Math.round(t * st.project.fps) / st.project.fps
   openContextMenu(e, [
     param != null && {
       label: `Add key at ${fmtT(tf)}`, icon: Diamond, onSelect: () => {
-        const s = getState(), list = s.project.tracks[param] ?? []
-        const v = evaluateTrack(list, tf, def?.angle === true) ?? s.project.values[param] ?? 0
-        s.insertKeys([{ param, t: tf, v, interp: 'smooth' }])
+        const s = getState()
+        const v = valueAt(s.project.tracks, param, tf) ?? s.project.values[param] ?? 0
+        s.insertKeys([{ param, t: tf, v, interp: DEFAULT_INTERP }])
       },
     },
     { label: `Paste at ${fmtT(tf)}`, icon: ClipboardPaste, disabled: !canPaste(), onSelect: () => pasteKeys(tf) },
@@ -172,8 +172,14 @@ export function viewportMenu(e: React.MouseEvent<HTMLElement>): void {
   const p = st.project
   const camKeys = ['lon', 'lat', 'alt', 'heading', 'pitch'].some(id => (p.tracks[id]?.length ?? 0) > 0)
   openContextMenu(e, [
-    { label: 'Place flock here', icon: Bird, onSelect: () => placeLifeAt(el, clientX, clientY, 'birds') },
-    { label: 'Place aircraft here', icon: Plane, onSelect: () => placeLifeAt(el, clientX, clientY, 'aircraft') },
+    { label: 'Place flock', icon: Bird, submenu: [
+      { label: 'Place here', icon: MapPin, onSelect: () => placeLifeAt(el, clientX, clientY, 'birds') },
+      { label: 'Place at camera', icon: Video, disabled: cam == null, onSelect: () => placeLifeAtCamera('birds') },
+    ] },
+    { label: 'Place aircraft', icon: Plane, submenu: [
+      { label: 'Place here', icon: MapPin, onSelect: () => placeLifeAt(el, clientX, clientY, 'aircraft') },
+      { label: 'Place at camera', icon: Video, disabled: cam == null, onSelect: () => placeLifeAtCamera('aircraft') },
+    ] },
     'sep',
     { label: 'Add label here', icon: Tag, disabled: hitGeo == null, onSelect: () => { if (hitGeo != null) addLabelAt(hitGeo) } },
     { label: 'Outline this building', icon: Box, disabled: hitGeo == null, onSelect: () => { if (hitGeo != null) void outlineBuildingAt(hitGeo) } },

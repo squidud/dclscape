@@ -9,7 +9,8 @@ import { memo, useEffect, useMemo, useRef, useState, type FC, type ReactNode, ty
 import { beginGesture, getState, useStore } from '../state/store'
 import { pressable } from './keyboard'
 import { useGlide } from './motion'
-import { PARAMS, PARAM_MAP, dragHandle, evaluateTrack, formatTimecode, inRange, joinHandles, moments, segmentHandles, type Interp, type Keyframe, type Tracks } from '../lib/timeline'
+import { useShallow } from 'zustand/react/shallow'
+import { DEFAULT_INTERP, PARAMS, PARAM_MAP, dragHandle, evaluateTrack, formatTimecode, inRange, joinHandles, mateOf, moments, segmentHandles, type Interp, type Keyframe, type Tracks } from '../lib/timeline'
 import { cameraKeyTimes, jumpToKey, keyCameraPose } from './RightPanel'
 import { runtime } from '../state/runtime'
 import { FlightPath } from './FlightPath'
@@ -147,29 +148,30 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
   const selected = useStore(s => s.ui.selectedKeys)
   const def = PARAM_MAP[param]
   const angle = def?.angle === true
+  const mate = useStore(useShallow(s => mateOf(s.project.tracks, param)))
   const frozen = useRef<{ lo: number; hi: number } | null>(null) // the scale stays put while a handle is dragged
   const { lo, hi } = useMemo(() => {
     if (frozen.current != null) return frozen.current
     const vals: number[] = []
-    keys.forEach((k, i) => { if (k.interp !== 'bezier' || i === keys.length - 1) return; const h = segmentHandles(keys, i, angle); vals.push(k.v + h.ho[1], (evaluateTrack(keys, keys[i + 1].t - 1e-7, angle) ?? 0) + h.hi[1]) })
-    for (let i = 0; i <= 200; i++) vals.push(evaluateTrack(keys, (i / 200) * duration, def?.angle === true) ?? 0)
+    keys.forEach((k, i) => { if (k.interp !== 'bezier' || i === keys.length - 1) return; const h = segmentHandles(keys, i, angle, mate); vals.push(k.v + h.ho[1], (evaluateTrack(keys, keys[i + 1].t - 1e-7, angle, mate) ?? 0) + h.hi[1]) })
+    for (let i = 0; i <= 200; i++) vals.push(evaluateTrack(keys, (i / 200) * duration, angle, mate) ?? 0)
     keys.forEach(k => vals.push(k.v))
     let lo = Math.min(...vals), hi = Math.max(...vals)
     if (hi - lo < 1e-9) { lo -= 1; hi += 1 }
     const pad = (hi - lo) * 0.12
     return { lo: lo - pad, hi: hi + pad }
-  }, [keys, duration, angle])
+  }, [keys, duration, angle, mate?.keys])
   const y = (v: number): number => height - ((v - lo) / (hi - lo)) * height
   const ticks = roundSteps(lo, hi, Math.max(2, Math.round(height / 45))).filter(v => y(v) > 14)
   const path = useMemo(() => {
     let d = ''
     for (let i = 0; i <= width; i += 2) {
       const t = tFromX(i)
-      const v = evaluateTrack(keys, t, def?.angle === true) ?? 0
+      const v = evaluateTrack(keys, t, angle, mate) ?? 0
       d += `${i === 0 ? 'M' : 'L'}${i},${y(v).toFixed(1)}`
     }
     return d
-  }, [keys, width, height, lo, hi, x(0), x(1)]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [keys, mate?.keys, width, height, lo, hi, x(0), x(1)]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [box, setBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
 
@@ -204,7 +206,7 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
     for (const side of ['hi', 'ho'] as const) {
       const a = side === 'ho' ? i : i - 1
       if (a < 0 || a >= keys.length - 1 || keys[a].interp === 'hold') continue
-      const [reach, dv] = segmentHandles(keys, a, angle)[side], dt = (side === 'ho' ? 1 : -1) * (keys[a + 1].t - keys[a].t)
+      const [reach, dv] = segmentHandles(keys, a, angle, mate)[side], dt = (side === 'ho' ? 1 : -1) * (keys[a + 1].t - keys[a].t)
       out.push({ k, side, dt, hx: x(k.t + reach * dt), hy: y(k.v + dv) })
     }
     return out
@@ -221,7 +223,7 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
       if (!started) { started = true; frozen.current = { lo, hi }; beginGesture() }
       const px = h.hx + (ev.shiftKey ? 0 : dx), py = h.hy + dy
       const to: [number, number] = [(tFromX(px) - h.k.t) / h.dt, hi - py / height * (hi - lo) - h.k.v]
-      setTrack(ks => dragHandle(ks, h.k.id, h.side, to, angle, ev.altKey))
+      setTrack(ks => dragHandle(ks, h.k.id, h.side, to, angle, ev.altKey, mate))
     }
     const up = (): void => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); if (started) { frozen.current = null; setTrack(ks => [...ks]) } }
     window.addEventListener('pointermove', move)
@@ -516,7 +518,7 @@ export const Timeline: FC = () => {
       {ui.selectedKeys.length > 0 && ui.timelineView !== 'path' && (
         <div className="keysel" role="group" aria-label="Selected keyframes">
           <span className="muted">{ui.selectedKeys.length} key{ui.selectedKeys.length > 1 ? 's' : ''}</span>
-          <select aria-label="Easing" value={selectedKey?.interp ?? 'smooth'} onChange={e => setInterp(e.target.value as Interp)}>
+          <select aria-label="Easing" value={selectedKey?.interp ?? DEFAULT_INTERP} onChange={e => setInterp(e.target.value as Interp)}>
             {INTERPS.map(i => <option key={i.value} value={i.value}>{i.label}</option>)}
           </select>
           {selectedKey != null && ui.selectedKeys.length === 1 && (

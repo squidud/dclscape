@@ -1,4 +1,4 @@
-// Trailer clip: open Render & Export, pick the native engine, look at stills and quality,
+// Trailer clip: open Render & Export, look at quality and stills,
 // then close. Liberty Island at golden hour.
 // Start the render engine first (native/engine: dcl-engine 5200), so the browser app can
 // use it like the desktop app does.
@@ -17,7 +17,7 @@ export default {
   },
   steps: [
     { at: 0.6, click: { text: 'Export' }, dur: 1.0 },
-    { at: 2.4, click: { text: 'Native engine' }, dur: 0.9 },
+    { at: 2.4, click: { text: 'Ultra' }, dur: 0.9 },
     { at: 4.0, click: { text: 'Still image' }, dur: 0.9 },
     { at: 5.6, click: { text: 'Video / sequence' }, dur: 0.8 },
     { at: 7.0, move: { sel: 'button.primary.big' }, dur: 1.0 },
