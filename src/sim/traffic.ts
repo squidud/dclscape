@@ -101,18 +101,14 @@ function oneFlock(sp: number, n: number, ox: number, oy: number, alt: number, r7
     const S = SPECIES[sp]
     const R = (S.style === 'soar' ? 35 + 40 * r7 : 70 + 180 * r7) * rScale
     const dir = r8 < 0.5 ? 1 : -1
+    if (S.style === 'soar') { thermal(sp, n, ox, oy, alt, R, dir, r9 * TAU, fs, t, out); return }
     const w = (S.speed / R) * dir // angular rate around loop
     const ph = r9 * TAU
     // distorted circle (wanders, drifts) → flock centre and its velocity
     const centre = (tt: number): [number, number, number] => {
       const a = ph + w * tt
       const rr = R * (1 + 0.35 * vnoise(tt * 0.03, fs))
-      const drift = S.style === 'soar' ? 1.2 : 0 // thermals drift with the wind
-      return [
-        ox + Math.sin(a) * rr + tt * drift,
-        oy + Math.cos(a) * rr * (S.style === 'soar' ? 1 : 0.6),
-        alt + (S.style === 'soar' ? tt * 0.8 % 120 : 12 * vnoise(tt * 0.05, fs + 1)),
-      ]
+      return [ox + Math.sin(a) * rr, oy + Math.cos(a) * rr * 0.6, alt + 12 * vnoise(tt * 0.05, fs + 1)]
     }
     const c0 = centre(t), c1 = centre(t + 0.25)
     const vx = (c1[0] - c0[0]) * 4, vy = (c1[1] - c0[1]) * 4, vz = (c1[2] - c0[2]) * 4
@@ -139,22 +135,12 @@ function oneFlock(sp: number, n: number, ox: number, oy: number, alt: number, r7
         fwd = rr * Math.sin(u2) * Math.cos(u1) * 1.8; right = rr * Math.sin(u2) * Math.sin(u1); up = rr * Math.cos(u2) * 0.7
         const wave = vnoise(t * 0.4 + fwd * 0.02, fs + 5) * spacing * 6
         up += wave; right += vnoise(t * 0.35 + up * 0.03, fs + 6) * spacing * 4
-      } else if (S.formation === 'single') {
-        fwd = (hash(bs, 1) - 0.5) * 80; right = (hash(bs, 2) - 0.5) * 80; up = (hash(bs, 3) - 0.5) * 40
       } else {
         fwd = (hash(bs, 1) - 0.5) * spacing * Math.sqrt(n) * 2.2; right = (hash(bs, 2) - 0.5) * spacing * Math.sqrt(n) * 1.8; up = (hash(bs, 3) - 0.5) * spacing * 2
         fwd += vnoise(t * 0.2, bs) * spacing * 2; right += vnoise(t * 0.18, bs + 3) * spacing * 1.5; up += vnoise(t * 0.22, bs + 5) * spacing
       }
-      // soaring birds each circle their own thermal offset
-      let hd = hdg, bk = flockBank
-      if (S.style === 'soar') {
-        const a = (t * (S.speed / 30) * (i % 2 === 0 ? 1 : -1)) + hash(bs, 4) * TAU
-        fwd += Math.sin(a) * 30; right += Math.cos(a) * 30
-        hd = hdg + a; bk = (i % 2 === 0 ? 1 : -1) * 0.45
-      } else {
-        hd += vnoise(t * 0.5, bs + 9) * 0.12
-        bk += vnoise(t * 0.7, bs + 11) * 0.15
-      }
+      const hd = hdg + vnoise(t * 0.5, bs + 9) * 0.12
+      const bk = flockBank + vnoise(t * 0.7, bs + 11) * 0.15
       const x = c0[0] + fwd * sinH + right * cosH
       const y = c0[1] + fwd * cosH - right * sinH
       const z = c0[2] + up
@@ -180,13 +166,35 @@ function oneFlock(sp: number, n: number, ox: number, oy: number, alt: number, r7
           if (cyc < 0.55) { flap = 0.1 + amp * stroke; fold = Math.max(0, stroke) * 0.5 } else { flap = -0.1; fold = 0.92 }
           break
         }
-        case 'soar':
-          flap = 0.12 + 0.03 * vnoise(t * 2, bs) // dihedral, tips flex in gusts
-          if (vnoise(t * 0.1, bs + 2) > 0.75) { flap = 0.1 + 0.5 * stroke }
-          break
       }
       out.push({ x, y, z, heading: hd, pitch: Math.atan2(vz, Math.max(1, sp2)) * 0.6 - (fold > 0.9 ? 0.05 : 0), bank: bk, flap, fold, span: S.span * (0.9 + 0.2 * hash(bs, 8)), species: sp })
     }
+  }
+}
+
+/**
+ * Birds of prey in one thermal: all circle the same way, each on a circle of its own (about R), and
+ * rise with the air, then sink back.
+ */
+function thermal(sp: number, n: number, ox: number, oy: number, alt: number, R: number, dir: number, ph: number, fs: number, t: number, out: BirdPose[]): void {
+  const S = SPECIES[sp]
+  for (let i = 0; i < n; i++) {
+    const bs = fs * 97 + i
+    const r = R * (0.75 + 0.5 * hash(bs, 1)), a0 = ph + hash(bs, 4) * TAU, w = (S.speed / r) * dir
+    const z0 = alt + (hash(bs, 3) - 0.5) * 40
+    const at = (tt: number): [number, number, number] => {
+      const a = a0 + w * tt, rr = r * (1 + 0.12 * vnoise(tt * 0.05, bs + 7))
+      // the thermal leans with the wind and lets go again (at most 1.2 m/s across, 1.3 m/s up and down)
+      return [ox + 90 * Math.sin((TAU * tt) / 470) + Math.sin(a) * rr, oy + Math.cos(a) * rr, z0 + 60 - 60 * Math.cos((TAU * tt) / 300)]
+    }
+    const p = at(t), a = at(t - 0.1), b = at(t + 0.1)
+    const vx = (b[0] - a[0]) * 5, vy = (b[1] - a[1]) * 5, vz = (b[2] - a[2]) * 5, v = Math.hypot(vx, vy)
+    let flap = 0.12 + 0.03 * vnoise(t * 2, bs) // dihedral, tips flex in gusts
+    if (vnoise(t * 0.1, bs + 2) > 0.75) flap = 0.1 + 0.5 * Math.sin((t * S.flapHz * (0.92 + 0.16 * hash(bs, 5)) + hash(bs, 6)) * TAU)
+    out.push({
+      x: p[0], y: p[1], z: p[2], heading: Math.atan2(vx, vy), pitch: Math.atan2(vz, Math.max(1, v)) * 0.6,
+      bank: dir * Math.atan((v * v) / (9.81 * r)) + vnoise(t * 0.7, bs + 11) * 0.08, flap, fold: 0, span: S.span * (0.9 + 0.2 * hash(bs, 8)), species: sp,
+    })
   }
 }
 
@@ -291,11 +299,14 @@ export function cellAircraft(seed: number, cx: number, cy: number, t: number, de
     let alt = spec.alt, pitch = 0, bank = 0, heading = hdg
     if (kind === 'approach') { alt = Math.max(120, spec.alt - (s + L / 2) * Math.tan(3 * Math.PI / 180) * 0.25); pitch = 0.04 }
     if (kind === 'light' || kind === 'heli') {
-      // gentle meander
-      const m = vnoise(t * 0.01 + k, seed + k) * 0.25
-      heading += m
-      bank = vnoise(t * 0.02 + k, seed + k + 1) * 0.25
-      x += vnoise(t * 0.004, seed + k + 2) * 2000; y += vnoise(t * 0.004, seed + k + 3) * 2000
+      // gentle meander: it points where it goes, and leans into its turns
+      const side = (tt: number): [number, number] => [vnoise(tt * 0.004, seed + k + 2) * 2000, vnoise(tt * 0.004, seed + k + 3) * 2000]
+      const a = side(t - 2), b = side(t), c = side(t + 2)
+      const to = (p: [number, number], q: [number, number], dt: number): number => Math.atan2(sinH * spec.v + (q[0] - p[0]) / dt, cosH * spec.v + (q[1] - p[1]) / dt)
+      const turn = to(b, c, 2) - to(a, b, 2)
+      heading = to(a, c, 4)
+      bank = Math.atan((Math.atan2(Math.sin(turn), Math.cos(turn)) / 2) * spec.v / 9.81) + vnoise(t * 0.05 + k, seed + k + 1) * 0.03
+      x += b[0]; y += b[1]
     }
     if (kind === 'heli') pitch = -0.06 // nose-down in forward flight
     out.push({
