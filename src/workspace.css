@@ -140,7 +140,8 @@
 .fp-plan { flex: 1 1 auto; min-width: 0; position: relative; overflow: hidden; cursor: crosshair; }
 .fp-plan.dragging { cursor: grabbing; }
 .fp-profile { flex: 0 0 clamp(150px, 24%, 380px); position: relative; border-left: 1px solid var(--line); overflow: hidden; cursor: ew-resize; }
-.flight-path svg { position: absolute; inset: 0; display: block; touch-action: none; user-select: none; }
+/* (the drawings only: the tools' icons are svg too) */
+.fp-plan > svg, .fp-profile > svg { position: absolute; inset: 0; display: block; touch-action: none; user-select: none; }
 .flight-path text { fill: var(--text-2); font: 10px var(--mono); }
 .flight-route { fill: none; stroke: var(--text); stroke-width: 1.6; stroke-linejoin: round; }
 .flight-route.done { stroke-width: 2.6; stroke: #fff; }
@@ -338,7 +339,11 @@ input:focus, select:focus { border-color: var(--line-2); box-shadow: 0 0 0 2px r
 .coverage-note { position: absolute; right: auto; bottom: auto; left: 50%; top: 78px; translate: -50% 0; z-index: 20; width: min(340px, calc(100% - 28px)); }
 @keyframes update-in { from { opacity: 0; transform: translateY(8px); } }
 
-@media (max-width: 1350px) { .viewport-toolbar .vt-seg button span { display: none; } .topbar .loc-name { display: none; } }
+@media (max-width: 1350px) { .topbar .loc-name { display: none; } }
+/* the toolbar goes by its own width: the side panels can be wide on a large screen too */
+.viewport-toolbar { container: viewport-tools / inline-size; }
+@container viewport-tools (max-width: 900px) { .vt-seg button span { display: none; } }
+@container viewport-tools (max-width: 560px) { .vt-seg button { padding: 0 6px; } .vt-scale > svg { display: none; } .vt-scale select { width: 62px; padding-left: 6px; padding-right: 2px; } }
 @media (max-width: 800px) {
   .tour { grid-template-columns: 1fr; }
   .tour-visual { border-right: 0; border-bottom: 1px solid var(--line); }
@@ -392,5 +397,28 @@ button.danger-fill:hover { filter: brightness(1.08); }
 .secret { display: flex; gap: 6px; flex: 1; min-width: 0; }
 .secret input { flex: 1; min-width: 0; font-family: var(--mono); }
 .set-note { margin: 6px 0 0; font-size: 11px; }
-.settings-foot { display: flex; align-items: center; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); }
-.settings-foot button { display: inline-flex; align-items: center; gap: 6px; }
+.modal-foot { display: flex; align-items: center; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); }
+.modal-foot button { display: inline-flex; align-items: center; gap: 6px; }
+
+/* what stands in a side panel outside its sections keeps to the sections' margins */
+.panel.right .panel-scroll > .lens-hero { margin: 8px 14px 0; }
+.panel.right .panel-scroll > .btnrow { margin: 8px 14px 6px; }
+.panel.right .panel-scroll > .btnrow > button { flex: 1; }
+.panel.right .panel-scroll > .section + .btnrow { margin-top: 14px; }
+
+.modal > header { gap: 12px; }
+.modal > header .segmented button { padding: 4px 12px; white-space: nowrap; }
+
+.export-foot { flex-direction: column; align-items: stretch; gap: 8px; }
+.export-foot p { margin: 0; }
+.foot-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/* the dot of the camera or lens in use, clear of a long name */
+.le-card { position: relative; }
+.le-card.mounted b::after { position: absolute; top: 8px; right: 8px; margin: 0; }
+.le-library .chips { margin: 0; }
+
+input.year { width: 76px; flex: 0 0 76px; margin-left: auto; text-align: right; font: 11px var(--mono); }
+
+.web-link { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 2px; }
+.web-link:hover { text-decoration-color: currentColor; }

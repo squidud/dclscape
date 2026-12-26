@@ -9,7 +9,7 @@ import { PRESET_CATEGORIES, QUICK_PRESETS, type QuickPreset } from '../lib/prese
 import { evaluateAll, evaluateTrack, type Tracks } from '../lib/timeline'
 import { readPose } from '../lib/geo'
 import { groundAlt, PRESET_CLEARANCE } from '../render/terrain'
-import { Row, Section, Segmented } from './controls'
+import { Row, Section, Segmented, WebLink } from './controls'
 import { LocationsTab } from './LocationsTab'
 import { POSE } from './goTo'
 
@@ -113,12 +113,12 @@ const SourceTab: FC = () => {
       />
       {source.type === 'google' && (
         <Section title="Google Photorealistic 3D Tiles">
-          <p className="hint">Needs a Google Cloud API key with the <b>Map Tiles API</b> enabled.</p>
+          <p className="hint">Needs a Google Cloud API key with the <b>Map Tiles API</b> enabled. <WebLink to="https://developers.google.com/maps/documentation/tile/get-api-key">How to get a key</WebLink></p>
           <form className="search" onSubmit={e => {
             e.preventDefault()
             const k = keyDraft.trim()
             // Cesium ion tokens are JWTs ("eyJ…"); Google keys start with "AIza"
-            if (k.startsWith('eyJ')) { setSource({ type: 'ion', ionToken: k, googleKey: '' }); setKeyDraft(''); getState().setUI({ status: 'That was a Cesium ion token — switched source to Cesium ion' }) }
+            if (k.startsWith('eyJ')) { setSource({ type: 'ion', ionToken: k, googleKey: '' }); setKeyDraft(''); getState().setUI({ status: 'That was a Cesium ion token, so the source is now Cesium ion' }) }
             else setSource({ googleKey: k })
           }}>
             <input type="password" placeholder="Paste API key" value={keyDraft} onChange={e => setKeyDraft(e.target.value)} autoComplete="off" />
@@ -129,6 +129,7 @@ const SourceTab: FC = () => {
       )}
       {source.type === 'ion' && (
         <Section title="Cesium ion">
+          <p className="hint">Needs an access token from a Cesium ion account. <WebLink to="https://cesium.com/learn/ion/cesium-ion-access-tokens/">How to get a token</WebLink></p>
           <Row label="Access token"><input type="password" value={source.ionToken} onChange={e => setSource({ ionToken: e.target.value.trim() })} /></Row>
           <Row label="Asset ID"><input value={source.ionAsset} onChange={e => setSource({ ionAsset: e.target.value.trim() })} /></Row>
         </Section>

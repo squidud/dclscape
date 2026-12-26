@@ -41,7 +41,7 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
   if (tool && st0.project.focusMode === 'auto') {
     e.stopPropagation(); e.preventDefault()
     st0.set(() => ({ afPoint: [Math.max(-0.95, Math.min(0.95, fr.x)), Math.max(-0.95, Math.min(0.95, fr.y))] }), false)
-    st0.setUI({ status: 'AF point moved — autofocus now tracks that spot' })
+    st0.setUI({ status: 'AF point moved. Autofocus now tracks that spot' })
     return
   }
   if ((mod && !e.altKey) || tool) {
@@ -86,6 +86,8 @@ export const Hud: FC = () => {
   const needsKey = (p.source.type === 'google' && p.source.googleKey === '') || (p.source.type === 'ion' && p.source.ionToken === '') || (p.source.type === 'url' && p.source.url === '')
   return (
     <div className="hud">
+      {/* one row at the top as well: in a small window the lens readout wraps instead of covering the clock */}
+      <div className="hud-top">
       <div className="hud-tl">
         <span className={`tally${ui.playing || ui.exporting ? ' live' : ''}`}><i />{ui.playing ? 'PLAY' : ui.exporting ? 'REC' : 'STBY'}</span>
         <Clock fps={p.fps} />
@@ -98,7 +100,10 @@ export const Hud: FC = () => {
         <span>{p.wbAuto ? 'AWB' : `${Math.round(rt.values.kelvin ?? 5600)}K`}</span>
         {p.monitor === 'log' && <span className="log-badge">LOG</span>}
       </div>
+      </div>
       {/* one row, so a long map credit wraps instead of running under the readout */}
+      <div className="hud-foot">
+      {ui.viewMode !== 'orbit' && !ui.pointerLocked && !ui.playing && <div className="hud-fly-hint">Click to fly · Esc to release</div>}
       <div className="hud-bottom">
       <div className="hud-bl">
         <span>ALT {fmtHeight(rt.values.alt ?? 0)}</span>
@@ -112,7 +117,7 @@ export const Hud: FC = () => {
       </div>
       {(rt.attribution !== '' || rt.osmCredit !== '') && <div className="hud-attr">{[rt.attribution, rt.osmCredit].filter(s => s !== '').join(' · ')}</div>}
       </div>
-      {ui.viewMode !== 'orbit' && !ui.pointerLocked && !ui.playing && <div className="hud-fly-hint">Click to fly · Esc to release</div>}
+      </div>
       {ui.viewMode === 'fpv' && <div className="hud-reticle" />}
       <ArrivalTitle />
       {p.focusMode === 'auto' && !ui.playing && !ui.exporting && <div className={`af-box${ui.focusPick ? ' live' : ''}`} style={{ left: `${(af[0] * 0.5 + 0.5) * 100}%`, top: `${(0.5 - af[1] * 0.5) * 100}%` }} />}
@@ -132,7 +137,7 @@ export const Hud: FC = () => {
       {needsKey && (
         <div className="hud-empty">
           <h2>Connect a world source</h2>
-          <p>Paste a Google Maps Platform key (Map Tiles API enabled) in <b>Source</b> on the left to stream photorealistic 3D cities and terrain — or load your own 3D Tiles.</p>
+          <p>Paste a Google Maps Platform key (Map Tiles API enabled) in <b>Source</b> on the left to stream photorealistic 3D cities and terrain, or load your own 3D Tiles.</p>
           <button className="primary" onClick={() => getState().setUI({ leftTab: 'source' })}>Open Source panel</button>
         </div>
       )}

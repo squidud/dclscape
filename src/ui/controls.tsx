@@ -1,6 +1,7 @@
-import { ChevronDown, ChevronLeft, ChevronRight, Diamond } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Diamond, X } from 'lucide-react'
 import { useRef, useState, type FC, type ReactNode } from 'react'
 import { DEFAULT_VALUES, beginGesture, getState, useStore } from '../state/store'
+import { openLink } from '../lib/native'
 import { PARAM_MAP, evaluateTrack } from '../lib/timeline'
 
 export const Section: FC<{ title: string; children: ReactNode; right?: ReactNode; collapsed?: boolean }> = ({ title, children, right, collapsed = false }) => {
@@ -19,10 +20,27 @@ export const Section: FC<{ title: string; children: ReactNode; right?: ReactNode
 }
 
 export const Row: FC<{ label: string; children: ReactNode; hint?: string }> = ({ label, children, hint }) => (
-  <label className="row" title={hint}>
+  <label className="row" title={hint ?? label}>
     <span className="row-label">{label}</span>
     <div className="row-ctrl">{children}</div>
   </label>
+)
+
+/** a page in the normal web browser; its site has to be on the desktop app's list (links.rs) */
+export const WebLink: FC<{ to: string; children: ReactNode }> = ({ to, children }) => (
+  <a className="web-link" href={to} onClick={e => { e.preventDefault(); openLink(to) }}>{children}</a>
+)
+
+/** a window's way out, in its top right corner */
+export const CloseButton: FC<{ onClose: () => void; disabled?: boolean }> = ({ onClose, disabled }) => (
+  <button className="icon" aria-label="Close" title="Close (Esc)" disabled={disabled} onClick={onClose}><X size={15} /></button>
+)
+
+/** a list's categories, one of them chosen */
+export const Chips: FC<{ value: string; options: { value: string; label: string }[]; onChange: (v: string) => void }> = ({ value, options, onChange }) => (
+  <div className="chips">
+    {options.map(o => <button key={o.value} className={o.value === value ? 'on' : ''} onClick={() => onChange(o.value)}>{o.label}</button>)}
+  </div>
 )
 
 /** the first number in a value's text ("T2.8", "±1.5°", "130%", "1/48" -> 0.0208); null if none */
@@ -51,9 +69,11 @@ function typedValue(text: string, min: number, max: number, format?: (v: number)
 export const Slider: FC<{
   value: number; min: number; max: number; step?: number; onChange: (v: number) => void
   format?: (v: number) => string; onCommit?: () => void; log?: boolean; disabled?: boolean; fine?: number
+  /** with `fine`: the field shows the value as `format` writes it, and this reads what is typed (null: not understood) */
+  parse?: (text: string) => number | null
   /** double-click sets this value (the control's default) */
   reset?: number
-}> = ({ value, min, max, step = 0.01, onChange, format, log = false, disabled = false, fine, reset }) => {
+}> = ({ value, min, max, step = 0.01, onChange, format, log = false, disabled = false, fine, reset, parse }) => {
   const toPos = (v: number): number => (log ? Math.log(v / min) / Math.log(max / min) : (v - min) / (max - min))
   const fromPos = (p: number): number => (log ? min * Math.pow(max / min, p) : min + p * (max - min))
   const pos = Math.max(0, Math.min(1, toPos(value)))
@@ -115,6 +135,18 @@ export const Slider: FC<{
           }} />
         : <span className="slider-val" title={disabled ? undefined : 'Double-click to type a value'}
           onDoubleClick={e => { if (disabled) return; e.preventDefault(); setEditing(true) }}>{shownText}</span>)
+        : parse != null && format != null ? <input className="slider-angle" type="text" aria-label="Exact value" disabled={disabled} key={format(value)} defaultValue={format(value)}
+          onFocus={e => e.currentTarget.select()}
+          onBlur={e => {
+            const next = e.currentTarget.value === format(value) ? null : parse(e.currentTarget.value)
+            if (next == null) e.currentTarget.value = format(value)
+            else onChange(Math.min(max, Math.max(min, next)))
+          }}
+          onKeyDown={e => {
+            e.stopPropagation()
+            if (e.key === 'Enter') e.currentTarget.blur()
+            else if (e.key === 'Escape') { e.currentTarget.value = format(value); e.currentTarget.blur() }
+          }} />
         : <input className="slider-angle" type="number" aria-label="Exact angle in degrees" min={min} max={max} step={step}
           key={Number(value.toFixed(2))} defaultValue={Number(value.toFixed(2))} onBlur={e => {
             const next = e.currentTarget.valueAsNumber
@@ -147,7 +179,7 @@ export const Toggle: FC<{ value: boolean; onChange: (v: boolean) => void; label?
 const NO_RESET = new Set(['lon', 'lat', 'alt', 'heading', 'pitch', 'tLon', 'tLat', 'tAlt'])
 
 /** A keyframeable parameter row: slider + diamond key button. */
-export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: number; step?: number; fine?: number; log?: boolean; format?: (v: number) => string; disabled?: boolean; hint?: string; onEdit?: () => void }> = ({ id, label, min, max, step, fine, log, format, disabled, hint, onEdit }) => {
+export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: number; step?: number; fine?: number; log?: boolean; format?: (v: number) => string; parse?: (text: string) => number | null; disabled?: boolean; hint?: string; onEdit?: () => void }> = ({ id, label, min, max, step, fine, log, format, parse, disabled, hint, onEdit }) => {
   const def = PARAM_MAP[id]
   const value = useStore(s => s.project.values[id])
   const keys = useStore(s => s.project.tracks[id])
@@ -169,7 +201,7 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
         <Slider
           value={shown} min={min ?? def.min} max={max ?? def.max} step={step ?? def.step} log={log}
           disabled={disabled}
-          fine={fine}
+          fine={fine} parse={parse}
           reset={reset}
           format={format ?? (v => `${v.toFixed((step ?? def.step) >= 1 ? 0 : (step ?? def.step) >= 0.1 ? 1 : 2)}${def.unit !== '' ? ' ' + def.unit : ''}`)}
           onChange={v => { onEdit?.(); setValue(id, v, false) }}

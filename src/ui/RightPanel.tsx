@@ -1,3 +1,4 @@
+import { clock, parseClock } from '../lib/clock'
 import { LiquidDrop } from './Liquid'
 import { Bird, Box, ChevronDown, ChevronRight, Circle, Copy, Eye, EyeOff, Move, Plane, Square, Tag, Trash2 } from 'lucide-react'
 import { fmtDist, fmtDistance, fmtFocus, fmtHeight, fmtTopSpeed, useSettings } from '../state/settings'
@@ -108,8 +109,8 @@ function takeAperture(): void {
   const st = getState()
   if (st.ui.playing && (st.ui.autoKey || st.project.tracks.tstop?.length)) st.setUI({ playing: false })
   const m = st.project.exposureMode
-  if (m === 'auto') { st.set(() => ({ exposureMode: 'aperture' }), false); st.setUI({ status: 'Aperture priority — you set the T-stop, the camera sets the shutter' }) }
-  else if (m === 'shutter') { st.set(() => ({ exposureMode: 'manual' }), false); st.setUI({ status: 'Manual exposure — T-stop and shutter are yours' }) }
+  if (m === 'auto') { st.set(() => ({ exposureMode: 'aperture' }), false); st.setUI({ status: 'Aperture priority: you set the T-stop, the camera sets the shutter' }) }
+  else if (m === 'shutter') { st.set(() => ({ exposureMode: 'manual' }), false); st.setUI({ status: 'Manual exposure: T-stop and shutter are yours' }) }
 }
 
 /** Pull focus (MF) to the target subject's current distance. */
@@ -134,7 +135,7 @@ const DofBar: FC = () => {
   const x = (m: number): number => Math.max(0, Math.min(1, (Math.log(Math.max(m, 0.3)) - lo) / (hi - lo))) * 100
   const far = isFinite(d.far) ? d.far : 1e9
   return (
-    <div className="dof-bar" title={`Hyperfocal ${fmtDist(d.hyper)} — focus there and everything from ${fmtDist(d.hyper / 2)} to ∞ is sharp`}>
+    <div className="dof-bar" title={`Hyperfocal ${fmtDist(d.hyper)}: focus there and everything from ${fmtDist(d.hyper / 2)} to ∞ is sharp`}>
       <div className="dof-track">
         <div className="dof-zone" style={{ left: `${x(d.near)}%`, width: `${x(far) - x(d.near)}%` }} />
         <div className="dof-focus" style={{ left: `${x(rt.autoFocus)}%` }} />
@@ -365,9 +366,9 @@ const EnvironmentTab: FC = () => {
   return (
     <>
       <Section title="Sun & Sky">
-        <ParamRow id="timeOfDay" label="Local solar time" step={0.01} fine={0.01} hint="Drag: 100 px = 1 hour, hold Shift for 5x finer, arrow keys nudge, or type a time." format={v => `${String(Math.floor(v)).padStart(2, '0')}:${String(Math.floor((v % 1) * 60)).padStart(2, '0')}`} />
+        <ParamRow id="timeOfDay" label="Local solar time" step={0.01} fine={0.01} hint="Drag: 100 px = 1 hour, hold Shift for 5x finer, arrow keys nudge, or type a time (17:45, 5:45 pm)." format={clock} parse={parseClock} />
         <Row label="Date"><Slider value={p.dayOfYear} reset={DEF.dayOfYear} min={1} max={365} step={1} format={d => dayLabel(d, p.year)} onChange={d => set(() => ({ dayOfYear: d }), false)} /></Row>
-        <Row label="Year"><input type="number" value={p.year} onChange={e => set(() => ({ year: parseInt(e.target.value) || 2026 }))} /></Row>
+        <Row label="Year" hint="Moves the sun, the moon and the planets a little"><YearField value={p.year} onChange={year => set(() => ({ year }))} /></Row>
         <Row label="Stars & moon"><Toggle value={p.stars} onChange={b => set(() => ({ stars: b }))} /></Row>
         <Row label="Building shadows" hint="Buildings cast shadows that follow the sun, instead of only the shadows baked into the map photos"><Toggle value={p.sunShadows ?? true} onChange={b => set(() => ({ sunShadows: b }))} /></Row>
         <ParamRow id="bounce" label="Bounce light" min={0} max={2} step={0.01} format={v => (v < 0.01 ? 'None' : `${v.toFixed(2)}×`)} hint="Sunlight thrown back up by the ground and buildings. It fills shaded walls and takes the blue out of them." />
@@ -650,6 +651,20 @@ const PlacedLifeSection: FC = () => {
     </Section>
   )
 }
+
+/** a year, taken over when it is typed in full (Enter or leaving the field), not digit by digit */
+const YearField: FC<{ value: number; onChange: (v: number) => void }> = ({ value, onChange }) => (
+  <input type="number" className="year" min={1900} max={2100} key={value} defaultValue={value}
+    onBlur={e => {
+      const v = Math.round(e.currentTarget.valueAsNumber)
+      if (!Number.isFinite(v)) e.currentTarget.value = String(value)
+      else if (v !== value) onChange(Math.min(2100, Math.max(1900, v)))
+    }}
+    onKeyDown={e => {
+      if (e.key === 'Enter') e.currentTarget.blur()
+      else if (e.key === 'Escape') { e.currentTarget.value = String(value); e.currentTarget.blur() }
+    }} />
+)
 
 /** a time typed as m:ss.s or seconds; empty clears it */
 const TimeField: FC<{ value: number | null; empty: string; onChange: (v: number | null) => void }> = ({ value, empty, onChange }) => {

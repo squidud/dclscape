@@ -810,7 +810,7 @@ export const FlightPath: FC = () => {
           <span>alt {fmtHeight(cam.alt, 1)}{groundNow != null ? ` · ${fmtHeight(cam.alt - groundNow)} AGL` : ''}</span>
         </div>
         <div className="fp-attrib">{net == null ? 'map appears when roads load · ' : ''}Map data © <a href="https://www.openstreetmap.org/copyright" onClick={e => { e.preventDefault(); openLink(e.currentTarget.href) }}>OpenStreetMap</a> contributors</div>
-        {!hasPos && <p className="fp-empty">No camera keys yet. Double-click the map to key the camera there at the playhead, press K, or record a flight.</p>}
+        {!hasPos && <p className="fp-empty">{camKeys.length === 0 ? 'No camera keys yet.' : 'The camera stays in one place.'} Double-click the map to key the camera there at the playhead, press K, or record a flight.</p>}
       </div>
 
       {showProfile && (

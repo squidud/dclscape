@@ -232,7 +232,6 @@ interface UIState {
   lensEditor: boolean
   cameraLibrary: boolean
   exportOpen: boolean
-  helpOpen: boolean
   pilot: boolean // WASD fly mode
   autoKey: boolean
   status: string
@@ -322,7 +321,7 @@ export const useStore = create<Store>()(
         filePath: null,
         ui: {
           time: 0, playing: false, loop: true, selectedKeys: [], selectedParam: null, timelineView: 'dopesheet',
-          rightTab: 'camera', leftTab: 'presets', lensEditor: false, cameraLibrary: false, exportOpen: false, helpOpen: false,
+          rightTab: 'camera', leftTab: 'presets', lensEditor: false, cameraLibrary: false, exportOpen: false,
           pilot: false, autoKey: false, status: '', tilesPending: 0, tilesPeak: 0, exporting: false,
           previewMode: 'final', overlay: 'none', previewScale: getSettings().previewScale, viewMode: 'fpv', recording: false, pointerLocked: false, focusPick: false, exportStill: false, placeLife: null, placeLifeId: null, lifeFocus: null, showLifeMarkers: true, selectedAnnotation: null, annotationStatus: '',
         },

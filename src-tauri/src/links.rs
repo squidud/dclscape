@@ -3,12 +3,15 @@
 
 use std::process::Command;
 
-const SITES: [&str; 5] = [
+const SITES: [&str; 7] = [
     "en.wikipedia.org",
     "commons.wikimedia.org",
     "creativecommons.org",
     "www.openstreetmap.org",
     "github.com",
+    // how to get a map key
+    "developers.google.com",
+    "cesium.com",
 ];
 
 fn allowed(url: &str) -> bool {
@@ -47,6 +50,8 @@ mod tests {
         assert!(allowed("https://en.wikipedia.org/wiki/Golden_Gate_Bridge"));
         assert!(allowed("https://commons.wikimedia.org/wiki/File:A_%28b%29,_c.jpg"));
         assert!(allowed("https://creativecommons.org/licenses/by-sa/3.0/de/"));
+        assert!(allowed("https://developers.google.com/maps/documentation/tile/get-api-key"));
+        assert!(allowed("https://cesium.com/learn/ion/cesium-ion-access-tokens/"));
         for bad in [
             "http://en.wikipedia.org/",
             "https://en.wikipedia.org.example.com/",

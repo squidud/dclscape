@@ -6,6 +6,7 @@ import { addShot, currentProduction, deleteShot, moveShot, selectShot } from '..
 import { getState, useStore } from '../state/store'
 import { RenderQueue } from './RenderQueue'
 import { kbd } from '../lib/keys'
+import { CloseButton } from './controls'
 
 interface Props {
   onClose: () => void
@@ -30,7 +31,7 @@ export const ProjectsDialog: FC<Props> = ({ onClose, onNew, onOpen, onSave, onSa
   return (
     <div className="modal-bg">
       <div className="modal export" role="dialog" aria-modal="true" aria-label="Project and shots">
-        <header><h2>Project & Shots</h2><div className="spacer" /><button disabled={queueRunning} onClick={onClose}>Close</button></header>
+        <header><h2>Project & Shots</h2><div className="spacer" /><CloseButton disabled={queueRunning} onClose={onClose} /></header>
         <div className="export-body">
           <div className="btn-row">
             <button disabled={locked} onClick={onNew} title={kbd('Ctrl+N')}>New project</button>

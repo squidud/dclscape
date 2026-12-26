@@ -1,13 +1,13 @@
 // App Settings (Ctrl+,): per-machine preferences, separate from the project.
 
-import { Eye, EyeOff, RotateCcw, X } from 'lucide-react'
+import { Eye, EyeOff, RotateCcw } from 'lucide-react'
 import { useEffect, useRef, useState, type FC, type ReactNode } from 'react'
 
 import { DEFAULT_SETTINGS, applyUiScale, useSettings, type AppSettings } from '../state/settings'
 import { getState, useStore } from '../state/store'
 import { FRAME_RATES, RESOLUTIONS } from '../lib/bodies'
 import { isTauri } from '../lib/native'
-import { Segmented, Toggle } from './controls'
+import { CloseButton, Segmented, Toggle } from './controls'
 
 const Field: FC<{ label: string; children: ReactNode; title?: string }> = ({ label, children, title }) => (
   <div className="set-row" title={title}><span className="set-label">{label}</span><div className="set-ctrl">{children}</div></div>
@@ -51,7 +51,7 @@ export const SettingsDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
     <div className="modal-bg" onPointerDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div className="modal settings" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Settings"
 >
-        <header><h2>Settings</h2><div className="spacer" /><button className="icon" aria-label="Close" title="Close (Esc)" onClick={onClose}><X size={15} /></button></header>
+        <header><h2>Settings</h2><div className="spacer" /><CloseButton onClose={onClose} /></header>
         <div className="settings-body">
           <section>
             <h3>Interface</h3>
@@ -137,7 +137,7 @@ export const SettingsDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
             <p className="muted set-note">Kept on this computer only. Never saved in project files.</p>
           </section>
         </div>
-        <footer className="settings-foot">
+        <footer className="modal-foot">
           <button onClick={() => { s.resetSettings(); void applyUiScale(DEFAULT_SETTINGS.uiScale) }}><RotateCcw size={13} /> Restore defaults</button>
           <div className="spacer" />
           <button className="primary" onClick={onClose}>Done</button>

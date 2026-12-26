@@ -9,7 +9,7 @@ import { LOOKS } from '../lib/looks'
 import { getState, useStore } from '../state/store'
 import { GearStage, TRADEMARKS } from './GearStage'
 import { CameraThumb, buildCameraModel, cameraView } from './LensModel'
-import { Section, Segmented } from './controls'
+import { Chips, CloseButton, Section } from './controls'
 
 /** switches the project to a camera, with its usual lens, mount and own colour */
 export function mountBody(id: string): void {
@@ -52,11 +52,11 @@ export const CameraLibrary: FC = () => {
         <header>
           <h2>Camera Library</h2>
           <div className="spacer" />
-          <button onClick={() => setUI({ cameraLibrary: false })}>Close</button>
+          <CloseButton onClose={() => setUI({ cameraLibrary: false })} />
         </header>
         <div className="le-body">
           <div className="le-library">
-            <Segmented value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All' }, { value: 'drone', label: 'Drones' }, { value: 'fpv', label: 'Action' }, { value: 'cinema', label: 'Cinema' }, { value: 'period', label: 'Period' }]} />
+            <Chips value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All' }, { value: 'drone', label: 'Drones' }, { value: 'fpv', label: 'Action' }, { value: 'cinema', label: 'Cinema' }, { value: 'period', label: 'Period' }]} />
             <div className="le-grid">
               {list.map(b => (
                 <button key={b.id} className={`le-card ${b.id === selected ? 'on' : ''} ${b.id === bodyId ? 'mounted' : ''}`} onClick={() => setSelected(b.id)} onDoubleClick={() => use(b.id)}>

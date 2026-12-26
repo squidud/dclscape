@@ -4,7 +4,7 @@ import { useStore } from '../state/store'
 import { LENS_PRESETS, getLens, hexToRgb, type LensSpec } from '../lib/lenses'
 import { GearStage, TRADEMARKS } from './GearStage'
 import { buildLensModel, LensThumb } from './LensModel'
-import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
+import { Chips, CloseButton, Row, Section, Select, Slider, Toggle } from './controls'
 
 // 2D preview of the bokeh shape and a sun flare, drawn from the same params.
 const OpticsPreview: FC<{ spec: LensSpec; tstop: number }> = ({ spec, tstop }) => {
@@ -13,7 +13,10 @@ const OpticsPreview: FC<{ spec: LensSpec; tstop: number }> = ({ spec, tstop }) =
     const cv = ref.current
     if (cv == null) return
     const ctx = cv.getContext('2d')!
-    const W = cv.width, H = cv.height
+    // drawn at the screen's own sharpness
+    const W = 560, H = 200, dpr = Math.min(3, Math.max(1, (cv.clientWidth / W || 1) * window.devicePixelRatio))
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.fillStyle = '#050608'
     ctx.fillRect(0, 0, W, H)
     ctx.globalCompositeOperation = 'lighter'
@@ -53,15 +56,17 @@ const OpticsPreview: FC<{ spec: LensSpec; tstop: number }> = ({ spec, tstop }) =
       ctx.restore()
     }
     const cols = ['rgba(255,190,120,A)', 'rgba(120,180,255,A)', 'rgba(255,255,240,A)', 'rgba(255,120,90,A)']
-    const R = 26 * Math.min(1.4, open * 1.6 + 0.2)
-    for (let i = 0; i < 18; i++) {
-      const px = ((i * 97) % 100) / 100, py = ((i * 61) % 100) / 100
-      const x = 30 + px * (W * 0.55 - 60), y = 30 + py * (H - 60)
-      const ex = (x / W - 0.5) * 2, ey = (y / H - 0.5) * 2
-      shape(x, y, R * (0.7 + ((i * 13) % 7) / 10), spec.catEye * 1.2, ex, ey, cols[i % 4], 0.45)
+    // lights spread over a small frame of their own, so the shapes read one by one and squash towards its edges
+    const R = 21 * Math.min(1.4, open * 1.6 + 0.2)
+    const FW = W * 0.6, across = 6, down = 3
+    for (let i = 0; i < across * down; i++) {
+      const jx = (((i * 97) % 100) / 100 - 0.5) * 0.5, jy = (((i * 61) % 100) / 100 - 0.5) * 0.4
+      const x = ((i % across) + 0.5 + jx) * FW / across, y = (Math.floor(i / across) + 0.5 + jy) * (H - 18) / down
+      const ex = (x / FW - 0.5) * 2, ey = (y / H - 0.5) * 2
+      shape(x, y, R * (0.75 + ((i * 13) % 7) / 16), spec.catEye * 1.2, ex, ey, cols[(i * 7 + Math.floor(i / across)) % 4], 0.5)
     }
     // flare
-    const sx = W * 0.78, sy = H * 0.3
+    const sx = W * 0.82, sy = H * 0.36
     const [sr, sg, sb] = hexToRgb(spec.streakColor).map(v => Math.round(v * 255))
     const [cr, cg, cb] = hexToRgb(spec.coatingColor).map(v => Math.round(v * 255))
     if (spec.streakIntensity > 0) {
@@ -96,21 +101,31 @@ const OpticsPreview: FC<{ spec: LensSpec; tstop: number }> = ({ spec, tstop }) =
       }
     }
     ctx.globalCompositeOperation = 'source-over'
-    ctx.fillStyle = 'rgba(255,255,255,0.5)'
-    ctx.font = '11px ui-monospace, monospace'
-    ctx.fillText(`BOKEH @ T${tstop.toFixed(1)}`, 10, H - 10)
-    ctx.fillText('SUN FLARE', W - 80, H - 10)
+    ctx.fillStyle = 'rgba(255,255,255,0.55)'
+    ctx.font = '10px "IBM Plex Sans", system-ui, sans-serif'
+    ctx.fillText(`Bokeh at T${tstop.toFixed(1)}`, 10, H - 9)
+    ctx.textAlign = 'right'
+    ctx.fillText('Sun flare', W - 10, H - 9)
+    ctx.textAlign = 'left'
   }, [spec, tstop])
   return <canvas ref={ref} width={560} height={200} className="optics-preview" />
 }
 
 type NumKey = { [K in keyof LensSpec]-?: LensSpec[K] extends number ? K : never }[keyof LensSpec]
 const NUM_FIELDS: { group: string; fields: [NumKey, string, number, number, number][] }[] = [
-  { group: 'Optics', fields: [['focalMin', 'Focal min (mm)', 1, 1200, 0.1], ['focalMax', 'Focal max (mm)', 1, 1200, 0.1], ['tStopMin', 'Fastest T-stop', 0.7, 8, 0.1], ['tStopMax', 'Slowest T-stop', 4, 32, 0.5], ['squeeze', 'Anamorphic squeeze', 1, 2, 0.01], ['minFocus', 'Min focus (m)', 0.05, 5, 0.01], ['breathing', 'Focus breathing', 0, 1, 0.01]] },
-  { group: 'Bokeh', fields: [['irisBlades', 'Iris blades (0 = round)', 0, 18, 1], ['bladeCurvature', 'Blade curvature', 0, 1, 0.01], ['catEye', 'Cat-eye', 0, 1, 0.01], ['bokehEdge', 'Edge (soft ↔ soap bubble)', -1, 1, 0.01], ['onionRings', 'Onion rings', 0, 1, 0.01]] },
-  { group: 'Character', fields: [['sharpness', 'Sharpness', 0, 1, 0.01], ['edgeSoftness', 'Edge softness', 0, 1, 0.01], ['distortion', 'Distortion (pin ↔ barrel)', -1, 1, 0.01], ['mumps', 'Anamorphic mumps', 0, 1, 0.01], ['chromaticAberration', 'Chromatic aberration', 0, 1, 0.01], ['vignette', 'Vignette', 0, 1, 0.01], ['contrast', 'Contrast', -1, 1, 0.01], ['halation', 'Halation', 0, 1, 0.01]] },
+  { group: 'Optics', fields: [['focalMin', 'Focal min (mm)', 1, 1200, 0.1], ['focalMax', 'Focal max (mm)', 1, 1200, 0.1], ['tStopMin', 'Fastest T-stop', 0.7, 8, 0.1], ['tStopMax', 'Slowest T-stop', 4, 32, 0.5], ['squeeze', 'Squeeze', 1, 2, 0.01], ['minFocus', 'Min focus (m)', 0.05, 5, 0.01], ['breathing', 'Focus breathing', 0, 1, 0.01]] },
+  { group: 'Bokeh', fields: [['irisBlades', 'Iris blades', 0, 18, 1], ['bladeCurvature', 'Blade curvature', 0, 1, 0.01], ['catEye', 'Cat-eye', 0, 1, 0.01], ['bokehEdge', 'Edge', -1, 1, 0.01], ['onionRings', 'Onion rings', 0, 1, 0.01]] },
+  { group: 'Character', fields: [['sharpness', 'Sharpness', 0, 1, 0.01], ['edgeSoftness', 'Edge softness', 0, 1, 0.01], ['distortion', 'Distortion', -1, 1, 0.01], ['mumps', 'Anamorphic mumps', 0, 1, 0.01], ['chromaticAberration', 'Chromatic aberration', 0, 1, 0.01], ['vignette', 'Vignette', 0, 1, 0.01], ['contrast', 'Contrast', -1, 1, 0.01], ['halation', 'Halation', 0, 1, 0.01]] },
   { group: 'Flare', fields: [['flareIntensity', 'Flare intensity', 0, 2, 0.01], ['ghostCount', 'Ghosts', 0, 12, 1], ['ghostIntensity', 'Ghost intensity', 0, 1, 0.01], ['streakIntensity', 'Streak intensity', 0, 2, 0.01], ['streakLength', 'Streak length', 0, 1, 0.01], ['veilingGlare', 'Veiling glare', 0, 1, 0.01], ['starburst', 'Starburst', 0, 1, 0.01]] },
 ]
+
+const FIELD_HINTS: Partial<Record<NumKey, string>> = {
+  squeeze: 'How much an anamorphic lens squeezes the picture sideways (1 = not at all)',
+  irisBlades: 'Blades of the iris; 0 is a perfectly round one',
+  bokehEdge: 'Below 0 the edges of blurred lights are soft, above 0 they are bright rings like soap bubbles',
+  distortion: 'Below 0 straight lines bend inwards (pincushion), above 0 outwards (barrel)',
+  mumps: 'Faces get wider when they come close, as with old anamorphic lenses',
+}
 
 export const LensEditor: FC = () => {
   const project = useStore(s => s.project)
@@ -148,11 +163,11 @@ export const LensEditor: FC = () => {
         <header>
           <h2>Lens Library & Editor</h2>
           <div className="spacer" />
-          <button onClick={() => setUI({ lensEditor: false })}>Close</button>
+          <CloseButton onClose={() => setUI({ lensEditor: false })} />
         </header>
         <div className="le-body">
           <div className="le-library">
-            <Segmented value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All' }, { value: 'spherical', label: 'Spherical' }, { value: 'anamorphic', label: 'Anamorphic' }, { value: 'drone', label: 'Drone' }, { value: 'tiltshift', label: 'Tilt-Shift' }, { value: 'custom', label: 'Custom' }]} />
+            <Chips value={filter} onChange={setFilter} options={[{ value: 'all', label: 'All' }, { value: 'spherical', label: 'Spherical' }, { value: 'anamorphic', label: 'Anamorphic' }, { value: 'drone', label: 'Drone' }, { value: 'tiltshift', label: 'Tilt-Shift' }, { value: 'custom', label: 'Custom' }]} />
             <div className="le-grid">
               {list.map(l => (
                 <button key={l.id} className={`le-card ${l.id === selectedId ? 'on' : ''} ${l.id === project.lensId ? 'mounted' : ''}`} onClick={() => setSelectedId(l.id)} onDoubleClick={() => { setSelectedId(l.id); setTimeout(use) }}>
@@ -182,7 +197,7 @@ export const LensEditor: FC = () => {
           </div>
           <div className="le-params">
             {spec.basis != null && <p className="hint">{spec.basis}</p>}
-            {!isCustom && <p className="hint notice">Factory preset — click <b>Duplicate to edit</b> to make your own version.</p>}
+            {!isCustom && <p className="hint notice">A built-in lens. <b>Duplicate to edit</b> makes your own version of it.</p>}
             <fieldset disabled={!isCustom}>
               <Section title="Identity">
                 <Row label="Name"><input value={spec.name} onChange={e => update({ name: e.target.value })} /></Row>
@@ -194,7 +209,7 @@ export const LensEditor: FC = () => {
               {NUM_FIELDS.map(g => (
                 <Section key={g.group} title={g.group} collapsed={g.group === 'Character'}>
                   {g.fields.map(([k, label, min, max, step]) => (
-                    <Row key={k} label={label}><Slider value={spec[k]} min={min} max={max} step={step} onChange={v => update({ [k]: v } as Partial<LensSpec>)} /></Row>
+                    <Row key={k} label={label} hint={FIELD_HINTS[k]}><Slider value={spec[k]} min={min} max={max} step={step} onChange={v => update({ [k]: v } as Partial<LensSpec>)} /></Row>
                   ))}
                   {g.group === 'Flare' && (
                     <>

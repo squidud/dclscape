@@ -8,7 +8,7 @@ import { formatTimecode } from '../lib/timeline'
 import { VIDEO_QUALITY, canEncodeH264, estimateEngine, hasEngineTimes, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress, type VideoQuality, partialVideo } from '../render/exporter'
 import { ffmpegAvailable, installFfmpeg, isTauri } from '../lib/native'
 import { engineSupport } from '../render/nativeExport'
-import { Row, Section, Segmented, Select, Slider, Toggle } from './controls'
+import { CloseButton, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 
 export const FORMATS: { value: ExportFormat; label: string; desc: string }[] = [
   { value: 'mp4', label: 'MP4 · H.264 · Rec.709', desc: 'Graded-looking delivery file. 8-bit, view transform applied, no watermark.' },
@@ -128,9 +128,9 @@ export const ExportDialog: FC = () => {
           <h2>Render & Export</h2>
           {!running && <Segmented value={still ? 'still' : 'video'} onChange={m => { const s = m === 'still'; setStill(s); setFormat(s ? 'png8' : 'mp4') }} options={[{ value: 'video', label: 'Video / sequence' }, { value: 'still', label: 'Still image' }]} />}
           <div className="spacer" />
-          {!running && <button onClick={() => setUI({ exportOpen: false })}>Close</button>}
+          {!running && <CloseButton onClose={() => setUI({ exportOpen: false })} />}
         </header>
-        {!running ? (
+        {!running ? (<>
           <div className="export-body">
             <Section title="Format">
               <div className="format-list">
@@ -178,24 +178,26 @@ export const ExportDialog: FC = () => {
             </Section>
             <Section title="Quality">
               <Segmented value={quality} onChange={q => { const next = q as keyof typeof QUALITY; setQuality(next); setSamples(QUALITY[next].motionSamples) }} options={Object.entries(QUALITY).map(([k, v]) => ({ value: k, label: v.label }))} />
-              <Row label="Motion blur samples" hint={`Sub-frames across the ${p.shutterAngle}° shutter; also anti-aliases`}><Slider value={samples} min={1} max={32} step={1} onChange={setSamples} /></Row>
+              <Row label="Motion blur" hint={`Sub-frames across the ${p.shutterAngle}° shutter; also anti-aliases`}><Slider value={samples} min={1} max={32} step={1} onChange={setSamples} /></Row>
               <Row label="Wait for full detail"><Toggle value={waitTiles} onChange={setWaitTiles} /></Row>
               <Row label="Clouds" hint="Ultra marches finer close to the camera and sharpens cloud shadows; it costs several times the render time and rarely shows in aerials"><Segmented value={cloudQ} onChange={v => setCloudQ(v as 'high' | 'ultra')} options={[{ value: 'high', label: 'As preview' }, { value: 'ultra', label: 'Ultra' }]} /></Row>
             </Section>
+          </div>
+          <footer className="modal-foot export-foot">
             {useEngine && (() => {
               const e = estimateEngine(res.w, res.h, samples, QUALITY[quality].tileQuality, cloudQ, still ? 1 : frames)
               return <p className="hint">{e != null
                 ? `Estimated render time: ${formatDuration(e.total)} (from your past native-engine renders; the map download for frame 1 varies with the place and view).`
                 : hasEngineTimes() ? 'Render time estimate: shown after your first native-engine video on this computer (a still has no later frames to time).' : 'Render time estimate: shown after your first native-engine render on this computer.'}</p>
             })()}
-            {error != null && <p className="hint warn" ref={showResult}>{error}</p>}
-            {done && <p className="ok" ref={showResult}>{still ? 'Still saved.' : 'Export complete.'}</p>}
-            <div className="btnrow">
+            {error != null && <p className="hint warn">{error}</p>}
+            {done && <p className="ok">{still ? 'Still saved.' : 'Export complete.'}</p>}
+            <div className="foot-actions">
               <button onClick={() => { set(() => ({ exportSettings: settings })); setUI({ status: 'Render settings saved for this shot', exportOpen: false }) }}>Save shot settings</button>
               <button className="primary big" onClick={() => void start()} disabled={movBlocked}>{still ? 'Render still' : isMp4 ? 'Render MP4' : 'Choose folder & render'}</button>
             </div>
-          </div>
-        ) : (
+          </footer>
+        </>) : (
           <div className="export-progress">
             {progress.live === true ? <LiveSlot aspect={res.w / res.h} /> : preview != null ? <img src={preview} alt="" />
               : <LiquidTank value={progress.frame > 0 ? progress.frame / Math.max(1, progress.total) : null} aspect={res.w / res.h}><span>{progress.stage}</span></LiquidTank>}
@@ -209,9 +211,6 @@ export const ExportDialog: FC = () => {
     </div>
   )
 }
-
-/** the settings come back scrolled to the top after a render: bring its result into view */
-const showResult = (el: HTMLParagraphElement | null): void => { el?.closest('.export-body')?.scrollTo({ top: 1e6 }) }
 
 type ProjectExportSettings = Omit<ExportOptions, 'directory' | 'outputName'>
 
@@ -243,3 +242,4 @@ const LiveSlot: FC<{ aspect: number }> = ({ aspect }) => {
   }, [])
   return <div className="export-live" ref={ref} style={{ aspectRatio: String(aspect) }} />
 }
+
