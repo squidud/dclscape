@@ -26,6 +26,7 @@ import { PIECE_MARGIN, PieceRenderer, slotBytes, type Piece } from './pieceRende
 import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { encodeProres, keepAwake, nativePickDirectory, writeBytes } from '../lib/native'
+import { safeName } from '../lib/safeName'
 import { tileMemory } from './tileMemory'
 import * as NE from './nativeExport'
 import { resetTrafficLibrary } from './nativeTraffic'
@@ -596,6 +597,7 @@ async function settleGround(step: () => void, signal: AbortSignal): Promise<void
 }
 
 export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
+  partialVideo.path = null
   keepAwake(true)
   try {
     await (opts.renderer === 'engine' ? runEngineExport : runBrowserExport)(opts, onProgress, signal)
@@ -612,12 +614,11 @@ async function runBrowserExport(opts: ExportOptions, onProgress: (p: ExportProgr
   const { w, h } = res
   const fps = project.fps
   const total = opts.still === true ? 1 : Math.max(1, Math.round((opts.end - opts.start) * fps))
-  const name = opts.outputName ?? (project.name.replace(/[^\w-]+/g, '_') || 'dclscape')
+  const name = opts.outputName ?? safeName(project.name, 'dclscape')
   const credits = [runtime.attribution, runtime.osmCredit].filter(s => s !== '').join(' · ')
   const credit = credits !== '' ? `Map data: ${credits}` : ''
   const isLog = opts.format === 'mp4-log' || opts.format === 'mov-log' || opts.format === 'png16-log' || opts.format === 'exr'
 
-  partialVideo.path = null
   onProgress({ frame: 0, total, stage: 'Choose where to save', eta: 0 })
   const sink = await makeSink(opts, w, h, fps, name, credit)
 
@@ -1164,10 +1165,9 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   const { w, h } = res
   const fps = project.fps
   const total = opts.still === true ? 1 : Math.max(1, Math.round((opts.end - opts.start) * fps))
-  const name = opts.outputName ?? (project.name.replace(/[^\w-]+/g, '_') || 'dclscape')
+  const name = opts.outputName ?? safeName(project.name, 'dclscape')
   const credits = [runtime.attribution, runtime.osmCredit].filter(s => s !== '').join(' · ')
   const credit = credits !== '' ? `Map data: ${credits}` : ''
-  partialVideo.path = null
   onProgress({ frame: 0, total, stage: 'Choose where to save', eta: 0 })
   const sink = await makeSink(opts, w, h, fps, name, credit)
   const isLog = opts.format === 'mp4-log' || opts.format === 'mov-log' || opts.format === 'png16-log' || opts.format === 'exr'

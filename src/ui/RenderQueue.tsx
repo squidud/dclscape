@@ -1,8 +1,9 @@
 import { LiquidFill } from './Liquid'
 import { useRef, useState, type FC } from 'react'
-import { canEncodeH264, formatEta, pickDirectory, runExport, type ExportFormat, type ExportProgress } from '../render/exporter'
+import { canEncodeH264, formatEta, partialVideo, pickDirectory, runExport, type ExportFormat, type ExportProgress } from '../render/exporter'
 import { engineSupport } from '../render/nativeExport'
 import { RESOLUTIONS } from '../lib/bodies'
+import { safeName } from '../lib/safeName'
 import { FORMATS, QUALITY, STILL_FORMATS } from './ExportDialog'
 import { currentProduction, selectShot } from '../state/production'
 import { getState, type ShotEntry } from '../state/store'
@@ -16,7 +17,6 @@ const formatName = (f: ExportFormat): string => {
   const label = [...FORMATS, ...STILL_FORMATS].find(x => x.value === f)?.label ?? f
   return label.split(' · ').slice(0, 2).join(' · ')
 }
-const slug = (name: string): string => name.trim().replace(/[^\w-]+/g, '_') || 'Shot'
 
 export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (running: boolean) => void }> = ({ shots, locked, onRunning }) => {
   const [selected, setSelected] = useState<string[]>([])
@@ -67,11 +67,12 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
           }
           setNow(turn)
           update(shot.id, { label: 'Preparing', value: null })
-          await runExport({ ...options, renderer, start, end, directory: output, outputName: `${String(index + 1).padStart(2, '0')}_${slug(project.name)}` }, progress, controller.signal)
+          await runExport({ ...options, renderer, start, end, directory: output, outputName: `${String(index + 1).padStart(2, '0')}_${safeName(project.name, 'Shot')}` }, progress, controller.signal)
           update(shot.id, { label: 'Rendered' })
         } catch (e) {
           const cancelled = controller.signal.aborted
-          update(shot.id, { label: cancelled ? 'Cancelled' : String((e as Error)?.message ?? e), failed: !cancelled })
+          const kept = partialVideo.path != null ? ' · the finished part is kept' : ''
+          update(shot.id, { label: (cancelled ? 'Cancelled' : String((e as Error)?.message ?? e)) + kept, failed: !cancelled })
         }
       }
     } catch (e) {

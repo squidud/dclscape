@@ -7,6 +7,7 @@
 
 import { useEffect } from 'react'
 import { isTauri, writeBytes } from '../lib/native'
+import { safeName } from '../lib/safeName'
 import { useSettings } from './settings'
 import { getState } from './store'
 import { baseName, isDirty, PROJECT_EXT } from './projectFile'
@@ -39,7 +40,7 @@ export async function autosaveNow(): Promise<string | null> {
   const text = serializeProduction(production)
   if (text === lastSaved) return null
   const path = getState().filePath
-  const base = (path != null ? baseName(path) : production.name.trim().replace(/[^\w-]+/g, '_')) || 'Untitled'
+  const base = (path != null ? baseName(path) : safeName(production.name, 'Untitled')) || 'Untitled'
   const dir = await autosaveDir()
   const sep = dir.includes('\\') ? '\\' : '/'
   const file = `${dir}${sep}${base}-${stamp(new Date())}.${PROJECT_EXT}`

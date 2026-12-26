@@ -35,6 +35,15 @@ test('an empty project has nothing to save', () => {
   assert.equal(unsaved(), false, 'New project')
 })
 
+test('names become file names in any language', () => {
+  const name = n => app.safeName(n, 'Untitled')
+  assert.equal(name(' Shot 1: Loop/Night '), 'Shot_1_Loop_Night')
+  assert.equal(name('東京タワー – Zürich'), '東京タワー_Zürich')
+  assert.equal(name('Zu\u0308rich'), 'Zürich')
+  assert.equal(name('  '), 'Untitled'); assert.equal(name('nul'), '_nul')
+  assert.equal([...name('😀'.repeat(3) + 'x'.repeat(200))].length, 80)
+})
+
 test('projects from the first versions still open', () => {
   const project = { ...app.defaultProject(), name: 'Old' }
   const p = app.parseProduction(JSON.stringify({ app: 'DCLScape', version: 1, project }))

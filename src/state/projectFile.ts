@@ -17,6 +17,7 @@
 import { flushDurableStorage } from '../lib/durableStorage'
 import { isTauri, nativeOpenPath, nativeSaveAs, readBytes, writeBytes } from '../lib/native'
 import { packProject, unpackProject } from '../lib/projectArchive'
+import { safeName } from '../lib/safeName'
 import { currentProduction, newProduction, openProduction, parseProduction, serializeProduction, signature } from './production'
 import { flushStore, getState, useStore, type Production } from './store'
 
@@ -50,7 +51,6 @@ const fileName = (path: string): string => path.split(/[\\/]/).pop() ?? path
 const isLegacy = (path: string): boolean => path.toLowerCase().endsWith('.json')
 /** the file name without .dclscape / .dclscape.json / .json / .dclpack */
 export const baseName = (path: string): string => fileName(path).replace(/(\.dclscape)?\.json$|\.dclscape$|\.dclpack$/i, '')
-const safeName = (name: string): string => name.trim().replace(/[^\w-]+/g, '_') || 'Untitled'
 const locked = (): boolean => { const ui = getState().ui; return ui.exporting || ui.recording }
 const status = (text: string): void => getState().setUI({ status: text })
 let busy = false
@@ -66,7 +66,7 @@ export async function saveProject(saveAs = false): Promise<boolean> {
     let path = getState().filePath
     if (isTauri()) {
       const legacy = path != null && isLegacy(path)
-      if (saveAs || path == null || legacy) path = await nativeSaveAs(blob, `${path != null ? baseName(path) : safeName(current.name)}.${PROJECT_EXT}`, PROJECT_FILTER)
+      if (saveAs || path == null || legacy) path = await nativeSaveAs(blob, `${path != null ? baseName(path) : safeName(current.name, 'Untitled')}.${PROJECT_EXT}`, PROJECT_FILTER)
       else await writeBytes(path, blob)
       useStore.setState({ savedSignature: signature(current), filePath: path })
       remember({ key: current.id, label: current.name, path })
@@ -74,7 +74,7 @@ export async function saveProject(saveAs = false): Promise<boolean> {
     } else {
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
-      a.download = `${safeName(current.name)}.${PROJECT_EXT}`
+      a.download = `${safeName(current.name, 'Untitled')}.${PROJECT_EXT}`
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 1000)
       useStore.setState({ savedSignature: signature(current) })
@@ -151,7 +151,7 @@ export async function saveCopy(): Promise<void> {
   try {
     const current = currentProduction()
     const path = getState().filePath
-    const out = await nativeSaveAs(new Blob([serializeProduction(current)], { type: 'application/json' }), `${path != null ? baseName(path) : safeName(current.name)} copy.${PROJECT_EXT}`, PROJECT_FILTER)
+    const out = await nativeSaveAs(new Blob([serializeProduction(current)], { type: 'application/json' }), `${path != null ? baseName(path) : safeName(current.name, 'Untitled')} copy.${PROJECT_EXT}`, PROJECT_FILTER)
     status(`Saved a copy: ${fileName(out)}`)
   } catch (e) {
     if ((e as Error)?.name !== 'AbortError') status(`Could not save a copy: ${(e as Error)?.message ?? String(e)}`)
@@ -166,7 +166,7 @@ export async function packageProject(): Promise<void> {
     const current = currentProduction()
     const path = getState().filePath
     status('Packaging project…')
-    const out = await nativeSaveAs(await packProject(current), `${path != null ? baseName(path) : safeName(current.name)}.${PACKAGE_EXT}`, { name: 'Packaged DCLScape project', extensions: [PACKAGE_EXT] })
+    const out = await nativeSaveAs(await packProject(current), `${path != null ? baseName(path) : safeName(current.name, 'Untitled')}.${PACKAGE_EXT}`, { name: 'Packaged DCLScape project', extensions: [PACKAGE_EXT] })
     status(`Packaged ${fileName(out)}`)
   } catch (e) {
     status((e as Error)?.name === 'AbortError' ? '' : `Could not package: ${(e as Error)?.message ?? String(e)}`)

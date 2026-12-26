@@ -340,7 +340,13 @@ fn hand_over(app: &tauri::AppHandle, path: String) {
   let _ = app.emit("open-project", path);
 }
 
-/// Keep the newest `keep` auto-saves of one project (files `prefix*ext` in `dir`).
+/// "2026-12-26_03-31-07", as auto-saves are dated (autosave.ts)
+fn is_stamp(s: &str) -> bool {
+  s.len() == 19 && s.bytes().zip(b"0000-00-00_00-00-00").all(|(c, like)| if *like == b'0' { c.is_ascii_digit() } else { c == *like })
+}
+
+/// Keep the newest `keep` auto-saves of one project: files `prefix<date>ext` in `dir`. The prefix alone isn't enough:
+/// "Chicago-" also begins the auto-saves of a project called "Chicago-night".
 #[tauri::command]
 fn prune_autosaves(dir: String, prefix: String, ext: String, keep: usize) -> Result<usize, String> {
   let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)
@@ -348,7 +354,7 @@ fn prune_autosaves(dir: String, prefix: String, ext: String, keep: usize) -> Res
     .filter_map(|e| e.ok())
     .filter(|e| {
       let n = e.file_name().to_string_lossy().to_string();
-      n.starts_with(&prefix) && n.ends_with(&ext)
+      n.strip_prefix(prefix.as_str()).and_then(|r| r.strip_suffix(ext.as_str())).is_some_and(is_stamp)
     })
     .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
     .collect();
@@ -416,6 +422,26 @@ pub fn run() {
 #[cfg(test)]
 mod part_tests {
   use super::*;
+  #[test]
+  fn old_autosaves_of_other_projects_stay() {
+    let d = std::env::temp_dir().join(format!("dcl_prune_test_{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let others = ["Chicago-night-2026-12-01_10-00-00.dclscape", "Chicago-2.dclscape", "Chicago-2026-12-01_10-00-00.dclpack", "Chicago.dclscape"];
+    for n in others { std::fs::write(d.join(n), b"x").unwrap(); }
+    for i in 0..5u64 {
+      let p = d.join(format!("Chicago-2026-12-0{}_10-00-00.dclscape", i + 2));
+      std::fs::write(&p, b"x").unwrap();
+      std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + i)).unwrap();
+    }
+    assert_eq!(prune_autosaves(d.to_string_lossy().into(), "Chicago-".into(), ".dclscape".into(), 2), Ok(3));
+    let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+    left.sort();
+    let mut want: Vec<String> = others.iter().map(|s| s.to_string()).chain(["Chicago-2026-12-05_10-00-00.dclscape".into(), "Chicago-2026-12-06_10-00-00.dclscape".into()]).collect();
+    want.sort();
+    assert_eq!(left, want);
+    let _ = std::fs::remove_dir_all(&d);
+  }
+
   #[test]
   fn free_space_is_read() {
     assert!(free_on(&std::env::temp_dir()).unwrap() > 1 << 20);
