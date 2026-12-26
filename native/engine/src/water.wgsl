@@ -7,7 +7,7 @@
 struct WaterU {
   // tan(hfov/2), tan(vfov/2), width, height
   tan: vec4<f32>,
-  // rows of view -> wave-anchor ENU (a fixed 0.1 degree cell)
+  // rows of view -> wave-anchor ENU (a fixed 0.1 degree cell); w: waveWind, waveTall, waveTurn (as WaterEffect.ts)
   v2e0: vec4<f32>,
   v2e1: vec4<f32>,
   v2e2: vec4<f32>,
@@ -134,6 +134,13 @@ var<private> WAVE_PH: array<f32, 24> = array<f32, 24>(0.00000, 4.43424, 5.34110,
 fn cell_hash(p: vec2<f32>) -> f32 {
   let q = bitcast<vec2<u32>>(vec2<i32>(floor(p + 0.5))) * vec2<u32>(1597334673u, 3812015801u);
   return f32((q.x ^ q.y) * 1597334673u) * 2.3283064e-10;
+}
+/// the way wave i runs (xy) and how much of it there is (z), as WaterEffect.ts
+fn wave_way(i: f32) -> vec3<f32> {
+  if (u.v2e2.w < 0.0) { return vec3<f32>(u.wind.xy, 1.0); }
+  let turn = 2.0 * PI_ / 18.0; let own = fract(i * 0.618); let q = u.v2e2.w / turn + own; let f = fract(q);
+  let a = (floor(q) + 0.5 - own) * turn;
+  return vec3<f32>(sin(a), cos(a), smoothstep(0.0, 0.3, f) * smoothstep(0.0, 0.3, 1.0 - f));
 }
 fn vnoise(p: vec2<f32>) -> f32 {
   let i = floor(p); let f = fract(p);
@@ -334,13 +341,14 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, gl: vec4<f3
     kindW = textureSampleLevel(water_map, smp, clamp(mu, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0) * (1.0 - smoothstep(1.0, 3.0, max(abs(mu.x - 0.5), abs(mu.y - 0.5)) * 2.0));
   }
   let ocean = u.cam_enu_m.w;
-  let windDir = u.wind.xy; let windSpeed = u.wind.z; let waveHeight = u.wind.w;
+  let windSpeed = u.wind.z; let waveHeight = u.wind.w;
   let time = u.cam_enu.w;
   let wRiver = kindW.g; let wStill = kindW.b; let wHarb = kindW.a;
   let wOpen = max(0.0, 1.0 - wRiver - wStill - wHarb);
   let lpMax = wRiver * 3.5 + wStill * 1.0 + wHarb * 5.0 + wOpen * mix(16.0, 60.0, ocean);
   let sigK = wRiver * 0.55 + wStill * 0.2 + wHarb * 0.6 + wOpen * mix(1.1, 1.0, ocean);
-  let lp = clamp(min(0.35 * windSpeed * windSpeed, lpMax), 0.5, 60.0) * mix(0.6, 1.0, min(waveHeight, 1.0)) * (1.0 + 0.25 * max(waveHeight - 1.0, 0.0));
+  let waveWind = u.v2e0.w; let waveTall = u.v2e1.w;
+  let lp = clamp(min(0.35 * waveWind * waveWind, lpMax), 0.5, 60.0) * mix(0.6, 1.0, min(waveTall, 1.0)) * (1.0 + 0.25 * max(waveTall - 1.0, 0.0));
   let sigma2 = (0.003 + 0.00512 * windSpeed) * waveHeight * waveHeight * sigK;
   let NW = 24;
   let amp = sqrt(2.0 * sigma2 / f32(NW));
@@ -356,9 +364,10 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, gl: vec4<f3
   var unresolved = 0.0;
   let sw = ocean * wOpen * min(waveHeight, 2.0);
   if (sw > 0.0) {
-    let sd = normalize(windDir + vec2<f32>(-windDir.y, windDir.x) * 0.45);
     for (var j = 0; j < 3; j++) {
       let fj = f32(j);
+      let way = wave_way(fj + 24.0);
+      let sd = normalize(way.xy + vec2<f32>(-way.y, way.x) * 0.45);
       let lambda = 140.0 * pow(0.68, fj);
       let k = 2.0 * PI_ / lambda;
       let w = sqrt(9.81 * k);
@@ -366,7 +375,7 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, gl: vec4<f3
       let d = vec2<f32>(sd.x * cos(ang) - sd.y * sin(ang), sd.x * sin(ang) + sd.y * cos(ang));
       let cd = dot(d, vh);
       let foot = foot0 * sqrt(cd * cd * invCos2 + 1.0 - cd * cd);
-      let vis = 1.0 - smoothstep(0.1, 0.2, foot / lambda);
+      let vis = (1.0 - smoothstep(0.1, 0.2, foot / lambda)) * way.z;
       let a = 0.045 * sw * (1.0 - 0.22 * fj);
       slope += d * a * cos(k * dot(d, pE.xy + warp * 0.3) - w * time + fj * 2.1) * vis;
       unresolved += a * a * 0.5 * (1.0 - vis);
@@ -381,11 +390,12 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, gl: vec4<f3
     let w = sqrt(9.81 * k);
     let spread = mix(0.8, 1.6, fi / f32(NW - 1));
     let ang = WAVE_ANG[i] * spread;
-    let d = vec2<f32>(windDir.x * cos(ang) - windDir.y * sin(ang), windDir.x * sin(ang) + windDir.y * cos(ang));
+    let way = wave_way(fi);
+    let d = vec2<f32>(way.x * cos(ang) - way.y * sin(ang), way.x * sin(ang) + way.y * cos(ang));
     let ph = WAVE_PH[i];
     let cd = dot(d, vh);
     let foot = foot0 * sqrt(cd * cd * invCos2 + 1.0 - cd * cd);
-    let vis = 1.0 - smoothstep(0.1, 0.2, foot / lambda);
+    let vis = (1.0 - smoothstep(0.1, 0.2, foot / lambda)) * way.z;
     let a = amp * gust * mix(0.6, 1.3, fract(fi * 0.618 + 0.3));
     chop += d * a * cos(k * dot(d, pw) - w * time + ph) * vis;
     drawn += a * a * 0.5 * vis;

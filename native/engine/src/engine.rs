@@ -139,6 +139,11 @@ pub struct WaterJob {
     pub wave_height: f64,
     pub wave_dir_deg: f64,
     pub reflect: f64,
+    /// the strongest wind (m/s) and the largest wave height of the shot, which set the waves' lengths (from an older app: this frame's)
+    pub wave_most: Option<[f64; 2]>,
+    /// the direction has keyframes
+    #[serde(default)]
+    pub turning: bool,
     /// direct sun irradiance (the app's scene units, before pre-exposure)
     pub sun_e: [f64; 3],
     /// how fast light is lost to the air (1/m)
@@ -1953,6 +1958,7 @@ fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame,
     let ce = pos - anchor;
     let tv = (lens.vfov * 0.5).tan();
     let dir = w.wave_dir_deg.to_radians();
+    let most = w.wave_most.unwrap_or([2.0 + w.wind * 14.0, w.wave_height.max(0.0)]);
     let c = &a.city;
     let (m2e, cam_m, rect) = if c.has_map {
         let r = |ei: DVec3| DVec3::new(ei.dot(rot[0]), ei.dot(rot[1]), ei.dot(rot[2]));
@@ -1965,9 +1971,9 @@ fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame,
     let shm = |k: usize| sh.map(|s| (s.view[k] * DMat4::from_translation(origin)).as_mat4().to_cols_array()).unwrap_or([0.0; 16]);
     crate::water::WaterU {
         tan: [(tv * width as f64 / height as f64) as f32, tv as f32, width as f32, height as f32],
-        v2e0: f4(row(e[0]), 0.0),
-        v2e1: f4(row(e[1]), 0.0),
-        v2e2: f4(row(e[2]), 0.0),
+        v2e0: f4(row(e[0]), most[0]),
+        v2e1: f4(row(e[1]), most[1]),
+        v2e2: f4(row(e[2]), if w.turning { dir.rem_euclid(std::f64::consts::TAU) } else { -1.0 }),
         cam_enu: f4(DVec3::new(e[0].dot(ce), e[1].dot(ce), e[2].dot(ce)), w.time),
         sun_view: f4(view_dir(a.sun.normalize_or_zero()), w.strength),
         sun_e: f4(DVec3::from(w.sun_e) * a.pre_exposure, w.reflect.max(0.0)),

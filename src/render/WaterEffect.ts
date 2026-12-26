@@ -184,6 +184,11 @@ uniform float time;
 uniform vec2 windDir;     // ENU, unit
 uniform float windSpeed;  // m/s at 10 m
 uniform float waveHeight; // user scale: 0 calm mirror, 1 natural for the wind, 3 rough
+// The waves' lengths follow these, which stay the same for the whole shot: the waves are placed from a point that can
+// be kilometres away, and out there the smallest change of length makes them race.
+uniform float waveWind;   // the strongest windSpeed of the shot
+uniform float waveTall;   // the largest waveHeight of the shot
+uniform float waveTurn;   // windDir as an angle (rad) when it has keyframes, else -1
 uniform float reflectK;   // user scale of the reflection (sky, scene and sun): 1 physical
 uniform float pxAngle;
 uniform float strength;
@@ -300,6 +305,16 @@ float vnoise(vec2 p) {
   float c = cellHash(i + vec2(0.0, 1.0));
   float d = cellHash(i + vec2(1.0, 1.0));
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 2.0 - 1.0;
+}
+
+// The way wave i runs (xy) and how much of it there is (z). A long wave can't be turned round: all of it would have to
+// swing about the point it is placed from. While the wind's direction has keyframes each wave dies down and comes back
+// 20 degrees on, some now and some a little later.
+vec3 waveWay(float i) {
+  if (waveTurn < 0.0) return vec3(windDir, 1.0);
+  float turn = 2.0 * PI_ / 18.0, own = fract(i * 0.618), q = waveTurn / turn + own, f = fract(q);
+  float a = (floor(q) + 0.5 - own) * turn;
+  return vec3(sin(a), cos(a), smoothstep(0.0, 0.3, f) * smoothstep(0.0, 0.3, 1.0 - f));
 }
 
 vec3 viewAt(vec2 uv, float d) {
@@ -632,7 +647,7 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth,
   float wOpen = max(0.0, 1.0 - wRiver - wStill - wHarb);
   float lpMax = wRiver * 3.5 + wStill * 1.0 + wHarb * 5.0 + wOpen * mix(16.0, 60.0, ocean);
   float sigK = wRiver * 0.55 + wStill * 0.2 + wHarb * 0.6 + wOpen * mix(1.1, 1.0, ocean);
-  float lp = clamp(min(0.35 * windSpeed * windSpeed, lpMax), 0.5, 60.0) * mix(0.6, 1.0, min(waveHeight, 1.0)) * (1.0 + 0.25 * max(waveHeight - 1.0, 0.0));
+  float lp = clamp(min(0.35 * waveWind * waveWind, lpMax), 0.5, 60.0) * mix(0.6, 1.0, min(waveTall, 1.0)) * (1.0 + 0.25 * max(waveTall - 1.0, 0.0));
   float sigma2 = (0.003 + 0.00512 * windSpeed) * waveHeight * waveHeight * sigK;
   const int NW = 24;
 // each wave's length factor, direction and phase: fixed numbers, because hashing them with
@@ -662,9 +677,10 @@ const float WAVE_PH[24] = float[24](0.00000, 4.43424, 5.34110, 3.76211, 4.17471,
   // angle to the local wind, under the wind sea
   float sw = ocean * wOpen * min(waveHeight, 2.0);
   if (sw > 0.0) {
-    vec2 sd = normalize(windDir + vec2(-windDir.y, windDir.x) * 0.45);
     for (int j = 0; j < 3; j++) {
       float fj = float(j);
+      vec3 way = waveWay(fj + 24.0);
+      vec2 sd = normalize(way.xy + vec2(-way.y, way.x) * 0.45);
       float lambda = 140.0 * pow(0.68, fj);
       float k = 2.0 * PI_ / lambda;
       float w = sqrt(9.81 * k);
@@ -672,7 +688,7 @@ const float WAVE_PH[24] = float[24](0.00000, 4.43424, 5.34110, 3.76211, 4.17471,
       vec2 d = vec2(sd.x * cos(ang) - sd.y * sin(ang), sd.x * sin(ang) + sd.y * cos(ang));
       float cd = dot(d, vh);
       float foot = foot0 * sqrt(cd * cd * invCos2 + 1.0 - cd * cd);
-      float vis = 1.0 - smoothstep(0.1, 0.2, foot / lambda);
+      float vis = (1.0 - smoothstep(0.1, 0.2, foot / lambda)) * way.z;
       float a = 0.045 * sw * (1.0 - 0.22 * fj);
       slope += d * a * cos(k * dot(d, pE.xy + warp * 0.3) - w * time + fj * 2.1) * vis;
       unresolved += a * a * 0.5 * (1.0 - vis);
@@ -688,13 +704,14 @@ const float WAVE_PH[24] = float[24](0.00000, 4.43424, 5.34110, 3.76211, 4.17471,
     // mostly downwind, short waves spread wider
     float spread = mix(0.8, 1.6, fi / float(NW - 1));
     float ang = WAVE_ANG[i] * spread;
-    vec2 d = vec2(windDir.x * cos(ang) - windDir.y * sin(ang), windDir.x * sin(ang) + windDir.y * cos(ang));
+    vec3 way = waveWay(fi);
+    vec2 d = vec2(way.x * cos(ang) - way.y * sin(ang), way.x * sin(ang) + way.y * cos(ang));
     float ph = WAVE_PH[i];
     // a wave is drawn only if it spans >= ~5 pixels along its direction of
     // travel; finer ones would alias
     float cd = dot(d, vh);
     float foot = foot0 * sqrt(cd * cd * invCos2 + 1.0 - cd * cd);
-    float vis = 1.0 - smoothstep(0.1, 0.2, foot / lambda);
+    float vis = (1.0 - smoothstep(0.1, 0.2, foot / lambda)) * way.z;
     float a = amp * gust * mix(0.6, 1.3, fract(fi * 0.618 + 0.3));
     chop += d * a * cos(k * dot(d, pw) - w * time + ph) * vis;
     drawn += a * a * 0.5 * vis;
@@ -839,6 +856,9 @@ export class WaterEffect extends Effect {
         ['windDir', new Uniform(new Vector2(1, 0))],
         ['windSpeed', new Uniform(5)],
         ['waveHeight', new Uniform(1)],
+        ['waveWind', new Uniform(5)],
+        ['waveTall', new Uniform(1)],
+        ['waveTurn', new Uniform(-1)],
         ['reflectK', new Uniform(1)],
         ['pxAngle', new Uniform(0.001)],
         ['strength', new Uniform(1)],
@@ -892,6 +912,8 @@ export class WaterEffect extends Effect {
     /** reflected rays per pixel of water: few show as repeated outlines, many cost time */
     rays?: number
     waveHeight: number; waveDirDeg: number; reflect?: number
+    /** the strongest wind and largest wave height of the whole shot, and whether the direction has keyframes */
+    windMost: number; waveMost: number; turning: boolean
     /** building glass: view-space normals and reflectivity (0 off) */
     normalBuffer?: Texture | null; glass?: number
     /** the window model's glass on screen (src/glass/glassMarks.ts), and whether to show it */
@@ -946,6 +968,9 @@ export class WaterEffect extends Effect {
     this.u<Vector2>('windDir').set(Math.sin(dir), Math.cos(dir))
     this.set('windSpeed', 2 + o.wind * 14)
     this.set('waveHeight', Math.max(0, o.waveHeight))
+    this.set('waveWind', 2 + o.windMost * 14)
+    this.set('waveTall', Math.max(0, o.waveMost))
+    this.set('waveTurn', o.turning ? ((dir % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) : -1)
     this.set('reflectK', Math.max(0, o.reflect ?? 1))
     this.set('normalBuffer', o.normalBuffer ?? null)
     this.set('glassK', o.normalBuffer != null ? Math.max(0, o.glass ?? 1) : 0)

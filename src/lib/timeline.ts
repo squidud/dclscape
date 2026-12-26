@@ -367,6 +367,9 @@ export function integratedTime(tracks: Tracks, id: string, t: number, base: numb
   return c.at(tracks, { [id]: base }, t)
 }
 
+/** The most a setting has in the whole shot. */
+export const peak = (tracks: Tracks, id: string, now: number): number => (tracks[id]?.length > 0 ? Math.max(...tracks[id].map(k => inRange(id, k.v))) : now)
+
 /** A value kept within its setting's range. Not angles, which turn on, nor the time of day: a night runs past midnight. */
 export function inRange(id: string, v: number): number {
   const d = PARAM_MAP[id]

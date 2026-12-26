@@ -34,7 +34,7 @@ import { getLens, hexToRgb, lensCa, lensDistortion } from '../lib/lenses'
 import { packedLook } from '../lib/looks'
 import { CURVE_INDEX, LOG_FORMATS, rec709To, whiteBalanceGains } from '../lib/color'
 import { distanceMeters, ecefToGeo, enu } from '../lib/geo'
-import { Odometer, integratedTime } from '../lib/timeline'
+import { Odometer, integratedTime, peak } from '../lib/timeline'
 import { stableGround } from '../lib/stableGround'
 import { boot } from '../lib/boot'
 import { buildFirst } from './buildFirst'
@@ -341,6 +341,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       water.sync({
         camera, height: Math.max(1, gl.domElement.height), mask: waterMask.target.texture, wind: v.wind ?? 0.3,
         time: integratedTime(project.tracks, 'waveSpeed', t, v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1,
+        windMost: peak(project.tracks, 'wind', v.wind ?? 0.3), waveMost: peak(project.tracks, 'waveHeight', v.waveHeight ?? 1), turning: (project.tracks.waveDir?.length ?? 0) > 1,
         strength: (project.liveWater ?? true) && np != null ? 1 : 0, rays: runtime.exportMode && runtime.exportSubframes <= 1 ? 32 : previewMode === 'fast' ? 10 : 16,
         normalBuffer: debugView ? null : np?.renderTarget.texture ?? null, glass: v.glassReflect ?? 1,
         air: airLoss(v, ecefToGeo(camera.position).alt, clouds != null), glassMix: [v.glassGlint ?? 1, v.glassMirror ?? 1, v.glassFar ?? 1], glassMap: glassMarks?.coming === true ? { map: glassMarks.target.texture, sky: glassMarks.city.target.texture, toView: glassMarks.toView, reach: glassMarks.reach, gain: (1 - 0.7 * (v.fog ?? 0)) * (1 - 0.5 * (v.rain ?? 0)) * (1 - 0.35 * cov * cov) } : null, glassShow: getSettings().glassModelShow && !runtime.exportMode,
