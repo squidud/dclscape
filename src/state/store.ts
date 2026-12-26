@@ -295,6 +295,10 @@ interface Store {
 
 const MAX_HISTORY = 120
 
+/** choosing what is already chosen is nothing to undo */
+const same = (a: Project, b: Project): boolean =>
+  (Object.keys(b) as (keyof Project)[]).every(k => a[k] === b[k] || JSON.stringify(a[k]) === JSON.stringify(b[k]))
+
 // A gesture is one undo step: its first change records history, the rest update
 // in place. It lasts until the pointer is let go (dragging a slider), the key is
 // (holding an arrow key), or the field is left (typing, picking a colour).
@@ -323,7 +327,7 @@ export const useStore = create<Store>()(
     (set, get) => {
       const commit = (next: Project, history = true): void => {
         const { project, past } = get()
-        if (history && gesture === 'taken') history = false
+        if (history && (gesture === 'taken' || same(project, next))) history = false
         else if (history && gesture === 'open') gesture = 'taken'
         if (history) set({ project: next, past: [...past.slice(-MAX_HISTORY), project], future: [] })
         else set({ project: next })

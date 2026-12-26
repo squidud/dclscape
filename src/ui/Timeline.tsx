@@ -146,7 +146,7 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
     }
     return out
   })
-  const setTrack = (fn: (k: Keyframe[]) => Keyframe[], undo = false): void => getState().set(p => ({ tracks: { ...p.tracks, [param]: fn(p.tracks[param] ?? []) } }), undo)
+  const setTrack = (fn: (k: Keyframe[]) => Keyframe[]): void => getState().set(p => ({ tracks: { ...p.tracks, [param]: fn(p.tracks[param] ?? []) } }))
   const dragCurve = (e: React.PointerEvent, h: (typeof handles)[number]): void => {
     e.stopPropagation()
     if (e.button !== 0) return
@@ -155,7 +155,7 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
     const move = (ev: PointerEvent): void => {
       const dx = ev.clientX - sx, dy = ev.clientY - sy
       if (!started && Math.hypot(dx, dy) < 2) return
-      if (!started) { started = true; frozen.current = { lo, hi }; getState().set(() => ({}), true) }
+      if (!started) { started = true; frozen.current = { lo, hi }; beginGesture() }
       const px = h.hx + (ev.shiftKey ? 0 : dx), py = h.hy + dy
       const to: [number, number] = [(tFromX(px) - h.k.t) / h.dt, hi - py / height * (hi - lo) - h.k.v]
       setTrack(ks => dragHandle(ks, h.k.id, h.side, to, angle, ev.altKey))
@@ -196,7 +196,7 @@ const CurveView: FC<{ param: string; width: number; height: number; x: (t: numbe
       {handles.map(h => (
         <g key={h.k.id + h.side} className={`chandle${h.k.corner === true ? ' corner' : ''}`}>
           <line x1={x(h.k.t)} y1={y(h.k.v)} x2={h.hx} y2={h.hy} />
-          <circle cx={h.hx} cy={h.hy} r={9} className="hit" onPointerDown={e => dragCurve(e, h)} onDoubleClick={() => setTrack(ks => joinHandles(ks, h.k.id, h.side), true)}>
+          <circle cx={h.hx} cy={h.hy} r={9} className="hit" onPointerDown={e => dragCurve(e, h)} onDoubleClick={() => setTrack(ks => joinHandles(ks, h.k.id, h.side))}>
             <title>{`Drag to shape the curve (Shift: up and down only, Alt: turn this side alone)${h.k.corner === true ? ' · double-click: both sides in line again' : ''}`}</title>
           </circle>
           <circle cx={h.hx} cy={h.hy} r={3.5} className="dot" />

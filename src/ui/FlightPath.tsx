@@ -18,7 +18,7 @@ import { cityNet } from '../render/CityLights'
 import { groundAlt } from '../render/terrain'
 import type { Network } from '../sim/ground'
 import { runtime } from '../state/runtime'
-import { getState, useStore, type Project } from '../state/store'
+import { beginGesture, getState, useStore, type Project } from '../state/store'
 
 // Smallest span the auto-framing shows, so the map around a short move stays readable.
 const MIN_SPAN = 160
@@ -353,13 +353,13 @@ export const FlightPath: FC = () => {
     return true
   }
   const selectedNow = (): CamKey[] => { const sel = new Set(st().ui.selectedKeys); return camKeys.filter(k => k.refs.some(r => sel.has(r))) }
-  /** apply `fn` to the tracks: the first call of a drag takes an undo snapshot, later ones don't */
+  /** apply `fn` to the tracks, one undo step for the whole drag */
   const beginEdit = (): ((fn: (t: Tracks, p: Project) => Tracks) => void) => {
     let first = true
     return fn => {
       const s = st()
-      if (first) { s.set(() => ({}), true); first = false; setDragging(true); setView(viewRef.current); setFollow(false) }
-      s.set(p => ({ tracks: fn({ ...p.tracks }, p) }), false)
+      if (first) { beginGesture(); first = false; setDragging(true); setView(viewRef.current); setFollow(false) }
+      s.set(p => ({ tracks: fn({ ...p.tracks }, p) }))
     }
   }
   const writeCam = (k: CamKey, entries: [string, number][]): void => {
@@ -540,9 +540,9 @@ export const FlightPath: FC = () => {
     track(ev => {
       const g = offsetGeo(lon0, lat0, (ev.clientX - sx) / s0, -(ev.clientY - sy) / s0)
       const cur = st()
-      if (first) { cur.set(() => ({}), true); first = false; setView(viewRef.current) }
-      if (keyed) cur.set(p => ({ tracks: { ...p.tracks, tLon: writeAt(p.tracks, 'tLon', t, g.lon, eps), tLat: writeAt(p.tracks, 'tLat', t, g.lat, eps) } }), false)
-      else cur.set(p => ({ values: { ...p.values, tLon: g.lon, tLat: g.lat } }), false)
+      if (first) { beginGesture(); first = false; setView(viewRef.current) }
+      if (keyed) cur.set(p => ({ tracks: { ...p.tracks, tLon: writeAt(p.tracks, 'tLon', t, g.lon, eps), tLat: writeAt(p.tracks, 'tLat', t, g.lat, eps) } }))
+      else cur.set(p => ({ values: { ...p.values, tLon: g.lon, tLat: g.lat } }))
     })
   }
 

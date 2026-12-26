@@ -76,7 +76,7 @@ export const Slider: FC<{
   /** its name, where no row around it says it */
   label?: string
 }> = ({ value, min, max, step = 0.01, onChange, format, log = false, disabled = false, fine, reset, parse, label }) => {
-  const toPos = (v: number): number => (log ? Math.log(v / min) / Math.log(max / min) : (v - min) / (max - min))
+  const toPos = (v: number): number => (max <= min ? 0 : log ? Math.log(v / min) / Math.log(max / min) : (v - min) / (max - min))
   const fromPos = (p: number): number => (log ? min * Math.pow(max / min, p) : min + p * (max - min))
   const pos = Math.max(0, Math.min(1, toPos(value)))
   const drag = useRef<{ x: number; value: number } | null>(null)

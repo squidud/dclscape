@@ -18,6 +18,12 @@ test('a drag, a held key and a field being typed in are one undo step each', asy
 
 test('a gesture that changes nothing leaves no undo step', async () => assert.equal(await steps(() => { app.beginGesture(); return end('pointerup') }), 0))
 
+test('choosing what is already chosen leaves no undo step and keeps what can be redone', async () => {
+  s().set(() => ({ grain: 1.1 })); s().undo()
+  assert.equal(await steps(() => { const p = s().project; s().set(() => ({ fps: p.fps, shakeMix: { ...p.shakeMix } })); s().setValue('focal', p.values.focal) }), 0)
+  s().redo(); assert.equal(s().project.grain, 1.1)
+})
+
 test('the end of an earlier gesture does not cut a new one short', async () => {
   assert.equal(await steps(async () => { app.beginGesture('focusout'); app.beginGesture(); await end('focusout'); for (const tint of [.1, .2, .3]) s().set(() => ({ tint })); await end('pointerup') }), 1)
 })
