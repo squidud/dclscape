@@ -277,7 +277,7 @@ export const LocationsTab: FC = () => {
   )
   const strip = (title: string, places: Place[], extra?: ReactNode): ReactNode => places.length > 0 && (
     <section className="strip">
-      <h4 className="loc-h">{title}<span className="spacer" />{extra}</h4>
+      <h4 className="loc-h"><span title={title}>{title}</span>{extra}</h4>
       <div className="strip-row" onWheel={e => { if (e.deltaY !== 0 && e.shiftKey) e.currentTarget.scrollLeft += e.deltaY }}>
         {places.map(p => (
           <button key={key(p)} className="mini" onClick={() => go(p)} {...over(p)}><Pic place={p} className="mini-pic" /><span>{p.name}</span></button>
@@ -328,7 +328,7 @@ export const LocationsTab: FC = () => {
         {strip('Recent', recent, <button className="link" onClick={() => setRecent(clearRecent())}>Clear</button>)}
         {strip(`Near ${current}`, nearby)}
         {around?.of !== `${lon},${lat}` && ( // the same height, so the list below stays where it is
-          <section className="strip" aria-hidden="true"><h4 className="loc-h">Near {current}</h4><div className="strip-row">{[0, 1, 2].map(i => <span key={i} className="mini"><span className="pic mini-pic" /><span>&nbsp;</span></span>)}</div></section>
+          <section className="strip" aria-hidden="true"><h4 className="loc-h"><span>Near {current}</span></h4><div className="strip-row">{[0, 1, 2].map(i => <span key={i} className="mini"><span className="pic mini-pic" /><span>&nbsp;</span></span>)}</div></section>
         )}
         <div className="chips themes">
           {THEMES.map(t => <button key={t.id} className={theme === t.id ? 'on' : ''} onClick={() => setTheme(t.id)}>{t.label}</button>)}
