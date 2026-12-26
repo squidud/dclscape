@@ -10,8 +10,8 @@ import { mirrorDurableStorage, restoreDurableStorage } from './lib/durableStorag
 // restore the desktop app's saved state before the store reads localStorage
 void restoreDurableStorage().then(async () => {
   mirrorDurableStorage()
-  const { default: App } = await import('./App')
-  createRoot(document.getElementById('root')!).render(<App />)
+  const [{ default: App }, { Safe }] = await Promise.all([import('./App'), import('./ui/Safe')])
+  createRoot(document.getElementById('root')!).render(<Safe><App /></Safe>)
   // (Viewport.tsx ends it with its first picture; this is for when none comes)
   const late = (): void => { if (boot.state === 'building' && performance.now() < 60000) setTimeout(late, 1000); else endBoot() }
   setTimeout(late, 15000)

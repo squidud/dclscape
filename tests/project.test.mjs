@@ -42,3 +42,35 @@ test('a package opens again; a cut or changed one is refused', async () => {
   await assert.rejects(app.unpackProject(new Blob([blob, 'more'])))
   await assert.rejects(app.unpackProject(new Blob(['DCLPACK'])))
 })
+
+const open1 = damage => {
+  const p = JSON.parse(JSON.stringify({ ...app.defaultProject(), year: 2031, tracks: { alt: [{ id: 'a', t: 0, v: 100, interp: 'smooth' }, { id: 'b', t: 3, v: 200, interp: 'bezier', ho: [.3, 5] }], focal: [{ id: 'c', t: 1, v: 35, interp: 'hold' }] },
+    annotations: [{ id: 'n', kind: 'label', text: 'Hi', sub: '', style: 'tag', lon: 1, lat: 2, alt: 3, t0: 1, t1: null, fade: 0 }], placedLife: [{ id: 1, kind: 'birds', type: 'gull', lon: 1, lat: 2, groundAlt: 3, height: 30, heading: 0, t0: 0 }],
+    customLenses: [{ ...app.LENS_PRESETS[3], id: 'mine', name: 'Mine' }], exportSettings: { format: 'mp4', start: 0, end: 4, motionSamples: 8, waitForTiles: true, tileQuality: 3, warmup: 2 }, outlineLook: { color: '#ff0000' } }))
+  const whole = structuredClone(p); damage(p)
+  let hurt = 0
+  const out = app.parseProduction(JSON.stringify({ app: 'DCLScape', version: 2, production: { id: 'p', name: 'P', active: 's', shots: [{ id: 's', time: 0, project: p }] } }), () => hurt++).shots[0].project
+  return { out, whole, hurt }
+}
+
+test('a sound project is left as it is', () => { const { out, whole, hurt } = open1(() => {}); assert.deepEqual(out, whole); assert.equal(hurt, 0) })
+
+test('one damaged part is reset or left out, the rest stays', () => {
+  const D = app.defaultProject(), damage = {
+    tint: [p => { p.tint = null }, D.tint], duration: [p => { p.duration = 0 }, D.duration], cloudType: [p => { p.cloudType = 'custard' }, D.cloudType], shakeMix: [p => { p.shakeMix = [] }, D.shakeMix],
+    afPoint: [p => { p.afPoint = [0] }, D.afPoint], customLenses: [p => { p.customLenses = [null] }, []], annotations: [p => { p.annotations[0].lon = null }, []], placedLife: [p => { p.placedLife = {} }, []],
+    exportSettings: [p => { p.exportSettings.end = 'late' }, undefined], outlineLook: [p => { p.outlineLook.width = 'wide' }, { color: '#ff0000' }],
+    values: [p => { p.values.focal = null }, D.values], tracks: [p => { p.tracks.focal = 7 }, undefined],
+  }
+  for (const [part, [hit, want]] of Object.entries(damage)) {
+    const { out, whole, hurt } = open1(hit)
+    assert.equal(hurt, 1, part)
+    if (part !== 'tracks') assert.deepEqual(out[part], want, part); else assert.deepEqual(out.tracks, { alt: whole.tracks.alt })
+    for (const k in whole) if (k !== part) assert.deepEqual(out[k], whole[k], `${k} after ${part}`)
+  }
+})
+
+test('damaged keyframes are left out one by one, and the others put in order', () => {
+  const { out, hurt } = open1(p => { p.tracks.alt = [{ id: 'z', t: 4, v: 1, interp: 'swoosh' }, null, { id: 'y', t: null, v: 3, interp: 'smooth' }, { id: 'x', t: 1, v: 2, interp: 'smooth' }, { id: 'x', t: 2, v: 2, interp: 'smooth' }] })
+  assert.deepEqual(out.tracks.alt, [{ id: 'x', t: 1, v: 2, interp: 'smooth' }, { id: 'z', t: 4, v: 1, interp: 'smooth' }]); assert.equal(hurt, 4)
+})

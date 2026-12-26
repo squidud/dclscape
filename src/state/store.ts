@@ -43,6 +43,7 @@ import type { ExportOptions } from '../render/exporter'
 import type { PlacedLife } from '../sim/traffic'
 import type { Annotation, OutlineLook } from '../render/annotations'
 import { getSettings } from './settings'
+import { sound } from './sound'
 
 export type SourceType = 'google' | 'ion' | 'url'
 export type ExposureMode = 'auto' | 'aperture' | 'shutter' | 'manual'
@@ -459,7 +460,7 @@ export const useStore = create<Store>()(
           commit({ ...p, tracks: fresh }, history)
         },
         loadProject: proj => {
-          commit({ ...defaultProject(), ...proj, values: { ...DEFAULT_VALUES, ...proj.values } })
+          commit(sound(proj, defaultProject()))
         },
       }
     },
@@ -477,11 +478,13 @@ export const useStore = create<Store>()(
         const recovery = persisted as { project?: Partial<Project>; production?: Production; savedSignature?: string; filePath?: string | null; playhead?: number } | undefined
         const p = recovery?.project
         if (p == null) return current
-        const project = { ...defaultProject(), ...p, values: { ...DEFAULT_VALUES, ...p.values } }
+        const project = sound(p, defaultProject())
         if (p.rigId == null && p.shakeId != null) project.rigId = LEGACY_SHAKE_TO_RIG[p.shakeId] ?? 'gimbal-pro'
         project.source = mapSource(project.source)
+        const kept = recovery?.production
+        const production = kept != null && Array.isArray(kept.shots) && kept.shots.every(s => s?.project?.source != null) && kept.shots.some(s => s.id === kept.active) ? kept : null
         return {
-          ...current, project, production: recovery?.production ?? null, savedSignature: recovery?.savedSignature ?? null, filePath: recovery?.filePath ?? null,
+          ...current, project, production, savedSignature: recovery?.savedSignature ?? null, filePath: recovery?.filePath ?? null,
           ui: { ...current.ui, time: Math.min(project.duration, recovery?.playhead ?? 0) },
         }
       },

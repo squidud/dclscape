@@ -1,5 +1,6 @@
 import { runtime } from './runtime'
 import { defaultProject, getState, mapSource, useStore, type Production, type Project, type ShotEntry } from './store'
+import { sound } from './sound'
 
 const newId = (): string => crypto.randomUUID()
 
@@ -22,12 +23,12 @@ function activate(production: Production, savedSignature = getState().savedSigna
   if (state.ui.exporting || state.ui.recording) return
   const shot = production.shots.find(s => s.id === production.active)
   if (shot == null) throw new Error('The selected shot is missing')
-  const defaults = defaultProject()
-  const source = mapSource({ ...defaults.source, ...shot.project.source, googleKey: state.project.source.googleKey, ionToken: state.project.source.ionToken })
+  const project = sound(shot.project, defaultProject())
+  const source = mapSource({ ...project.source, googleKey: state.project.source.googleKey, ionToken: state.project.source.ionToken })
   useStore.setState({
-    production, savedSignature, project: { ...defaults, ...shot.project, source, values: { ...defaults.values, ...shot.project.values } },
+    production, savedSignature, project: { ...project, source },
     past: [], future: [],
-    ui: { ...state.ui, time: Math.min(shot.time, shot.project.duration), playing: false, selectedKeys: [], selectedParam: null, focusPick: false, placeLife: null, placeLifeId: null, lifeFocus: null },
+    ui: { ...state.ui, time: Math.min(shot.time, project.duration), playing: false, selectedKeys: [], selectedParam: null, focusPick: false, placeLife: null, placeLifeId: null, lifeFocus: null },
   })
   runtime.forceApply = true
 }
@@ -92,11 +93,12 @@ export function signature(production: Production): string {
   return `${text.length}:${hash}`
 }
 
-export function parseProduction(text: string): Production {
+/** `bad` is called for each damaged part, which gets its default instead */
+export function parseProduction(text: string, bad?: () => void): Production {
   const data = JSON.parse(text) as { app?: string; version?: number; production?: Production; project?: Project }
   if (data.app !== 'DCLScape') throw new Error('Choose a DCLScape project file')
   if (data.version === 1 && data.project != null) {
-    const shot = { id: newId(), time: 0, project: data.project }
+    const shot = { id: newId(), time: 0, project: sound(data.project, defaultProject(), bad) }
     return { id: newId(), name: shot.project.name, active: shot.id, shots: [shot] }
   }
   const production = data.production
@@ -104,5 +106,5 @@ export function parseProduction(text: string): Production {
       !Array.isArray(production.shots) || production.shots.some(s => typeof s?.id !== 'string' || typeof s.project?.name !== 'string' || !s.project.source || !Number.isFinite(s.time)) ||
       new Set(production.shots.map(s => s.id)).size !== production.shots.length ||
       !production.shots.some(s => s.id === production.active)) throw new Error('This DCLScape project is incomplete or uses an unsupported version')
-  return production
+  return { ...production, shots: production.shots.map(s => ({ ...s, project: sound(s.project, defaultProject(), bad) })) }
 }

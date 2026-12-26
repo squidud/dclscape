@@ -22,9 +22,11 @@ import { runtime } from './state/runtime'
 import { jumpToKey, keyCameraPose } from './ui/RightPanel'
 import { Onboarding, onboardingKey } from './ui/Onboarding'
 import { Tutorial } from './ui/Tutorial'
+import { Safe } from './ui/Safe'
 
 // made once, so that they aren't redrawn whenever the window's own layout changes (dragging a panel's edge)
-const LEFT = <LeftPanel />, RIGHT = <RightPanel />, TOOLS = <ViewportToolbar />, VIEW = <Viewport><Hud /><CoverageNotice /></Viewport>, TIMELINE = <Timeline />
+const LEFT = <Safe name="This panel"><LeftPanel /></Safe>, RIGHT = <Safe name="This panel"><RightPanel /></Safe>, TOOLS = <Safe name="The toolbar"><ViewportToolbar /></Safe>
+const VIEW = <Safe name="The view"><Viewport><Safe name="The overlay"><Hud /><CoverageNotice /></Safe></Viewport></Safe>, TIMELINE = <Safe name="The timeline"><Timeline /></Safe>
 
 const App: FC = () => {
   const lensEditor = useStore(s => s.ui.lensEditor)
@@ -166,9 +168,9 @@ const App: FC = () => {
         <Splitter axis="x" sign={-1} value={sizes.right} onChange={v => setSizes({ right: v })} onReset={() => setSizes({ right: DEFAULT_SIZES.right })} />
         <div className="pane" style={{ width: sizes.right }}>{RIGHT}</div>
       </div>
-      {lensEditor && <LensEditor />}
-      {cameraLibrary && <CameraLibrary />}
-      {exportOpen && <ExportDialog />}
+      {lensEditor && <Safe name="The lens library" onClose={() => getState().setUI({ lensEditor: false })}><LensEditor /></Safe>}
+      {cameraLibrary && <Safe name="The camera library" onClose={() => getState().setUI({ cameraLibrary: false })}><CameraLibrary /></Safe>}
+      {exportOpen && <Safe name="The export window" onClose={() => getState().setUI({ exportOpen: false })}><ExportDialog /></Safe>}
       {tourOpen && <Onboarding onClose={closeTour} onTutorial={startTutorial} />}
       {tutorialOpen && <Tutorial onClose={() => setTutorialOpen(false)} />}
       <UpdateNotice />

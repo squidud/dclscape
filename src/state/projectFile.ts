@@ -106,25 +106,30 @@ export async function confirmDiscard(doing: string): Promise<boolean> {
   return confirm(`“${name}” has unsaved changes. Discard them and go on ${doing}?`)
 }
 
-function adopt(next: Production, path: string | null, label: string): void {
+/** `hurt`: how many damaged parts of it had to be put back to their defaults */
+function adopt({ next, hurt }: Read, path: string | null, label: string): void {
   openProduction(next, signature(next), path)
   remember(path != null ? { key: next.id, label: next.name, path } : { key: next.id, label: next.name, text: serializeProduction(next) })
   const scan = next.shots.some(s => (s.project.source as { splat?: unknown }).splat != null)
-  status(`Opened ${label}${scan ? '. Its 3D scan is not shown: DCLScape no longer supports scans' : ''}`)
+  status(`Opened ${label}${hurt > 0 ? `. ${hurt} damaged ${hurt === 1 ? 'part was' : 'parts were'} left out or reset` : scan ? '. Its 3D scan is not shown: DCLScape no longer supports scans' : ''}`)
 }
 
 /** a packaged project: starts with the archive's magic, whatever its extension */
 const isPackage = (bytes: Uint8Array): boolean => new TextDecoder().decode(bytes.subarray(0, 8)) === 'DCLPACK1'
 
-async function parseFile(bytes: Uint8Array): Promise<Production> {
-  return isPackage(bytes) ? unpackProject(new Blob([bytes as BlobPart])) : parseProduction(new TextDecoder().decode(bytes))
+interface Read { next: Production; hurt: number }
+async function read(file: Uint8Array | string): Promise<Read> {
+  let hurt = 0
+  const bad = (): void => { hurt++ }
+  const next = typeof file === 'string' ? parseProduction(file, bad) : isPackage(file) ? await unpackProject(new Blob([file as BlobPart]), bad) : parseProduction(new TextDecoder().decode(file), bad)
+  return { next, hurt }
 }
 
 /** Open a project file from disk (by path in the desktop app). */
 export async function openProjectPath(path: string): Promise<void> {
   try {
     const bytes = await readBytes(path)
-    const next = await parseFile(bytes)
+    const next = await read(bytes)
     // a package opens as a copy: Save must not overwrite the package with a plain project
     adopt(next, isPackage(bytes) ? null : path, fileName(path))
   } catch (e) {
@@ -205,7 +210,7 @@ export async function openProject(): Promise<void> {
   input.onchange = () => {
     const f = input.files?.[0]
     if (f == null) return
-    void f.arrayBuffer().then(b => parseFile(new Uint8Array(b))).then(next => adopt(next, null, f.name), (e: Error) => status(`Could not open: ${e.message}`))
+    void f.arrayBuffer().then(b => read(new Uint8Array(b))).then(next => adopt(next, null, f.name), (e: Error) => status(`Could not open: ${e.message}`))
   }
   input.click()
 }
@@ -215,7 +220,7 @@ export async function openRecent(entry: RecentProject): Promise<void> {
   if (busy || locked() || !(await confirmDiscard('opening another project'))) return
   if (entry.path != null) { await openProjectPath(entry.path); return }
   if (entry.text != null) {
-    try { adopt(parseProduction(entry.text), null, entry.label) } catch (e) { status(`Could not open: ${(e as Error).message}`) }
+    try { adopt(await read(entry.text), null, entry.label) } catch (e) { status(`Could not open: ${(e as Error).message}`) }
   }
 }
 

@@ -48,14 +48,15 @@ export async function packProject(production: Production): Promise<Blob> {
   return new Blob([header, manifest, ...chunks], { type: 'application/octet-stream' })
 }
 
-export async function unpackProject(file: Blob): Promise<Production> {
+/** `bad`: see parseProduction */
+export async function unpackProject(file: Blob, bad?: () => void): Promise<Production> {
   const header = await file.slice(0, 12).arrayBuffer()
   const decode = new TextDecoder()
   if (header.byteLength !== 12 || decode.decode(header.slice(0, 8)) !== magic) throw new Error('Invalid DCLScape archive')
   const length = new DataView(header).getUint32(8, true)
   if (length === 0 || length > maxManifest || length > file.size - 12) throw new Error('Invalid archive manifest length')
   const manifest = JSON.parse(await file.slice(12, 12 + length).text()) as Manifest
-  const production = parseProduction(manifest.document)
+  const production = parseProduction(manifest.document, bad)
   let offset = 12 + length
   if (!Array.isArray(manifest.assets)) throw new Error('Invalid archive asset table')
   for (const { size } of manifest.assets) {
