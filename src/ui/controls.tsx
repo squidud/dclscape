@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronLeft, ChevronRight, Diamond, X } from 'lucide-react'
 import { useRef, useState, type FC, type ReactNode } from 'react'
-import { DEFAULT_VALUES, beginGesture, getState, useStore } from '../state/store'
+import { DEFAULT_VALUES, beginGesture, getState, oneStep, useStore } from '../state/store'
 import { openLink } from '../lib/native'
 import { PARAM_MAP, evaluateTrack } from '../lib/timeline'
 
@@ -73,7 +73,9 @@ export const Slider: FC<{
   parse?: (text: string) => number | null
   /** double-click sets this value (the control's default) */
   reset?: number
-}> = ({ value, min, max, step = 0.01, onChange, format, log = false, disabled = false, fine, reset, parse }) => {
+  /** its name, where no row around it says it */
+  label?: string
+}> = ({ value, min, max, step = 0.01, onChange, format, log = false, disabled = false, fine, reset, parse, label }) => {
   const toPos = (v: number): number => (log ? Math.log(v / min) / Math.log(max / min) : (v - min) / (max - min))
   const fromPos = (p: number): number => (log ? min * Math.pow(max / min, p) : min + p * (max - min))
   const pos = Math.max(0, Math.min(1, toPos(value)))
@@ -82,19 +84,25 @@ export const Slider: FC<{
   const [editing, setEditing] = useState(false)
   const cancelled = useRef(false)
   const shownText = format != null ? format(value) : value.toFixed(step >= 1 ? 0 : step >= 0.1 ? 1 : 2)
+  /** a value set in one go: typed, or back to its default */
+  const settle = (v: number): void => oneStep(() => onChange(Math.min(max, Math.max(min, v))))
   const commitTyped = (text: string): void => {
     setEditing(false)
     if (cancelled.current) { cancelled.current = false; return }
     const v = typedValue(text, min, max, format)
     if (v == null || !Number.isFinite(v)) return
-    beginGesture()
-    onChange(Math.min(max, Math.max(min, v)))
+    settle(v)
   }
   const apply = (v: number): void => onChange(Math.min(max, Math.max(min, step > 0 ? Math.round(v / step) * step : v)))
+  /** one press of an arrow key: a step that shows (the browser's own is a hair of the bar, less than one `step` of most) */
+  const nudge = (sign: number, times: number): void => {
+    const one = fine != null ? step : log ? Math.max(step, value * 0.01) : Math.max(step, Math.round((max - min) / 200 / step) * step)
+    apply(value + sign * times * one)
+  }
   return (
     <div className={fine != null ? 'slider angle' : 'slider'} title={reset != null && !disabled ? 'Double-click to reset' : undefined}>
       <input
-        type="range" disabled={disabled} min={0} max={1} step={0.0005} value={pos} style={{ '--p': `${(pos * 100).toFixed(2)}%` } as React.CSSProperties}
+        type="range" aria-label={label} aria-valuetext={shownText} disabled={disabled} min={0} max={1} step={0.0005} value={pos} style={{ '--p': `${(pos * 100).toFixed(2)}%` } as React.CSSProperties}
         onChange={e => apply(fromPos(parseFloat(e.target.value)))}
         onPointerDown={e => {
           beginGesture()
@@ -113,14 +121,14 @@ export const Slider: FC<{
         }}
         onLostPointerCapture={() => { drag.current = null }}
         onDoubleClick={() => {
-          if (reset == null || disabled) return
-          beginGesture()
-          onChange(Math.min(max, Math.max(min, reset)))
+          if (reset != null && !disabled) settle(reset)
         }}
         onKeyDown={e => {
-          if (fine == null || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return
+          const sign = ({ ArrowLeft: -1, ArrowDown: -1, PageDown: -1, ArrowRight: 1, ArrowUp: 1, PageUp: 1 } as Record<string, number>)[e.key]
+          if (sign == null || e.ctrlKey || e.metaKey || e.altKey) return
           e.preventDefault(); e.stopPropagation()
-          apply(value + (e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 1) * step)
+          if (!e.repeat) beginGesture('keyup')
+          nudge(sign, e.key.startsWith('Page') || e.shiftKey ? 10 : 1)
         }}
       />
       {fine == null ? (editing
@@ -140,7 +148,7 @@ export const Slider: FC<{
           onBlur={e => {
             const next = e.currentTarget.value === format(value) ? null : parse(e.currentTarget.value)
             if (next == null) e.currentTarget.value = format(value)
-            else onChange(Math.min(max, Math.max(min, next)))
+            else settle(next)
           }}
           onKeyDown={e => {
             e.stopPropagation()
@@ -150,7 +158,7 @@ export const Slider: FC<{
         : <input className="slider-angle" type="number" aria-label="Exact angle in degrees" min={min} max={max} step={step}
           key={Number(value.toFixed(2))} defaultValue={Number(value.toFixed(2))} onBlur={e => {
             const next = e.currentTarget.valueAsNumber
-            if (Number.isFinite(next) && next !== Number(value.toFixed(2))) apply(next)
+            if (Number.isFinite(next) && next !== Number(value.toFixed(2))) settle(next)
           }} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur() }} />}
     </div>
   )
@@ -170,8 +178,12 @@ export const Segmented: FC<{ value: string; options: { value: string; label: str
   </div>
 )
 
+/** makes a clickable row reachable with the keyboard: Tab to it, Enter to press it */
+export const pressable = (press: () => void): { role: 'button'; tabIndex: 0; onClick: () => void; onKeyDown: (e: React.KeyboardEvent) => void } =>
+  ({ role: 'button', tabIndex: 0, onClick: press, onKeyDown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) press() } })
+
 export const Toggle: FC<{ value: boolean; onChange: (v: boolean) => void; label?: string }> = ({ value, onChange, label }) => (
-  <button className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)}>
+  <button role="switch" aria-checked={value} className={`toggle ${value ? 'on' : ''}`} onClick={() => onChange(!value)}>
     <span className="knob" />{label != null && <span>{label}</span>}
   </button>
 )
@@ -197,14 +209,14 @@ export const ParamRow: FC<{ id: string; label?: string; min?: number; max?: numb
   const reset = NO_RESET.has(id) ? undefined : DEFAULT_VALUES[id]
   return (
     <Row label={label ?? def.label} hint={hint}>
-      <div className={`param ${disabled === true ? 'disabled' : ''}`} onPointerDown={() => getState().set(() => ({}), true)}>
+      <div className={`param ${disabled === true ? 'disabled' : ''}`}>
         <Slider
           value={shown} min={min ?? def.min} max={max ?? def.max} step={step ?? def.step} log={log}
           disabled={disabled}
           fine={fine} parse={parse}
           reset={reset}
           format={format ?? (v => `${v.toFixed((step ?? def.step) >= 1 ? 0 : (step ?? def.step) >= 0.1 ? 1 : 2)}${def.unit !== '' ? ' ' + def.unit : ''}`)}
-          onChange={v => { onEdit?.(); setValue(id, v, false) }}
+          onChange={v => { onEdit?.(); setValue(id, v) }}
         />
         {animated && <button className="keybtn keynav" disabled={prevKey == null} title="Previous keyframe of this value"
           onClick={e => { e.preventDefault(); jump(prevKey) }}><ChevronLeft size={11} /></button>}

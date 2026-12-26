@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import { Raycaster, Vector2 } from 'three'
 
-import { getState } from '../state/store'
+import { getState, oneStep } from '../state/store'
 import { runtime } from '../state/runtime'
 import { PARAM_MAP, evaluateTrack, type Interp, type Keyframe } from '../lib/timeline'
 import { ecefToGeo, offsetGeo } from '../lib/geo'
@@ -181,8 +181,7 @@ export function viewportMenu(e: React.MouseEvent<HTMLElement>): void {
     {
       label: hasDist ? `Focus here · ${fmtDistance(dist!)}` : 'Focus here', icon: Focus, shortcut: 'Ctrl+click', disabled: !hasDist, onSelect: () => {
         const s = getState()
-        if (s.project.focusMode !== 'manual') s.set(() => ({ focusMode: 'manual' }), false)
-        s.setValue('focus', dist!)
+        oneStep(() => { if (s.project.focusMode !== 'manual') s.set(() => ({ focusMode: 'manual' })); s.setValue('focus', dist!) })
         s.setUI({ status: `Focused at ${fmtDistance(dist!)}` })
       },
     },

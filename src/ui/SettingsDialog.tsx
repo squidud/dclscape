@@ -1,7 +1,7 @@
 // App Settings (Ctrl+,): per-machine preferences, separate from the project.
 
 import { Eye, EyeOff, RotateCcw } from 'lucide-react'
-import { useEffect, useRef, useState, type FC, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FC, type ReactNode } from 'react'
 
 import { DEFAULT_SETTINGS, applyUiScale, useSettings, type AppSettings } from '../state/settings'
 import { getState, useStore } from '../state/store'
@@ -9,9 +9,10 @@ import { FRAME_RATES, RESOLUTIONS } from '../lib/bodies'
 import { isTauri } from '../lib/native'
 import { CloseButton, Segmented, Toggle } from './controls'
 
-const Field: FC<{ label: string; children: ReactNode; title?: string }> = ({ label, children, title }) => (
-  <div className="set-row" title={title}><span className="set-label">{label}</span><div className="set-ctrl">{children}</div></div>
-)
+const Field: FC<{ label: string; children: ReactNode; title?: string }> = ({ label, children, title }) => {
+  const id = useId()
+  return <div className="set-row" role="group" aria-labelledby={id} title={title}><span className="set-label" id={id}>{label}</span><div className="set-ctrl">{children}</div></div>
+}
 
 /** A masked secret: shows only whether it's set; editing replaces it. Never logged. */
 const SecretField: FC<{ value: string; placeholder: string; onApply: (v: string) => void }> = ({ value, placeholder, onApply }) => {

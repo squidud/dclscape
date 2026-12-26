@@ -192,7 +192,7 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
           </button>
         ))}
       </nav>
-      <input className="shot-name" value={name} onChange={e => set(() => ({ name: e.target.value }), false)} />
+      <input className="shot-name" aria-label="Shot name" value={name} onChange={e => set(() => ({ name: e.target.value }), false)} />
       <button className="loc-name" title={kbd('Find another place (Ctrl+F)')} onClick={findPlace}><MapPin size={13} strokeWidth={1.8} /><span>{location}</span></button>
       <div className="spacer" />
       {status !== '' && <span className="status" onClick={() => getState().setUI({ status: '' })}>{status}</span>}

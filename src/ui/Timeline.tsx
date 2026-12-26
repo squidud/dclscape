@@ -7,6 +7,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Circle, Diamond, Maximize2, Min
 import { useEffect, useMemo, useRef, useState, type FC } from 'react'
 
 import { beginGesture, getState, useStore } from '../state/store'
+import { pressable } from './controls'
 import { PARAMS, PARAM_MAP, dragHandle, evaluateTrack, formatTimecode, joinHandles, segmentHandles, type Interp, type Keyframe } from '../lib/timeline'
 import { cameraKeyTimes, jumpToKey, keyCameraPose } from './RightPanel'
 import { runtime } from '../state/runtime'
@@ -345,7 +346,7 @@ export const Timeline: FC = () => {
     else if (!all) sel = refs
     st.setUI({ selectedKeys: sel, ...(param != null ? { selectedParam: param } : {}) })
     if (e.shiftKey) return
-    st.set(() => ({}), true) // one undo step for the whole drag
+    beginGesture() // one undo step for the whole drag
     const sx = e.clientX
     const times = sel.flatMap(ref => {
       const [id, key] = ref.split(':')
@@ -449,23 +450,22 @@ export const Timeline: FC = () => {
         <button className={ui.timelineView === 'dopesheet' ? 'on' : ''} onClick={() => setUI({ timelineView: 'dopesheet' })}>Dopesheet</button>
         <button className={ui.timelineView === 'curves' ? 'on' : ''} onClick={() => setUI({ timelineView: 'curves' })}>Curves</button>
         <button className={ui.timelineView === 'path' ? 'on' : ''} onClick={() => setUI({ timelineView: 'path' })}><span>Flight<span className="lbl-long">&nbsp;Path</span></span></button>
-        <div className="spacer" />
-        {ui.selectedKeys.length > 0 && (
-          <>
-            <span className="muted">{ui.selectedKeys.length} key{ui.selectedKeys.length > 1 ? 's' : ''}</span>
-            <select value={selectedKey?.interp ?? 'smooth'} onChange={e => setInterp(e.target.value as Interp)}>
-              {INTERPS.map(i => <option key={i.value} value={i.value}>{i.label}</option>)}
-            </select>
-            {selectedKey != null && ui.selectedKeys.length === 1 && (
-              <input
-                className="keyval" type="number" step="any" value={Number(selectedKey.v.toFixed(6))}
-                onChange={e => { const [p, id] = selectedRef!.split(':'); getState().setKey(p, id, { v: parseFloat(e.target.value) || 0 }) }}
-              />
-            )}
-            <button className="danger" onClick={() => getState().removeKeys(ui.selectedKeys)}>Delete</button>
-          </>
-        )}
       </div>
+      {ui.selectedKeys.length > 0 && ui.timelineView !== 'path' && (
+        <div className="keysel" role="group" aria-label="Selected keyframes">
+          <span className="muted">{ui.selectedKeys.length} key{ui.selectedKeys.length > 1 ? 's' : ''}</span>
+          <select aria-label="Easing" value={selectedKey?.interp ?? 'smooth'} onChange={e => setInterp(e.target.value as Interp)}>
+            {INTERPS.map(i => <option key={i.value} value={i.value}>{i.label}</option>)}
+          </select>
+          {selectedKey != null && ui.selectedKeys.length === 1 && (
+            <input
+              className="keyval" type="number" step="any" aria-label="Value" value={Number(selectedKey.v.toFixed(6))} onFocus={() => beginGesture('focusout')}
+              onChange={e => { const [p, id] = selectedRef!.split(':'); getState().setKey(p, id, { v: parseFloat(e.target.value) || 0 }) }}
+            />
+          )}
+          <button className="danger" onClick={() => getState().removeKeys(ui.selectedKeys)}>Delete</button>
+        </div>
+      )}
       <div className="tl-body">
         <div className="tl-head" style={{ width: LABEL_W }}>
           <button onClick={() => zoomStep(1 / 1.5)} disabled={view.span >= end} title={kbd('Zoom out (Ctrl+wheel)')} aria-label="Zoom the timeline out"><Minus size={11} /></button>
@@ -493,7 +493,7 @@ export const Timeline: FC = () => {
             return (
             <div key={g} className="group">
               <div className="row group-row">
-                <div className="label" style={{ width: LABEL_W }} onClick={() => setCollapsed(c => ({ ...c, [g]: !(c[g] ?? false) }))}>{collapsed[g] === true ? <ChevronRight size={12} /> : <ChevronDown size={12} />} {g}</div>
+                <div className="label" style={{ width: LABEL_W }} aria-expanded={collapsed[g] !== true} {...pressable(() => setCollapsed(c => ({ ...c, [g]: !(c[g] ?? false) })))}>{collapsed[g] === true ? <ChevronRight size={12} /> : <ChevronDown size={12} />} {g}</div>
                 <div className="lane" style={{ width }} onContextMenu={e => laneAt(e)}>
                   {timesOf(gp).map(t => {
                     const refs = keysAt(gp, t)
@@ -503,7 +503,7 @@ export const Timeline: FC = () => {
               </div>
               {collapsed[g] !== true && animated.filter(p => p.group === g).map(p => (
                 <div key={p.id} className={`row ${ui.selectedParam === p.id ? 'selrow' : ''}`}>
-                  <div className="label" style={{ width: LABEL_W }} onClick={() => setUI({ selectedParam: p.id })} onContextMenu={e => trackMenu(e, p.id)}>
+                  <div className="label" style={{ width: LABEL_W }} {...pressable(() => setUI({ selectedParam: p.id }))} onContextMenu={e => trackMenu(e, p.id)}>
                     <span className="swatch" style={{ background: p.color }} />{p.label}
                     <button className="x" title="Clear track" aria-label="Clear track" onClick={e => { e.stopPropagation(); getState().clearTrack(p.id) }}><X size={12} /></button>
                   </div>
@@ -530,7 +530,7 @@ export const Timeline: FC = () => {
         <div className="tracks curves-wrap">
           <div className="curve-list" style={{ width: LABEL_W }}>
             {animated.map(p => (
-              <div key={p.id} className={`label ${curveParam === p.id ? 'on' : ''}`} onClick={() => setUI({ selectedParam: p.id })}>
+              <div key={p.id} className={`label ${curveParam === p.id ? 'on' : ''}`} {...pressable(() => setUI({ selectedParam: p.id }))}>
                 <span className="swatch" style={{ background: p.color }} />{p.label}
               </div>
             ))}

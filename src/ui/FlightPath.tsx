@@ -376,7 +376,6 @@ export const FlightPath: FC = () => {
     const nt = clamp(Math.round(t * fps) / fps, 0, duration)
     if (Math.abs(nt - k.t) < 1e-6) return
     const s = st()
-    s.set(() => ({}), true)
     s.moveKeys(k.refs, nt - k.t)
     s.setUI({ time: nt, playing: false })
   }

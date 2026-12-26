@@ -295,13 +295,27 @@ interface Store {
 
 const MAX_HISTORY = 120
 
-// A pointer gesture (dragging a slider) is one undo step: the first change in
-// the gesture records history, the rest of the drag updates in place.
+// A gesture is one undo step: its first change records history, the rest update
+// in place. It lasts until the pointer is let go (dragging a slider), the key is
+// (holding an arrow key), or the field is left (typing, picking a colour).
 let gesture: 'off' | 'open' | 'taken' = 'off'
-export function beginGesture(): void {
+let ending: AbortController | null = null
+export function beginGesture(until: 'pointerup' | 'keyup' | 'focusout' = 'pointerup'): void {
+  ending?.abort()
+  const mine = ending = new AbortController()
   gesture = 'open'
-  window.addEventListener('pointerup', () => { gesture = 'off' }, { once: true, capture: true })
-  window.addEventListener('pointercancel', () => { gesture = 'off' }, { once: true, capture: true })
+  const end = (): void => { if (!mine.signal.aborted) { gesture = 'off'; mine.abort() } }
+  // (a slider settles on its last value just after the pointer is let go)
+  const later = (): void => { setTimeout(end) }
+  if (until === 'pointerup') for (const e of ['pointerup', 'pointercancel']) window.addEventListener(e, later, { signal: mine.signal, capture: true })
+  else window.addEventListener(until, end, { signal: mine.signal, capture: true })
+}
+
+/** Everything `change` does is one undo step of its own. */
+export function oneStep(change: () => void): void {
+  const was = gesture
+  gesture = 'open'
+  try { change() } finally { gesture = was }
 }
 
 export const useStore = create<Store>()(
@@ -388,7 +402,7 @@ export const useStore = create<Store>()(
           byParam.forEach((ids, param) => {
             tracks[param] = sortKeys((tracks[param] ?? []).map(k => (ids.has(k.id) ? { ...k, t: Math.max(0, k.t + dt) } : k)))
           })
-          commit({ ...p, tracks }, false)
+          commit({ ...p, tracks })
         },
         setKey: (param, keyId, patch) => {
           const p = get().project

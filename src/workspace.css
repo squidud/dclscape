@@ -111,7 +111,16 @@
 .focus-tool-hint { background: rgba(0, 0, 0, .7); border: 0; border-radius: 3px; backdrop-filter: none; color: #fff; top: 14px; }
 
 /* timeline */
-.timeline { position: relative; overflow: hidden; }
+.timeline { position: relative; overflow: hidden; container: timeline / inline-size; }
+/* over the timeline, not in the bar: selecting a key must not move the keys */
+.keysel { position: absolute; z-index: 6; right: 22px; bottom: 7px; display: flex; align-items: center; gap: 6px; padding: 3px 3px 3px 10px; background: var(--bg2); border: 1px solid var(--line-2); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, .45); font-size: 11px; }
+.keysel select { width: 104px; }
+.keysel .keyval { width: 96px; font-family: var(--mono); }
+.timeline .tracks { padding-bottom: 42px; }
+@container timeline (min-width: 1300px) {
+  .keysel { top: 5px; bottom: auto; padding: 0; background: none; border: 0; box-shadow: none; }
+  .timeline .tracks { padding-bottom: 0; }
+}
 .transport { min-height: 36px; gap: 2px; flex-wrap: wrap; row-gap: 3px; container-type: inline-size; }
 /* narrow timelines (e.g. a 1600 px window): shorter labels first, then a second row */
 @container (max-width: 1000px) {
@@ -213,7 +222,7 @@
 .modal { border-radius: 10px; }
 .modal > header { background: none; }
 button { transition: background 140ms var(--ease), border-color 140ms, color 140ms; }
-button:focus-visible, input:focus-visible, select:focus-visible { outline: 1.5px solid var(--text); outline-offset: 1px; }
+button:focus-visible, input:focus-visible, select:focus-visible, [role=button]:focus-visible { outline: 1.5px solid var(--text); outline-offset: 1px; }
 input:focus, select:focus { border-color: var(--line-2); box-shadow: 0 0 0 2px rgba(236, 235, 230, .08); }
 .loc-h { text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 600; color: var(--text-2); }
 .le-card { border-radius: 6px; background: var(--bg2); }

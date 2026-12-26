@@ -4,7 +4,7 @@ import { fmtDist, fmtDistance, fmtHeight } from '../state/settings'
 import type { FC } from 'react'
 import { Raycaster, Vector2 } from 'three'
 
-import { getState, useStore } from '../state/store'
+import { getState, oneStep, useStore } from '../state/store'
 import { runtime } from '../state/runtime'
 import { getLens } from '../lib/lenses'
 import { getBody } from '../lib/bodies'
@@ -40,7 +40,7 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
   const ndc = viewNdc(fr.x, fr.y)
   if (tool && st0.project.focusMode === 'auto') {
     e.stopPropagation(); e.preventDefault()
-    st0.set(() => ({ afPoint: [Math.max(-0.95, Math.min(0.95, fr.x)), Math.max(-0.95, Math.min(0.95, fr.y))] }), false)
+    st0.set(() => ({ afPoint: [Math.max(-0.95, Math.min(0.95, fr.x)), Math.max(-0.95, Math.min(0.95, fr.y))] }))
     st0.setUI({ status: 'AF point moved. Autofocus now tracks that spot' })
     return
   }
@@ -56,8 +56,7 @@ export function pickSubject(e: React.PointerEvent<HTMLDivElement>): void {
     e.stopPropagation()
     if (tool) e.preventDefault()
     const st = getState()
-    if (st.project.focusMode !== 'manual') st.set(() => ({ focusMode: 'manual' }), false)
-    st.setValue('focus', d)
+    oneStep(() => { if (st.project.focusMode !== 'manual') st.set(() => ({ focusMode: 'manual' })); st.setValue('focus', d) })
     st.setUI({ status: `Focused at ${fmtDistance(d)}` })
     return
   }

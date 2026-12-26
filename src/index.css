@@ -15,7 +15,7 @@
   --line-2: rgba(255,255,255,.13);
   --text: #ecebe6;
   --text-2: #b8b6af;
-  --muted: #85837c;
+  --muted: #908e87;
   --accent: #ecebe6;       /* paper: selection, active state, primary action */
   --accent-ink: #121214;
   --accent-soft: rgba(236,235,230,.08);
@@ -224,8 +224,6 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
 .transport .tc { font-family: var(--mono); margin-left: 10px; color: var(--text); font-size: 11.5px; background: var(--bg0); border: 1px solid var(--line); padding: 3px 9px; border-radius: 6px; }
 .transport .keycam { color: var(--key); }
 .transport button.rec.on { color: var(--danger); border-color: rgba(255,102,112,.5); background: rgba(255,102,112,.1); }
-.transport select { width: auto; }
-.transport .keyval { width: 110px; font-family: var(--mono); }
 .muted { color: var(--muted); }
 .tl-body { display: flex; }
 .tl-head { display: flex; align-items: center; justify-content: flex-end; gap: 2px; padding-right: 8px; border-bottom: 1px solid var(--line); }

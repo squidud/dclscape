@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FC } from 'react'
 
-import { useStore } from '../state/store'
+import { beginGesture, useStore } from '../state/store'
 import { LENS_PRESETS, getLens, hexToRgb, type LensSpec } from '../lib/lenses'
 import { GearStage, TRADEMARKS } from './GearStage'
 import { buildLensModel, LensThumb } from './LensModel'
@@ -145,7 +145,7 @@ export const LensEditor: FC = () => {
 
   const update = (patch: Partial<LensSpec>): void => {
     if (!isCustom) return
-    set(p => ({ customLenses: p.customLenses.map(l => (l.id === spec.id ? { ...l, ...patch } : l)) }), false)
+    set(p => ({ customLenses: p.customLenses.map(l => (l.id === spec.id ? { ...l, ...patch } : l)) }))
   }
   const duplicate = (): void => {
     const copy: LensSpec = { ...spec, basis: undefined, legacy: undefined, id: `custom-${Date.now().toString(36)}`, name: `${spec.name} (Custom)`, maker: 'Custom' }
@@ -185,7 +185,7 @@ export const LensEditor: FC = () => {
               <div className="le-3d-tools">
                 <Toggle value={cutaway} onChange={setCutaway} label="Cutaway" />
                 <span>Iris</span>
-                <Slider value={previewT} min={spec.tStopMin} max={spec.tStopMax} log step={0.1} format={v => `T${v.toFixed(1)}`} onChange={setPreviewT} />
+                <Slider label="Iris" value={previewT} min={spec.tStopMin} max={spec.tStopMax} log step={0.1} format={v => `T${v.toFixed(1)}`} onChange={setPreviewT} />
               </div>
             </div>
             <OpticsPreview spec={spec} tstop={previewT} />
@@ -200,7 +200,7 @@ export const LensEditor: FC = () => {
             {!isCustom && <p className="hint notice">A built-in lens. <b>Duplicate to edit</b> makes your own version of it.</p>}
             <fieldset disabled={!isCustom}>
               <Section title="Identity">
-                <Row label="Name"><input value={spec.name} onChange={e => update({ name: e.target.value })} /></Row>
+                <Row label="Name"><input value={spec.name} onFocus={() => beginGesture('focusout')} onChange={e => update({ name: e.target.value })} /></Row>
                 <Row label="Type"><Select value={spec.kind} onChange={k => update({ kind: k as LensSpec['kind'], squeeze: k === 'anamorphic' ? Math.max(1.33, spec.squeeze) : 1 })} options={[{ value: 'spherical', label: 'Spherical' }, { value: 'anamorphic', label: 'Anamorphic' }, { value: 'fisheye', label: 'Fisheye' }]} /></Row>
                 <Row label="Tilt-shift" hint="Lets this lens tilt the plane of focus and shift the frame (Lens tab: Lens Tilt and Lens Shift)"><Toggle value={spec.tiltMax != null || spec.shiftMax != null} onChange={b => update(b ? { tiltMax: 8, shiftMax: 12 } : { tiltMax: undefined, shiftMax: undefined })} /></Row>
                 {spec.tiltMax != null && <Row label="Max tilt"><Slider value={spec.tiltMax} min={1} max={15} step={0.5} onChange={v => update({ tiltMax: v })} format={v => `±${v.toFixed(1)}°`} /></Row>}
@@ -213,8 +213,8 @@ export const LensEditor: FC = () => {
                   ))}
                   {g.group === 'Flare' && (
                     <>
-                      <Row label="Streak colour"><input type="color" value={spec.streakColor} onChange={e => update({ streakColor: e.target.value })} /></Row>
-                      <Row label="Coating colour"><input type="color" value={spec.coatingColor} onChange={e => update({ coatingColor: e.target.value })} /></Row>
+                      <Row label="Streak colour"><input type="color" onClick={() => beginGesture('focusout')} value={spec.streakColor} onChange={e => update({ streakColor: e.target.value })} /></Row>
+                      <Row label="Coating colour"><input type="color" onClick={() => beginGesture('focusout')} value={spec.coatingColor} onChange={e => update({ coatingColor: e.target.value })} /></Row>
                       <Row label="Coating"><Select value={spec.coating ?? 'multi'} onChange={c => update({ coating: c as LensSpec['coating'] })} options={[{ value: 'uncoated', label: 'Uncoated (1930s)' }, { value: 'single', label: 'Single layer (1950-70s)' }, { value: 'multi', label: 'Multi-coated' }, { value: 'modern', label: 'Modern nano' }]} /></Row>
                     </>
                   )}
@@ -222,7 +222,7 @@ export const LensEditor: FC = () => {
               ))}
               <Section title="Barrel Style" collapsed>
                 <Row label="Finish"><Select value={spec.barrel} onChange={b => update({ barrel: b as LensSpec['barrel'] })} options={[{ value: 'black', label: 'Black anodised' }, { value: 'silver', label: 'Silver' }, { value: 'white', label: 'White' }, { value: 'bronze', label: 'Bronze vintage' }]} /></Row>
-                <Row label="Accent ring"><input type="color" value={spec.accent} onChange={e => update({ accent: e.target.value })} /></Row>
+                <Row label="Accent ring"><input type="color" onClick={() => beginGesture('focusout')} value={spec.accent} onChange={e => update({ accent: e.target.value })} /></Row>
               </Section>
             </fieldset>
           </div>
