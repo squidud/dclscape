@@ -416,7 +416,10 @@ export class Kit {
   slab(shape: Shape, z0: number, z1: number, m: Material, soft = 0.8, inset = soft, p: Place = {}, parent?: Object3D): Mesh {
     const g = new ExtrudeGeometry(shape, { depth: Math.max(0.01, z1 - z0 - soft * 2), bevelEnabled: soft > 0, bevelThickness: soft, bevelSize: inset, bevelOffset: -inset, bevelSegments: soft > 4 ? 9 : 4, curveSegments: 14 })
     g.translate(0, 0, z0 + soft)
-    return this.add(toCreasedNormals(g, 0.6), m, p, parent)
+    const flat = toCreasedNormals(g, 0.6), at = flat.getAttribute('position'), n = flat.getAttribute('normal')
+    // the two end faces are truly flat: without this, wide faces pick up shading from their rounded edges
+    for (let i = 0; i < at.count; i += 3) for (const z of [z0, z1]) if ([0, 1, 2].every(j => Math.abs(at.getZ(i + j) - z) < 1e-3)) for (let j = 0; j < 3; j++) n.setXYZ(i + j, 0, 0, z === z0 ? -1 : 1)
+    return this.add(flat, m, p, parent)
   }
   /** a turned part along the parent's Z */
   turn(profile: P2[], m: Material, p: Place = {}, parent?: Object3D, bevel = 0.5): Mesh { return this.add(turned(profile, bevel), m, p, parent) }

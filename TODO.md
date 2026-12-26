@@ -14,7 +14,6 @@ The one shared to-do list for every agent on this repo. Read it before you start
 ## Open
 
 - [ ] Mac (built, not verified): shortcut labels with Mac signs (lib/keys.ts), Cmd+click to focus, and room for the graphics share before each frame (`make_room`, engine.rs). A 4K night skyline drew in up to 169 pieces, 30 s a frame, before.
-- [ ] Camera 3D models (src/ui/gear): remake them more accurately, from the makers' blueprints or dimension diagrams of each camera where they exist, else from photos and published measurements. Keep the line-drawing style.
 - [ ] With the next release: publish the website's bug report text (guide page, in the local copy) and new pictures of the workspace, which show the interface before its new look.
 - [ ] One native renderer for preview and export, embedded under the Tauri webview (decided 2026-12-09). On the local branch `live-viewport` the engine draws the viewport under the page on Windows (Settings, off by default): full loading, sky, clouds, water, windows, traffic, lightning, focus and exposure. It is as fast as the usual viewport in Final and Fast mode and ran 12 minutes without a fault. Left: a Mac, then merging it.
 
