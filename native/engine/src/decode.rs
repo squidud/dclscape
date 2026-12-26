@@ -92,10 +92,10 @@ pub struct Decoded {
     pub center: DVec3,
     pub prims: Vec<Prim>,
     pub images: Vec<Image>,
+    /// whose data this is ("Google;Airbus"): named in the picture
+    pub copyright: String,
     /// bytes this tile holds in the RAM store
     pub ram_bytes: usize,
-    /// bytes it takes on the GPU (RGBA8 textures + buffers)
-    pub gpu_bytes: usize,
 }
 
 pub const VERTEX_SIZE: usize = 24;
@@ -379,18 +379,17 @@ pub fn decode_glb(bytes: &[u8], xf: &DMat4) -> anyhow::Result<Decoded> {
         ram += v.len() + r.idx.len() * 4;
         prims.push(Prim { vertices: v, indices: r.idx, image: r.image, wrap: r.wrap });
     }
-    let mut gpu = ram;
     let mut images = Vec::new();
     for im in j["images"].as_array().into_iter().flatten() {
         let bytes = im["bufferView"].as_u64().map(|b| buffer_view(&g, b as usize).to_vec()).unwrap_or_default();
         let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok()).unwrap_or((0, 0));
         ram += bytes.len();
-        gpu += (w * h * 4) as usize;
         let i = images.len();
         let texel_m = m_per_uv.iter().filter(|(im, _)| *im == Some(i)).map(|(_, m)| m / ((w.max(1) as f64) * (h.max(1) as f64)).sqrt()).fold(f64::INFINITY, f64::min);
         images.push(Image { bytes, w, h, texel_m });
     }
-    Ok(Decoded { center, prims, images, ram_bytes: ram, gpu_bytes: gpu })
+    let copyright = j["asset"]["copyright"].as_str().unwrap_or_default().to_string();
+    Ok(Decoded { center, prims, images, copyright, ram_bytes: ram })
 }
 
 /// geodetic (WGS84) up at an ECEF point

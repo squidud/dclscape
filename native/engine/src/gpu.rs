@@ -247,8 +247,6 @@ pub struct CameraFrame {
     pub dof: Option<crate::dof::DofFrame>,
     pub glare: Option<crate::glare::GlareFrame>,
     pub codec: Option<crate::engine::CodecJob>,
-    /// live water this frame (uniforms built in engine.rs from the frame's last sub-frame camera)
-    pub water: Option<crate::water::WaterU>,
 }
 
 #[repr(C)]
@@ -357,7 +355,6 @@ pub struct Gpu {
     fill_buf: Option<wgpu::Buffer>,
     /// the tiles' vertices and indices
     arena: crate::arena::Arena,
-    accum_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
     preview_pipeline: wgpu::RenderPipeline,
     /// live render view: where to write it (out_dir/preview.jpg; None = off) and when it was last written
@@ -500,10 +497,6 @@ var<push_constant> apc: AccumPc;
   let x = f32((i << 1u) & 2u) * 2.0 - 1.0;
   let y = f32(i & 2u) * 2.0 - 1.0;
   return vec4<f32>(x, y, 0.0, 1.0);
-}
-@fragment fn fs_accum(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-  let c = textureLoad(src, vec2<i32>(floor(p.xy - apc.offset)), 0);
-  return vec4<f32>(c.rgb * apc.weight, apc.weight);
 }
 @fragment fn fs_final(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
   let c = textureLoad(src, vec2<i32>(floor(p.xy)), 0);
@@ -674,7 +667,6 @@ impl Gpu {
                 cache: None,
             })
         };
-        let accum_pipeline = full("fs_accum", wgpu::TextureFormat::Rgba16Float, Some(add));
         let final_pipeline = full("fs_final", wgpu::TextureFormat::Rgba8UnormSrgb, None);
         let preview_pipeline = full("fs_preview", wgpu::TextureFormat::Rgba8UnormSrgb, None);
         let clouds = crate::clouds::Clouds::new(&device, &queue);
@@ -706,7 +698,7 @@ impl Gpu {
         let frame_readback = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (padded_row(width * 4) * height) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         Ok(Gpu {
             glass: None, glass_acc, no_glass,
-            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, shadow_pipeline, shape_pipeline, shape_bufs: None, fill_buf: None, arena: Default::default(), accum_pipeline, final_pipeline, preview_pipeline, preview_path: None, preview_at: None, preview_label: String::new(), preview_gain: [1.0; 3], preview_last: Vec::new(), light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
+            instance, device, queue, adapter_name, color_pipeline, depth_pipeline, shadow_pipeline, shape_pipeline, shape_bufs: None, fill_buf: None, arena: Default::default(), final_pipeline, preview_pipeline, preview_path: None, preview_at: None, preview_label: String::new(), preview_gain: [1.0; 3], preview_last: Vec::new(), light_pipeline, light_layout, cam_a_pipeline, cam_b_pipeline, cam_b16_pipeline, final16: None, cam_layout_b, cam_ubuf, cam_a, view_z, dof: None, water: None, precip: None, bolts: None, precip_seeds: None, traffic: None, sub_cams: vec![], clouds, glare: None, glare_assets: None, luts, lut_sampler, atmos_buf, city_views, star_pipeline, shadow_views, stars: None, tex_layout, one_tex_layout, cam_buf, cam_bind, samplers, white, width, height, accum, final_tex, frame_readback,
             targets: None, tiles: HashMap::new(), gpu_bytes: 0, budget, vram: crate::vram::Vram::new(), unified: None, integrated, uploaded_bytes: 0, pending: 0, oom_retries: 0, compactions: 0, fixed: std::sync::atomic::AtomicU64::new(0), draws: 0, clock: 0, origin: DVec3::ZERO,
         })
     }
@@ -2038,7 +2030,7 @@ mod shader_tests {
         let mut g = super::Gpu::new(640, 360, 2 << 30).unwrap();
         let chain = || { let (mut w, mut levels) = (256u32, Vec::new()); loop { levels.push(vec![(w % 251) as u8; (w * w * 4) as usize]); if w == 1 { break; } w /= 2; } MipChain { base: 0, w: 256, h: 256, levels } };
         let chains: Vec<MipChain> = (0..256).map(|_| chain()).collect();
-        let tile = std::sync::Arc::new(Decoded { center: glam::DVec3::ZERO, prims: vec![Prim { vertices: vec![0; 24 * 600], indices: vec![0; 1800], image: Some(0), wrap: [1, 1] }], images: vec![Image { bytes: Vec::new(), w: 256, h: 256, texel_m: 0.1 }], ram_bytes: 0, gpu_bytes: 0 });
+        let tile = std::sync::Arc::new(Decoded { center: glam::DVec3::ZERO, prims: vec![Prim { vertices: vec![0; 24 * 600], indices: vec![0; 1800], image: Some(0), wrap: [1, 1] }], images: vec![Image { bytes: Vec::new(), w: 256, h: 256, texel_m: 0.1 }], copyright: String::new(), ram_bytes: 0 });
         for round in 0..3 {
             let t = std::time::Instant::now();
             for k in 0..8u32 {

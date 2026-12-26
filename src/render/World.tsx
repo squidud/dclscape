@@ -16,6 +16,7 @@ import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js'
 
 import { useStore } from '../state/store'
 import { runtime } from '../state/runtime'
+import { sessionCredits } from '../lib/credits'
 import { askAgain } from './mapAgain'
 import { TileMemoryPlugin } from './tileMemory'
 
@@ -184,6 +185,18 @@ const Tiles: FC = () => {
     }
   }, [tiles, setUI])
 
+  useEffect(() => {
+    if (tiles == null) return
+    const read = (): string => {
+      const all = (tiles as unknown as { getAttributions?: () => { type: string; value: unknown }[] }).getAttributions?.() ?? []
+      const names = all.filter(a => a.type === 'string' && a.value !== '').map(a => String(a.value))
+      if (names.length > 0 && source.type === 'ion') names.push('Cesium ion')
+      return names.join('; ')
+    }
+    runtime.mapCredits = read
+    return () => { if (runtime.mapCredits === read) { runtime.mapCredits = () => ''; runtime.attribution = '' } }
+  }, [tiles, source.type])
+
   // progress + attribution for the HUD
   useFrame(() => {
     if (tiles == null) return
@@ -197,8 +210,8 @@ const Tiles: FC = () => {
       const peak = pending === 0 ? 0 : Math.max(ui.tilesPeak, pending)
       const step = Math.max(1, Math.round(peak * 0.02))
       if (pending !== ui.tilesPending && (pending === 0 || ui.tilesPending === 0 || Math.abs(pending - ui.tilesPending) >= step) || peak !== ui.tilesPeak) setUI({ tilesPending: pending, tilesPeak: peak })
-      const attrs = (tiles as unknown as { getAttributions?: (t?: unknown[]) => { type: string; value: unknown }[] }).getAttributions?.() ?? []
-      runtime.attribution = attrs.filter(a => a.type === 'string').map(a => String(a.value)).join(' · ')
+      runtime.attribution = runtime.mapCredits()
+      sessionCredits.add(runtime.attribution, runtime.osmCredit)
     }
   })
 

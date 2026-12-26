@@ -582,6 +582,8 @@ struct Store {
     ram_budget: u64,
     /// cache bytes freed since the allocator last gave memory back (see collect_if_due)
     freed_since_collect: usize,
+    /// everyone whose map data was used so far, in the order they turned up
+    credits: Vec<String>,
     status: Status,
 }
 
@@ -813,7 +815,7 @@ impl Store {
         let timeout = std::time::Duration::from_millis(if block { 20 } else { 0 });
         let started = Instant::now();
         loop {
-            let mut got = false;
+            let got;
             crossbeam_channel::select! {
                 recv(ch.dl_rx) -> d => {
                     let Ok(d) = d else { break };
@@ -1037,6 +1039,9 @@ impl Store {
                 match d {
                     Ok(d) => {
                         self.dec_bytes += d.ram_bytes;
+                        for n in d.copyright.split(';').map(str::trim).filter(|n| !n.is_empty()) {
+                            if !self.credits.iter().any(|c| c == n) { self.credits.push(n.to_string()); }
+                        }
                         self.dec.insert(i, (Arc::new(d), frame));
                     }
                     Err(why) => bad.push((i, why)),
@@ -1352,7 +1357,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     let root = tree.add_tileset(&serde_json::from_slice(&root_bytes)?, &url::Url::parse(root_url)?, NONE)?;
     let ram_budget = tile_cache(job.ram_budget_mb << 20, job.max_ram_mb == 0, guard.limit, guard.last.lock().1);
     log(&status, format!("map tiles kept in RAM: up to {} MB", ram_budget >> 20));
-    let mut st = Store { born: Instant::now(), heard: Instant::now(), refused: 0, tree, root, disk: Disk::open(&std::env::temp_dir())?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, unreadable: HashMap::new(), index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget, freed_since_collect: 0, status: status.clone() };
+    let mut st = Store { born: Instant::now(), heard: Instant::now(), refused: 0, tree, root, disk: Disk::open(&std::env::temp_dir())?, dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0, unreadable: HashMap::new(), index_only: job.index_only, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: (job.concurrency * 2).max(8), ram_budget, freed_since_collect: 0, credits: Vec::new(), status: status.clone() };
     let (dl_tx, dl_rx) = unbounded();
     let (rd_tx, rd_rx) = unbounded();
     let ch = Chans { dl_tx, dl_rx, rd_tx, rd_rx };
@@ -1450,6 +1455,8 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
     let mut parent_of: HashMap<Rect, Rect> = HashMap::new();
     let mut saves = Saves(Vec::new());
     let mut storm = crate::lightning::Storm::default();
+    // how many of st.credits are in credits.txt
+    let mut named = 0;
     for f in job.first..job.frames {
         let mut piece_est: HashMap<Rect, u64> = HashMap::new();
         let t_frame = Instant::now();
@@ -1649,8 +1656,8 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             let splittable = p.w > 64 && p.h > 64;
             // this piece's visible set, handed to its quarters if it has to split (saves their probes)
             let mut inherit: Vec<u32> = Vec::new();
-            let mut draw: Vec<u32>;
-            let mut est: u64;
+            let draw: Vec<u32>;
+            let est: u64;
             if !job.cull {
                 draw = cand.clone();
                 st.ensure_decoded(&draw, frame, &net, &ch)?;
@@ -1815,7 +1822,6 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
                 }),
                 glare: c.glare.as_ref().map(glare_frame),
                 codec: c.codec,
-                water: water_u,
             }
         });
         if let Some(wu) = water_u.as_ref() { g.apply_water(wu); }
@@ -1823,6 +1829,11 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         if g.traffic.is_some() { g.apply_sky_traffic(&lenses, atmos.sun, atmos.pre_exposure as f32); }
         if let Some(p) = job.atmosphere.as_ref().filter(|v| !v.is_empty()).and_then(|v| v[(f as usize).min(v.len() - 1)].precip.as_ref()).filter(|p| p.rain.max(p.snow) > 0.001) {
             g.apply_precip(p, subs.last().unwrap(), last_lens);
+        }
+        // before the frame is there: the app writes these names into it
+        if st.credits.len() > named {
+            named = st.credits.len();
+            if let Err(e) = save_whole(&format!("{}/credits.txt", job.out_dir), st.credits.join(";").as_bytes()) { log(&status, format!("map credits not saved: {e}")); }
         }
         if let Some([lw, lh]) = job.label_depth {
             let z = g.read_label_depth(lw.max(1), lh.max(1));
@@ -2042,14 +2053,15 @@ mod cache_tests {
     use super::*;
 
     /// one triangle with a picture, as a GLB
-    fn glb(picture: &[u8]) -> Vec<u8> {
+    fn glb(picture: &[u8]) -> Vec<u8> { glb_by(picture, "Google") }
+    fn glb_by(picture: &[u8], copyright: &str) -> Vec<u8> {
         let mut bin: Vec<u8> = Vec::new();
         bin.extend_from_slice(bytemuck::cast_slice(&[0f32, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 10.0, 0.0]));
         bin.extend_from_slice(bytemuck::cast_slice(&[0f32, 0.0, 1.0, 0.0, 0.0, 1.0]));
         bin.extend_from_slice(picture);
         while bin.len() % 4 != 0 { bin.push(0); }
         let mut json = serde_json::json!({
-            "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "mesh": 0 }],
+            "asset": { "version": "2.0", "copyright": copyright }, "scene": 0, "scenes": [{ "nodes": [0] }], "nodes": [{ "mesh": 0 }],
             "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0, "TEXCOORD_0": 1 }, "material": 0 }] }],
             "materials": [{ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }],
             "textures": [{ "source": 0 }], "images": [{ "bufferView": 2, "mimeType": "image/png" }],
@@ -2114,7 +2126,7 @@ mod cache_tests {
             st: Store {
                 born: Instant::now(), heard: Instant::now(), refused: 0, tree, root, disk: Disk::open(&std::env::temp_dir()).unwrap(), dec: HashMap::new(), dec_bytes: 0, loading: 0, failed: 0, retried: 0,
                 unreadable: HashMap::new(), index_only: false, mips: HashMap::new(), mip_bytes: 0, shapes: HashMap::new(), shape_bytes: 0, guard, max_loading: 8, ram_budget: 1 << 30,
-                freed_since_collect: 0, status: Default::default(),
+                freed_since_collect: 0, credits: Vec::new(), status: Default::default(),
             },
             net: Net::new(String::new(), 8),
             ch: Chans { dl_tx, dl_rx, rd_tx, rd_rx },
@@ -2170,6 +2182,16 @@ mod cache_tests {
         assert_eq!(r.st.shapes_of(&ids, 1, &r.net, &r.ch).unwrap().len(), 40);
         assert_eq!(r.net.requests.load(Ordering::Relaxed), 80);
         assert_eq!(r.st.loading, 0);
+    }
+
+    #[test]
+    fn everyone_is_credited_once() {
+        let mut r = rig(3, |t, _| (200, glb_by(&png(), ["Google;Airbus", "Google; Landsat / Copernicus", ""][t])));
+        let ids = r.load();
+        r.decode(&ids).unwrap();
+        let mut c = r.st.credits.clone();
+        c.sort();
+        assert_eq!(c, ["Airbus", "Google", "Landsat / Copernicus"]);
     }
 
     #[test]

@@ -316,6 +316,12 @@ export async function waitForFrame(base: string, f: number, signal: AbortSignal,
   }
 }
 
+/** whose map data the frames so far show ("Google;Airbus"); empty with an engine that doesn't say */
+export async function readCredits(base: string): Promise<string> {
+  const r = await fetch(`${base}/out/credits.txt`)
+  return r.ok ? await r.text() : ''
+}
+
 export async function readDepth(base: string, f: number, w: number, h: number): Promise<{ w: number; h: number; z: Float32Array; near: number } | null> {
   const r = await fetch(`${base}/out/frame_${String(f).padStart(4, '0')}.depth`)
   if (!r.ok) return null

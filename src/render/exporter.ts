@@ -27,6 +27,7 @@ import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { encodeProres, freeName, keepAwake, nativePickDirectory, writeBytes } from '../lib/native'
 import { safeName } from '../lib/safeName'
+import { Credits, creditRows } from '../lib/credits'
 import { tileMemory } from './tileMemory'
 import * as NE from './nativeExport'
 import { resetTrafficLibrary } from './nativeTraffic'
@@ -198,7 +199,7 @@ function snapLabelCam(): void {
 
 // 2D track data: each label's anchor and box corners per frame (JSON and CSV), so
 // compositors can attach their own graphics in Nuke or After Effects
-async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string): Promise<Sink> {
+async function makeSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: () => string): Promise<Sink> {
   const st = getState()
   // sequences and MOV frames go into a folder the user picks; a batch has one for everything. A second render there gets a
   // name of its own: frames an earlier, longer one left would become part of it.
@@ -244,10 +245,10 @@ function outputEnds(opts: ExportOptions, fps: number, log: string): string[] {
 const stillEnd = (opts: ExportOptions, fps: number, log: string): string =>
   `_f${Math.round(opts.start * fps).toString().padStart(5, '0')}${opts.format === 'png16-log' ? `_${log}` : ''}.${opts.format === 'exr' ? 'exr' : opts.format === 'jpg' ? 'jpg' : 'png'}`
 
-async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string): Promise<Sink> {
+async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: () => string): Promise<Sink> {
   const st = getState()
   const fmt = LOG_FORMATS.find(f => f.id === st.project.logFormat) ?? LOG_FORMATS[0]
-  const burn = st.project.burnAttribution && credit !== ''
+  const burn = st.project.burnAttribution
   const pad = (n: number): string => n.toString().padStart(5, '0')
   // labels and building boxes: drawn with the frame's camera (the export has
   // just rendered it) through the camera pass's lens distortion
@@ -280,7 +281,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
       write: async (frame, px) => {
         ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
         if (burnLabels) drawLabels(ctx)
-        if (burn) drawCredit(ctx, credit, w, h)
+        if (burn) drawCredit(ctx, credit(), w, h)
         await source.add(frame / fps, 1 / fps)
         written++
       },
@@ -323,7 +324,7 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
         } else {
           ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
           if (burnLabels) drawLabels(ctx)
-          if (burn) drawCredit(ctx, credit, w, h)
+          if (burn) drawCredit(ctx, credit(), w, h)
           await put(fdir, `${name}.${pad(frame)}.png`, await canvas.convertToBlob({ type: 'image/png' }))
         }
       },
@@ -343,14 +344,15 @@ async function makeSinkInner(opts: ExportOptions, w: number, h: number, fps: num
     await ws.write(blob)
     await ws.close()
   }
-  const meta = [
+  // written again at the end: the shot may meet more map providers on its way
+  const readme = (): Promise<void> => writeFile('README.txt', new Blob([[
     `DCLScape render: ${name}`,
     `Frames: ${Math.round((opts.end - opts.start) * fps)} @ ${fps} fps, ${w}x${h}`,
     opts.format === 'png16-log' ? `Encoding: ${fmt.name} (16-bit PNG). ${fmt.note}` : opts.format === 'exr' ? 'Encoding: scene-linear, Rec.709 primaries, D65, half-float EXR. 0.18 = middle grey.' : 'Encoding: Rec.709/sRGB display, 8-bit PNG.',
-    credit, // already reads 'Map data: …' (it said 'Map data: Map data:')
-  ].filter(Boolean).join('\n')
-  await writeFile('README.txt', new Blob([meta + (labelPass ? `
+    credit(),
+  ].filter(Boolean).join('\n') + (labelPass ? `
 Labels: ${name}.labels.#####.png, transparent, the same frames (straight alpha).` : '')], { type: 'text/plain' }))
+  await readme()
   // the labels on their own, as transparent PNGs beside the frames
   const labelCanvas = labelPass ? new OffscreenCanvas(w, h) : null
   const writeLabels = async (frame: number): Promise<void> => {
@@ -373,16 +375,16 @@ Labels: ${name}.labels.#####.png, transparent, the same frames (straight alpha).
         await writeFile(`${name}.${pad(frame)}.exr`, new Blob([data as BlobPart], { type: 'image/x-exr' }))
         await labelsDone
       },
-      close: async () => { tgt.dispose() },
+      close: async () => { tgt.dispose(); await readme() },
     }
   }
   if (opts.format === 'png16-log') {
     return {
       write: async (frame, px) => {
         await writeLabels(frame)
-        await writeFile(`${name}.${pad(frame)}.png`, await encodePNG16(px, w, h, { Software: 'DCLScape', Description: fmt.name, ...(credit !== '' ? { Copyright: credit } : {}) }))
+        await writeFile(`${name}.${pad(frame)}.png`, await encodePNG16(px, w, h, { Software: 'DCLScape', Description: fmt.name, ...(credit() !== '' ? { Copyright: credit() } : {}) }))
       },
-      close: async () => {},
+      close: readme,
     }
   }
   // png8
@@ -393,14 +395,15 @@ Labels: ${name}.labels.#####.png, transparent, the same frames (straight alpha).
       await writeLabels(frame)
       ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
       if (burnLabels) drawLabels(ctx)
-      if (burn) drawCredit(ctx, credit, w, h)
+      if (burn) drawCredit(ctx, credit(), w, h)
       await writeFile(`${name}.${pad(frame)}.png`, await canvas.convertToBlob({ type: 'image/png' }))
     },
-    close: async () => {},
+    close: readme,
   }
 }
 
 function drawCredit(ctx: OffscreenCanvasRenderingContext2D, credit: string, w: number, h: number): void {
+  if (credit === '') return
   const size = Math.max(10, Math.round(h * 0.011))
   ctx.font = `${size}px Helvetica, Arial, sans-serif`
   ctx.textAlign = 'right'
@@ -408,7 +411,9 @@ function drawCredit(ctx: OffscreenCanvasRenderingContext2D, credit: string, w: n
   ctx.fillStyle = 'rgba(255,255,255,0.55)'
   ctx.shadowColor = 'rgba(0,0,0,0.5)'
   ctx.shadowBlur = 2
-  ctx.fillText(credit, w - size, h - size * 0.6)
+  // a long list takes more rows in an upright or small picture
+  const rows = creditRows(credit, w - 2 * size, s => ctx.measureText(s).width)
+  rows.reverse().forEach((r, i) => ctx.fillText(r, w - size, h - size * (0.6 + 1.3 * i)))
   ctx.shadowBlur = 0
 }
 
@@ -437,7 +442,7 @@ async function exrData(exporter: EXRExporter, px: Float32Array, w: number, h: nu
 }
 
 /** Single-frame sink: ask where the picture goes, then encode it. */
-async function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: string, burn: boolean, fmt: { id: string; name: string }, drawLabels: ((ctx: OffscreenCanvasRenderingContext2D) => void) | null): Promise<Sink> {
+async function makeStillSink(opts: ExportOptions, w: number, h: number, fps: number, name: string, credit: () => string, burn: boolean, fmt: { id: string; name: string }, drawLabels: ((ctx: OffscreenCanvasRenderingContext2D) => void) | null): Promise<Sink> {
   let blob: Blob | null = null
   const file = name + stillEnd(opts, fps, fmt.id)
   const dest = await chooseFile(file, FILE_KINDS[file.split('.').pop()!], opts.directory)
@@ -447,13 +452,13 @@ async function makeStillSink(opts: ExportOptions, w: number, h: number, fps: num
         const data = await exrData(new EXRExporter(), px, w, h)
         blob = new Blob([data as BlobPart], { type: 'image/x-exr' })
       } else if (opts.format === 'png16-log') {
-        blob = await encodePNG16(px, w, h, { Software: 'DCLScape', Description: fmt.name, ...(credit !== '' ? { Copyright: credit } : {}) })
+        blob = await encodePNG16(px, w, h, { Software: 'DCLScape', Description: fmt.name, ...(credit() !== '' ? { Copyright: credit() } : {}) })
       } else {
         const canvas = new OffscreenCanvas(w, h)
         const ctx = canvas.getContext('2d')!
         ctx.putImageData(toImageData(px, w, h, !exactPixels), 0, 0)
         drawLabels?.(ctx)
-        if (burn) drawCredit(ctx, credit, w, h)
+        if (burn) drawCredit(ctx, credit(), w, h)
         const jpg = opts.format === 'jpg'
         blob = await canvas.convertToBlob(jpg ? { type: 'image/jpeg', quality: 0.95 } : { type: 'image/png' })
       }
@@ -628,12 +633,12 @@ async function runBrowserExport(opts: ExportOptions, onProgress: (p: ExportProgr
   const fps = project.fps
   const total = opts.still === true ? 1 : Math.max(1, Math.round((opts.end - opts.start) * fps))
   const name = opts.outputName ?? safeName(project.name, 'dclscape')
-  const credits = [runtime.attribution, runtime.osmCredit].filter(s => s !== '').join(' · ')
-  const credit = credits !== '' ? `Map data: ${credits}` : ''
+  const credits = new Credits()
+  credits.add(runtime.attribution, runtime.osmCredit)
   const isLog = opts.format === 'mp4-log' || opts.format === 'mov-log' || opts.format === 'png16-log' || opts.format === 'exr'
 
   onProgress({ frame: 0, total, stage: 'Choose where to save', eta: 0 })
-  const sink = await makeSink(opts, w, h, fps, name, credit)
+  const sink = await makeSink(opts, w, h, fps, name, () => credits.line)
 
   // take over rendering
   const prevSize = handles.getSize()
@@ -682,7 +687,7 @@ async function runBrowserExport(opts: ExportOptions, onProgress: (p: ExportProgr
   const cam = passes.camera
   const savedMode = cam.params.mode
   let clock = performance.now()
-  const step = (dtMs: number): void => { clock += dtMs; runtime.advance!(clock) }
+  const step = (dtMs: number): void => { clock += dtMs; runtime.advance!(clock); credits.add(runtime.mapCredits(), runtime.osmCredit) }
   const t0 = performance.now()
 
   // Export in pieces (see pieceRender.ts): switched on when the whole view
@@ -1179,10 +1184,10 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   const fps = project.fps
   const total = opts.still === true ? 1 : Math.max(1, Math.round((opts.end - opts.start) * fps))
   const name = opts.outputName ?? safeName(project.name, 'dclscape')
-  const credits = [runtime.attribution, runtime.osmCredit].filter(s => s !== '').join(' · ')
-  const credit = credits !== '' ? `Map data: ${credits}` : ''
+  const credits = new Credits()
+  credits.add(runtime.attribution, runtime.osmCredit)
   onProgress({ frame: 0, total, stage: 'Choose where to save', eta: 0 })
-  const sink = await makeSink(opts, w, h, fps, name, credit)
+  const sink = await makeSink(opts, w, h, fps, name, () => credits.line)
   const isLog = opts.format === 'mp4-log' || opts.format === 'mov-log' || opts.format === 'png16-log' || opts.format === 'exr'
   const S = Math.max(1, opts.motionSamples)
   const est = estimateEngine(w, h, S, opts.tileQuality, opts.cloudQuality ?? 'high', total)
@@ -1200,7 +1205,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
   Scheduler.setXRSession(frames as unknown as XRSession)
   const cam = passes.camera
   let clock = performance.now()
-  const step = (dtMs: number): void => { clock += dtMs; runtime.advance!(clock) }
+  const step = (dtMs: number): void => { clock += dtMs; runtime.advance!(clock); credits.add(runtime.mapCredits(), runtime.osmCredit) }
   // while frames are prepared the dialog shows the viewport itself (ExportDialog's live slot)
   const prepNote = 'Recording the move at preview quality. The full render follows.'
   const t0 = performance.now()
@@ -1400,6 +1405,7 @@ async function runEngineExport(opts: ExportOptions, onProgress: (p: ExportProgre
       labelCam.projectionMatrixInverse.copy(labelCam.projectionMatrix).invert()
       labelTime = lc.t
       labelDepth = needsDepth(labelDepthWanted, labelTime) ? await NE.readDepth(base, f, Math.ceil(w / 2), Math.ceil(h / 2)) : null
+      credits.add(await NE.readCredits(base))
       await sink.write(f, px, w, h)
       const nm = `frame_${String(f).padStart(4, '0')}`
       void fetch(`${base}/out/${nm}.${isLog ? 'f16' : 'png'}`, { method: 'DELETE' })

@@ -36,6 +36,23 @@ test('shortcuts work on every keyboard', () => {
   assert.deepEqual([at('Escape', 'Escape'), at('ArrowUp', 'ArrowUp'), at(' ', 'Space')], ['escape', 'arrowup', ' '])
 })
 
+test('the map credit names everyone once, and fits the picture', () => {
+  const c = new app.Credits()
+  assert.equal(c.line, '')
+  assert.equal(c.add('Google; Airbus', ''), true)
+  assert.equal(c.line, 'Map data: Google; Airbus')
+  c.add('Google; Airbus', '© OpenStreetMap contributors')
+  // the next stretch of the flight: another provider, and one gone
+  assert.equal(c.add('Google;Landsat / Copernicus'), true)
+  assert.equal(c.add('Airbus;Google', ''), false)
+  assert.equal(c.line, 'Map data: Google; Airbus; Landsat / Copernicus · © OpenStreetMap contributors')
+  const rows = (width) => app.creditRows(c.line, width, s => s.length)
+  assert.deepEqual(rows(200), [c.line])
+  assert.deepEqual(rows(60), ['Map data: Google; Airbus; Landsat / Copernicus', '© OpenStreetMap contributors'])
+  assert.deepEqual(rows(30), ['Map data: Google; Airbus', 'Landsat / Copernicus', '© OpenStreetMap contributors'])
+  assert.deepEqual(app.creditRows('', 100, s => s.length), [''])
+})
+
 test('keyframes: values are met, angles take the short way, holds hold', () => {
   const key = (t, v, interp = 'smooth') => ({ id: `${t}`, t, v, interp })
   for (const interp of ['smooth', 'linear', 'ease', 'easeIn', 'easeOut', 'bezier', 'hold']) {

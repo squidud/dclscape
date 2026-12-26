@@ -97,6 +97,8 @@ export interface Runtime {
   mapAway: () => boolean
   frameCounter: number
   attribution: string
+  /** the same, read from the map right now */
+  mapCredits: () => string
   /** OpenStreetMap credit while ground traffic uses OSM data */
   osmCredit: string
   /** ground traffic is on and has a network */
@@ -153,6 +155,7 @@ export const runtime: Runtime = {
   mapAway: () => false,
   frameCounter: 0,
   attribution: '',
+  mapCredits: () => '',
   osmCredit: '',
   groundTraffic: false,
   listeners: new Set(),

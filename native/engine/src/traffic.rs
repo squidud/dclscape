@@ -188,7 +188,6 @@ pub struct Traffic {
     layout_beam: wgpu::BindGroupLayout,
     beam_buf: wgpu::Buffer,
     ubuf: wgpu::Buffer,
-    layout0: wgpu::BindGroupLayout,
     layout1: wgpu::BindGroupLayout,
     bind0: wgpu::BindGroup,
     mat_buf: Option<(wgpu::Buffer, wgpu::BindGroup, u64)>,
@@ -197,8 +196,6 @@ pub struct Traffic {
     env_parts: Vec<Vec<Vec<f32>>>,
     /// the light probe the map in `env` was mixed for
     env_sh: Option<[[f32; 4]; 9]>,
-    dfg: wgpu::Texture,
-    sampler: wgpu::Sampler,
     max_lod: f32,
     has_env: bool,
     subs: Vec<Sub>,
@@ -331,7 +328,7 @@ impl Traffic {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&decal_tex.create_view(&Default::default())) },
             ],
         });
-        let mut t = Traffic { dir, geos: HashMap::new(), albedo, lit, lamp, decal, beam, layout_beam, beam_buf, ubuf, layout0, layout1, bind0, mat_buf: None, env, env_parts, env_sh: None, dfg, sampler, max_lod, has_env, subs: vec![], sky: None };
+        let mut t = Traffic { dir, geos: HashMap::new(), albedo, lit, lamp, decal, beam, layout_beam, beam_buf, ubuf, layout1, bind0, mat_buf: None, env, env_parts, env_sh: None, max_lod, has_env, subs: vec![], sky: None };
         // geometry library
         let mut libs: Vec<_> = std::fs::read_dir(&t.dir)?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("lib_") && n.ends_with(".trf"))).collect();
         libs.sort();

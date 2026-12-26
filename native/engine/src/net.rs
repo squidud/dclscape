@@ -122,7 +122,7 @@ impl Net {
                 match r {
                     Err(_) => last = anyhow::anyhow!("no reply from {} in 90 s", u.host_str().unwrap_or("server")),
                     Ok(Err(e)) => last = e,
-                    Ok(Ok((st, b))) if st.as_u16() == 429 || st.is_server_error() => last = anyhow::anyhow!("HTTP {}", st.as_u16()),
+                    Ok(Ok((st, _))) if st.as_u16() == 429 || st.is_server_error() => last = anyhow::anyhow!("HTTP {}", st.as_u16()),
                     Ok(Ok((st, b))) => {
                         anyhow::ensure!(st.is_success(), "HTTP {}: {}", st.as_u16(), String::from_utf8_lossy(&b[..b.len().min(400)]));
                         return Ok(b.to_vec());

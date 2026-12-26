@@ -29,6 +29,7 @@ import { snowVisibilityM } from '../render/PrecipPass'
 import { captureWireframe, duplicateAnnotation, removeAnnotation, updateAnnotation } from './annotationActions'
 import { LABEL_PRESETS, outlineLook, type Annotation, type AnnotationAnim, type AnnotationStyle, type OutlineLook } from '../render/annotations'
 import { kbd } from '../lib/keys'
+import { sessionCredits } from '../lib/credits'
 
 export function useRuntime(): typeof runtime {
   const [, force] = useState(0)
@@ -706,24 +707,14 @@ const SkyLifeSection: FC = () => {
   )
 }
 
-// Every map/data provider seen this session (tile attributions change as the
-// camera moves), so the credit covers the whole shot, not just this frame.
-const seenCredits = new Set<string>()
-function collectCredits(): string[] {
-  const parts = [runtime.attribution, runtime.osmCredit].join(';').split(/[;·]/).map(t => t.trim()).filter(t => t !== '')
-  for (const t of parts) seenCredits.add(t)
-  return [...seenCredits]
-}
-
 /** Copy-and-paste attribution for end credits, shown when the burned-in credit is off. */
 const CreditCopy: FC = () => {
-  const [list, setList] = useState<string[]>(() => collectCredits())
+  const [text, setText] = useState(sessionCredits.line)
   const [copied, setCopied] = useState(false)
   useEffect(() => {
-    const id = window.setInterval(() => setList(collectCredits()), 1000)
+    const id = window.setInterval(() => setText(sessionCredits.line), 1000)
     return () => window.clearInterval(id)
   }, [])
-  const text = list.length === 0 ? '' : `Map data: ${list.join('; ')}`
   return (
     <div className="credit-copy">
       <p className="hint">Map credit (required when the burned-in line is off):</p>
