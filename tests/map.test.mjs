@@ -95,3 +95,16 @@ test('a refused key is said in plain words', () => {
   for (const m of ['Failed to load model with error code 404', 'GoogleCloudAuth: Failed to load data with error code 400', 'Invalid typed array length: 5']) assert.ok(!worthAgain(m), m)
   r.map.stop()
 })
+
+test("a building mapped in pieces: its outline is put together, whatever the pieces' order", () => {
+  const p = (lon, lat) => ({ lon, lat })
+  const [a, b, c, d] = [p(0, 0), p(4, 0), p(4, 3), p(0, 3)], [e, f, g] = [p(9, 9), p(10, 9), p(10, 10)]
+  const rings = app.joinRings([[c, d, a], [e, f], [a, b, c], [e, g, f], [p(50, 50)]])
+  assert.equal(rings.length, 2)
+  const area = r => Math.abs(r.reduce((s, q, i) => { const n = r[(i + 1) % r.length]; return s + q.lon * n.lat - n.lon * q.lat }, 0)) / 2
+  assert.deepEqual(rings.map(area), [12, .5])
+  assert.deepEqual(rings.map(r => r.length), [5, 4])
+  // a gap in the map: what there is, and no endless search
+  assert.deepEqual(app.joinRings([[a, b, c], [e, f, g]]), [[a, b, c], [e, f, g]])
+  assert.deepEqual(app.joinRings([]), [])
+})

@@ -16,6 +16,7 @@ import { Raycaster, Vector3, type BufferGeometry, type Camera, type Matrix4, typ
 import { ecefToGeo, geoToECEF } from '../lib/geo'
 import { overpass, type OsmEl, type OsmWay } from '../sim/ground'
 import { hashedName, readStored, storedNames, writeStored } from '../lib/osmStore'
+import { joinRings, type LonLat } from '../lib/rings'
 
 /** fade: opacity. draw: lines draw themselves, then the text wipes in. rise: the text slides up into place. pop: grows from its point. */
 export type AnnotationAnim = 'fade' | 'draw' | 'rise' | 'pop'
@@ -889,8 +890,8 @@ export async function buildingBoxAt(lon: number, lat: number, tiles: { group: im
     for (const e of elements) {
       if (e.type === 'way' && (e as OsmWay).geometry?.length > 2) out.push({ poly: (e as OsmWay).geometry.map(toXY), tags: e.tags ?? {} })
       if (e.type === 'relation') {
-        const outer = (e.members ?? []).filter(m => m.role === 'outer' && m.geometry != null).flatMap(m => (m.geometry ?? []).filter((g): g is { lat: number; lon: number } => g != null))
-        if (outer.length > 2) out.push({ poly: outer.map(toXY), tags: e.tags ?? {} })
+        const outer = (e.members ?? []).filter(m => m.role === 'outer').map(m => (m.geometry ?? []).filter((g): g is LonLat => g != null))
+        for (const ring of joinRings(outer)) out.push({ poly: ring.map(toXY), tags: e.tags ?? {} })
       }
     }
     return out
