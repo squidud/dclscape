@@ -37,7 +37,14 @@ export function newProduction(): void {
   const { type, googleKey, ionToken, ionAsset, url } = getState().project.source
   const shot = { id: newId(), time: 0, project: { ...defaultProject(), source: { type, googleKey, ionToken, ionAsset, url } } }
   activate({ id: newId(), name: 'Untitled Project', active: shot.id, shots: [shot] }, null)
-  useStore.setState({ filePath: null })
+  // an empty project has nothing to lose: only what is done to it from here on is an unsaved change
+  useStore.setState({ filePath: null, savedSignature: signature(currentProduction()) })
+}
+
+/** The very first start: a new project, not an unsaved one. */
+export function firstProduction(): void {
+  const { production, project } = getState()
+  if (production == null && JSON.stringify(project) === JSON.stringify(defaultProject())) newProduction()
 }
 
 export function selectShot(id: string): void {

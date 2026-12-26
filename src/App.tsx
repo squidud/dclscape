@@ -3,6 +3,7 @@ import { UpdateNotice } from './ui/UpdateNotice'
 import { CoverageNotice } from './ui/CoverageNotice'
 import { useEffect, useState, type FC } from 'react'
 import { closeProject, hookWindowClose, newProject, openFromSystem, openProject, saveCopy, saveProject } from './state/projectFile'
+import { firstProduction } from './state/production'
 import { selectAllKeys } from './ui/menus'
 import { isTauri } from './lib/native'
 
@@ -48,6 +49,7 @@ const App: FC = () => {
   // dialog open, like any desktop app (and keep WebView2's own Ctrl+S / Ctrl+O
   // "save page" / "open file" from firing)
   useEffect(() => {
+    firstProduction()
     void hookWindowClose()
     const onFileKey = (e: KeyboardEvent): void => {
       if (!(e.ctrlKey || e.metaKey)) return
@@ -83,6 +85,18 @@ const App: FC = () => {
       await take()
     })()
     return () => { gone = true; off?.() }
+  }, [])
+
+  // the web view's own keys: a reload would end a render, and there is nothing to print
+  useEffect(() => {
+    if (!isTauri()) return
+    const onKey = (e: KeyboardEvent): void => {
+      const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase()
+      const reload = k === 'f5' || (mod && k === 'r')
+      if ((reload && (!import.meta.env.DEV || getState().ui.exporting)) || (mod && k === 'p')) e.preventDefault()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
   // global shortcuts

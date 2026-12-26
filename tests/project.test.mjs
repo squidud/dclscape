@@ -23,6 +23,18 @@ test('only real changes count as unsaved', () => {
   assert.notEqual(app.signature({ ...p, name: 'Other' }), was)
 })
 
+test('an empty project has nothing to save', () => {
+  const unsaved = () => app.getState().savedSignature !== app.signature(app.currentProduction())
+  app.firstProduction()
+  assert.equal(unsaved(), false, 'the very first start')
+  app.getState().addKey('alt', 1, 200)
+  assert.equal(unsaved(), true, 'a keyframe')
+  app.firstProduction()
+  assert.equal(app.getState().project.tracks.alt.length, 1, 'work is never replaced')
+  app.newProduction()
+  assert.equal(unsaved(), false, 'New project')
+})
+
 test('projects from the first versions still open', () => {
   const project = { ...app.defaultProject(), name: 'Old' }
   const p = app.parseProduction(JSON.stringify({ app: 'DCLScape', version: 1, project }))

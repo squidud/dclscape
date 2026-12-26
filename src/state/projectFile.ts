@@ -246,13 +246,19 @@ export function windowTitle(dirty = isDirty()): string {
 }
 
 let closeHooked = false
-/** Desktop: closing the window with unsaved changes asks first. */
+async function confirmEndRender(): Promise<boolean> {
+  const { ask } = await import('@tauri-apps/plugin-dialog')
+  return ask('A render is running. Closing DCLScape ends it. The frames finished so far are kept.', { title: 'DCLScape', kind: 'warning', okLabel: 'End Render and Close', cancelLabel: 'Keep Rendering' })
+}
+
+/** Desktop: closing the window during a render or with unsaved changes asks first. */
 export async function hookWindowClose(): Promise<void> {
   if (!isTauri() || closeHooked) return
   closeHooked = true
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
   await getCurrentWindow().onCloseRequested(async e => {
     try {
+      if (getState().ui.exporting && !(await confirmEndRender())) { e.preventDefault(); return }
       if (!locked() && isDirty() && !(await confirmDiscard('closing'))) { e.preventDefault(); return }
       // the last second of changes, and the mark that the project was just saved, are still in memory
       flushStore()
