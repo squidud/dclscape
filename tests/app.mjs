@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rolldown } from 'rolldown'
 
 const root = fileURLToPath(new URL('..', import.meta.url)).replaceAll('\\', '/')
-const MODULES = ['lib/clock', 'lib/keys', 'lib/timeline', 'lib/geo', 'lib/exposure', 'lib/bodies', 'lib/lenses', 'lib/locations', 'lib/projectArchive', 'state/production', 'state/settings', 'state/store', 'sim/ground', 'sim/junctions', 'render/inPicture', 'render/mapAgain', 'lib/safeName']
+const MODULES = ['lib/clock', 'lib/keys', 'lib/timeline', 'lib/geo', 'lib/exposure', 'lib/bodies', 'lib/lenses', 'lib/locations', 'lib/places', 'lib/projectArchive', 'state/production', 'state/settings', 'state/store', 'sim/ground', 'sim/junctions', 'render/inPicture', 'render/mapAgain', 'lib/safeName']
 
 // what the page would have
 const kept = new Map()

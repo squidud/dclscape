@@ -135,11 +135,31 @@ export async function nominatimSearch(q: string, signal: AbortSignal): Promise<P
   })
 }
 
-/** "41.8789, -87.6359" or "41.8789 -87.6359" → a place at those coordinates. */
+// 41.8789 · 41.8789° · 41°52'43.9", with N, S, E or W before or after both numbers
+const ANGLE = `(-?\\d+(?:\\.\\d+)?)\\s*°?(?:\\s*(\\d+(?:\\.\\d+)?)\\s*['′’](?:\\s*(\\d+(?:\\.\\d+)?)\\s*(?:["″”]|''))?)?`, SIDE = '\\s*([NSEW])?\\s*'
+const COORDS = [`${ANGLE}${SIDE}(?:[,;]\\s*|\\s)${ANGLE}${SIDE}`, `${SIDE}${ANGLE}(?:\\s*[,;]|\\s)${SIDE}${ANGLE}`].map(p => new RegExp(`^${p}$`, 'i'))
+/** Coordinates as maps write them ("41.8789, -87.6359", 41°52'43.9"N 87°38'09.1"W), or a Google Maps link → a place there. */
 export function parseCoords(q: string): Place | null {
-  const m = q.trim().match(/^(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)$/)
-  if (m == null) return null
-  const lat = parseFloat(m[1]), lon = parseFloat(m[2])
+  const text = q.trim()
+  // the place a link is about, or else the middle of its map
+  const link = /^https?:/i.test(text) ? text.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) ?? text.match(/[@=](-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i) : null
+  let lat: number, lon: number
+  if (link != null) { lat = parseFloat(link[1]); lon = parseFloat(link[2]) }
+  else {
+    const after = text.match(COORDS[0]), m = after ?? text.match(COORDS[1])
+    if (m == null) return null
+    const angle = (i: number, s: number): { v: number; side: string } => {
+      const side = (m[s] ?? '').toUpperCase(), v = Math.abs(parseFloat(m[i])) + (parseFloat(m[i + 1] ?? '0') + parseFloat(m[i + 2] ?? '0') / 60) / 60
+      return { v: m[i].startsWith('-') || side === 'S' || side === 'W' ? -v : v, side }
+    }
+    let [a, b] = after != null ? [angle(1, 4), angle(5, 8)] : [angle(2, 1), angle(6, 5)]
+    // both have a letter or neither ("14 E 23" is an address), and east-west may come first
+    if (a.side !== '' || b.side !== '') {
+      if (/[EW]/.test(a.side)) [a, b] = [b, a]
+      if (!/[NS]/.test(a.side) || !/[EW]/.test(b.side)) return null
+    }
+    lat = a.v; lon = b.v
+  }
   if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null
   return { name: `${lat.toFixed(5)}, ${lon.toFixed(5)}`, detail: 'Coordinates', kind: 'Point', lon, lat }
 }
@@ -202,9 +222,10 @@ interface WikiPage {
 
 let wikiPause = 0
 async function wiki(query: string, signal?: AbortSignal): Promise<WikiPage[]> {
-  if (Date.now() < wikiPause) return []
+  // (an error, not an empty answer: that would be remembered)
+  if (Date.now() < wikiPause) throw Error('waiting')
   const r = await fetch(WIKI + query, { signal })
-  if (r.status === 429 || r.status === 503) { wikiPause = Date.now() + 1000 * Math.max(5, Number(r.headers.get('retry-after')) || 60); return [] }
+  if (r.status === 429 || r.status === 503) { wikiPause = Date.now() + 1000 * Math.max(5, Number(r.headers.get('retry-after')) || 60); throw Error('waiting') }
   if (!r.ok) throw Error(String(r.status))
   const j = await r.json() as { query?: { pages?: WikiPage[] } }
   return (j.query?.pages ?? []).sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
@@ -258,7 +279,9 @@ export async function wikiSearch(q: string, signal: AbortSignal): Promise<Place[
   let found = (await wiki(`&generator=prefixsearch&redirects=1&gpslimit=10&gpssearch=${encodeURIComponent(q)}${PAGE}`, signal)).map(fromWiki).filter(p => p != null)
   // "castle in bavaria" is no title: look in the articles instead
   if (found.length < 2 && q.length >= 5) {
-    const more = (await wiki(`&generator=search&gsrlimit=20&gsrnamespace=0&gsrsearch=${encodeURIComponent(q)}${PAGE}`, signal)).map(fromWiki).filter(p => p?.photo != null) as Place[]
+    const pages = await wiki(`&generator=search&gsrlimit=20&gsrnamespace=0&gsrsearch=${encodeURIComponent(q)}${PAGE}`, signal).catch(() => null)
+    if (pages == null) return found
+    const more = pages.map(fromWiki).filter(p => p?.photo != null) as Place[]
     found = [...found, ...more.filter(m => !found.some(f => f.wiki === m.wiki))].slice(0, 8)
   }
   searched.set(key, found)

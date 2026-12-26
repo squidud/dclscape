@@ -10,6 +10,15 @@ test('a time of day is read as people write it', () => {
   for (let m = 0; m < 1440; m++) assert.equal(app.clock(app.parseClock(app.clock(m / 60))), app.clock(m / 60))
 })
 
+test('coordinates are read as maps write them', () => {
+  const at = (q) => { const p = app.parseCoords(q); return p == null ? null : [+p.lat.toFixed(4), +p.lon.toFixed(4)] }
+  const chicago = [41.8789, -87.6359]
+  for (const q of ['41.8789, -87.6359', ' 41.8789 -87.6359 ', '41.8789° N, 87.6359° W', 'N 41.8789 W 87.6359', '87.6359W 41.8789N', `41°52'44.0"N 87°38'09.2"W`, '41°52′44.0″ N, 87°38′09.2″ W',
+    'https://www.google.com/maps/@41.8789,-87.6359,17z', 'https://www.google.com/maps/place/Willis+Tower/@41.9,-87.7,17z/data=!3m1!8m2!3d41.8789!4d-87.6359', 'https://www.google.com/maps?q=41.8789,-87.6359&z=17']) assert.deepEqual(at(q), chicago, q)
+  assert.deepEqual(at(`33°51'25"S 151°12'55"E`), [-33.8569, 151.2153])
+  for (const q of ['', '41.8789', '14 E 23', '14 e jackson', '233 S Wacker', '91, 10', '10, 181', 'https://example.com', 'N 41 S 87', '1600 1700']) assert.equal(at(q), null, q)
+})
+
 test('shortcuts are shown with Mac signs on a Mac only', () => {
   assert.equal(app.kbd('Ctrl+Shift+S', false), 'Ctrl+Shift+S')
   assert.equal(app.kbd('Ctrl+Shift+S', true), '⇧⌘S')
