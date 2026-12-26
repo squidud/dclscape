@@ -26,6 +26,16 @@ test('shortcuts are shown with Mac signs on a Mac only', () => {
   assert.equal(app.kbd('Ctrl+click', true), '⌘-click')
 })
 
+test('shortcuts work on every keyboard', () => {
+  const at = (key, code) => app.keyOf({ key, code })
+  assert.equal(at('S', 'KeyS'), 's')
+  for (const [key, code, is] of [['ц', 'KeyW', 'w'], ['Ы', 'KeyS', 's'], ['ש', 'KeyA', 'a'], ['ㅈ', 'KeyW', 'w'], ['Process', 'KeyD', 'd'], ['ß', 'KeyS', 's'], ['Dead', 'KeyE', 'e'], ['б', 'Comma', ','], ['х', 'BracketLeft', '[']]) assert.equal(at(key, code), is, key)
+  // Latin layouts keep what is printed on the key
+  for (const [key, code, is] of [['z', 'KeyY', 'z'], ['a', 'KeyQ', 'a'], ['m', 'Semicolon', 'm'], [',', 'KeyM', ','], ['ö', 'Semicolon', 'ö']]) assert.equal(at(key, code), is, key)
+  assert.deepEqual([at('&', 'Digit1'), at('!', 'Digit1'), at('1', 'Numpad1')], ['1', '1', '1'])
+  assert.deepEqual([at('Escape', 'Escape'), at('ArrowUp', 'ArrowUp'), at(' ', 'Space')], ['escape', 'arrowup', ' '])
+})
+
 test('keyframes: values are met, angles take the short way, holds hold', () => {
   const key = (t, v, interp = 'smooth') => ({ id: `${t}`, t, v, interp })
   for (const interp of ['smooth', 'linear', 'ease', 'easeIn', 'easeOut', 'bezier', 'hold']) {

@@ -5,6 +5,7 @@ import { useEffect, useState, type FC } from 'react'
 import { closeProject, hookWindowClose, newProject, openFromSystem, openProject, saveCopy, saveProject } from './state/projectFile'
 import { firstProduction } from './state/production'
 import { selectAllKeys } from './ui/menus'
+import { keyOf } from './lib/keys'
 import { isTauri } from './lib/native'
 
 import { Viewport } from './render/Viewport'
@@ -53,7 +54,7 @@ const App: FC = () => {
     void hookWindowClose()
     const onFileKey = (e: KeyboardEvent): void => {
       if (!(e.ctrlKey || e.metaKey)) return
-      const k = e.key.toLowerCase()
+      const k = keyOf(e)
       const stop = (): void => { e.preventDefault(); e.stopPropagation() }
       if (e.altKey) { if (k === 's') { stop(); void saveCopy() } return }
       if (k === 's') { stop(); void saveProject(e.shiftKey) }
@@ -91,7 +92,7 @@ const App: FC = () => {
   useEffect(() => {
     if (!isTauri()) return
     const onKey = (e: KeyboardEvent): void => {
-      const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase()
+      const mod = e.ctrlKey || e.metaKey, k = keyOf(e)
       const reload = k === 'f5' || (mod && k === 'r')
       if ((reload && (!import.meta.env.DEV || getState().ui.exporting)) || (mod && k === 'p')) e.preventDefault()
     }
@@ -107,19 +108,19 @@ const App: FC = () => {
       const gear = modal?.classList.contains('lens-editor') === true
       if (modal != null && !gear) return
       const st = getState()
-      const mod = e.ctrlKey || e.metaKey
+      const mod = e.ctrlKey || e.metaKey, k = keyOf(e)
       // Ctrl+F: find a place, also from inside another field
-      if (!gear && mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); findPlace(); return }
+      if (!gear && mod && !e.altKey && !e.shiftKey && k === 'f') { e.preventDefault(); findPlace(); return }
       // Undo/redo work everywhere except while typing: a slider or dropdown keeps
       // focus after you use it, and Ctrl+Z there should undo that change.
       const typing = e.target instanceof HTMLElement && (e.target.closest('textarea,[contenteditable]') != null ||
         (e.target instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button', 'color'].includes(e.target.type)))
-      if (mod && !typing && e.key.toLowerCase() === 'z') { e.preventDefault(); (e.target as HTMLElement).blur?.(); if (e.shiftKey) st.redo(); else st.undo(); return }
-      if (mod && !typing && e.key.toLowerCase() === 'y') { e.preventDefault(); (e.target as HTMLElement).blur?.(); st.redo(); return }
+      if (mod && !typing && k === 'z') { e.preventDefault(); (e.target as HTMLElement).blur?.(); if (e.shiftKey) st.redo(); else st.undo(); return }
+      if (mod && !typing && k === 'y') { e.preventDefault(); (e.target as HTMLElement).blur?.(); st.redo(); return }
       if (gear) return
       if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]') != null) return
       // Ctrl+A: every keyframe of the shot (dopesheet, curves and flight path share the selection)
-      if (mod && e.key.toLowerCase() === 'a') {
+      if (mod && k === 'a') {
         e.preventDefault()
         if (e.shiftKey) { st.setUI({ selectedKeys: [] }); return } // Ctrl+Shift+A: deselect all
         selectAllKeys()
@@ -127,17 +128,17 @@ const App: FC = () => {
         st.setUI({ status: n > 0 ? `${n} keyframes selected` : 'No keyframes in this shot' })
         return
       }
-      if (st.ui.viewMode !== 'orbit' && 'wasdqe123r'.includes(e.key.toLowerCase())) return
-      if (e.key.toLowerCase() === 'f' && !mod) { st.setUI({ focusPick: !st.ui.focusPick }); return }
+      if (st.ui.viewMode !== 'orbit' && 'wasdqe123r'.includes(k)) return
+      if (k === 'f' && !mod) { st.setUI({ focusPick: !st.ui.focusPick }); return }
       if (e.key === 'Escape' && (st.ui.focusPick || st.ui.placeLife != null)) { st.setUI({ focusPick: false, placeLife: null, placeLifeId: null }); return }
       if (e.key === ' ') { e.preventDefault(); st.setUI({ playing: !st.ui.playing }); return }
-      if (e.key.toLowerCase() === 'k') { keyCameraPose(); return }
+      if (k === 'k') { keyCameraPose(); return }
       if (e.key === 'Delete' || e.key === 'Backspace') { if (st.ui.selectedKeys.length > 0) st.removeKeys(st.ui.selectedKeys); return }
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); jumpToKey(e.key === 'ArrowUp' ? 1 : -1); return }
       if (e.key === 'Home') { st.setUI({ time: 0 }); return }
       if (e.key === 'End') { st.setUI({ time: st.project.duration }); return }
-      if (e.key === ',' || e.key === '.') {
-        const step = 1 / st.project.fps * (e.key === ',' ? -1 : 1)
+      if (k === ',' || k === '.') {
+        const step = 1 / st.project.fps * (k === ',' ? -1 : 1)
         st.setUI({ time: Math.max(0, Math.min(st.project.duration, st.ui.time + step)), playing: false })
       }
     }

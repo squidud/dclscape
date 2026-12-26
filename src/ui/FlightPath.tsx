@@ -7,6 +7,7 @@
 // and every edit is one undo step. The path is drawn by evaluating the real
 // tracks, exactly as the camera does.
 
+import { keyOf } from '../lib/keys'
 import { openLink } from '../lib/native'
 import { fmtDistance, fmtHeight, fmtSpeed, useSettings } from '../state/settings'
 import { Clock, Crosshair, Diamond, ListChecks, LocateFixed, Maximize, Minus, Mountain, Plus, Spline, Trash2 } from 'lucide-react'
@@ -589,7 +590,7 @@ export const FlightPath: FC = () => {
   // keyboard: pane-local shortcuts; everything else (Delete, Space, K, ↑/↓, Ctrl+Z…) stays global
   const onPaneKey = (e: React.KeyboardEvent): void => {
     if (e.target instanceof HTMLElement && e.target.closest('input,select,textarea') != null) return
-    const k = e.key.toLowerCase()
+    const k = keyOf(e)
     const mod = e.ctrlKey || e.metaKey
     let used = true
     if (mod && k === 'a') st().setUI({ selectedKeys: camKeys.flatMap(c => c.refs) })

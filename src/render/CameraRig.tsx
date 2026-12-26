@@ -15,6 +15,7 @@ import { PerspectiveCamera, Quaternion, Raycaster, Vector2, Vector3 } from 'thre
 
 import { getState, useStore } from '../state/store'
 import { notifyRuntime, runtime } from '../state/runtime'
+import { keyOf } from '../lib/keys'
 import { applyLookAt, applyPose, ecefToGeo, geoToECEF, readPose, enu } from '../lib/geo'
 import { evaluateAll, newKeyId, sortKeys, type Keyframe, type Tracks } from '../lib/timeline'
 import { getBody } from '../lib/bodies'
@@ -125,20 +126,22 @@ export const CameraRig: FC = () => {
     const el = gl.domElement
     const down = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]') != null) return
-      const k = e.key.toLowerCase()
+      // (a window on top has the keyboard; Ctrl or Cmd makes it a shortcut, and a Mac never says when its letter is let go)
+      if ((e.ctrlKey && !e.altKey) || e.metaKey || document.querySelector('[aria-modal="true"]') != null) return
+      const k = keyOf(e)
       const ui = getState().ui
       if (ui.viewMode !== 'orbit') {
         if (k === '1') setSpeedMode(0)
         if (k === '2') setSpeedMode(1)
         if (k === '3') setSpeedMode(2)
-        if (k === 'r' && !e.ctrlKey && !e.metaKey) toggleRecording()
+        if (k === 'r') toggleRecording()
         if (k === '[' || k === ']') { nudgeFlySpeed(k === ']' ? 1 : -1); e.preventDefault() }
         // flight keys must not trigger the app's shortcuts / page scroll
         if (['w', 'a', 's', 'd', 'e', 'q', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) e.preventDefault()
       }
       keys.add(k)
     }
-    const up = (e: KeyboardEvent): void => { keys.delete(e.key.toLowerCase()) }
+    const up = (e: KeyboardEvent): void => { if (e.key === 'Meta') keys.clear(); else keys.delete(keyOf(e)) }
     const blur = (): void => keys.clear()
     const move = (e: MouseEvent): void => { if (document.pointerLockElement === el) addMouse(e.movementX, e.movementY) }
     const click = (e: MouseEvent): void => {

@@ -14,7 +14,7 @@ import { runtime } from '../state/runtime'
 import { FlightPath } from './FlightPath'
 import { useLive, useUi } from './live'
 import { copyKeys, keyMenu, laneMenu, pasteKeys, trackMenu } from './menus'
-import { kbd } from '../lib/keys'
+import { kbd, keyOf } from '../lib/keys'
 
 const NO_KEYS: Keyframe[] = []
 const LABEL_W = 170
@@ -340,7 +340,7 @@ export const Timeline: FC = () => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return
       if (e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable]') != null) return
       if (document.querySelector('[aria-modal="true"], .ctx-menu') != null) return
-      const k = e.key.toLowerCase()
+      const k = keyOf(e)
       if (k === 'c' && getState().ui.selectedKeys.length > 0) { e.preventDefault(); copyKeys() }
       else if (k === 'v') { e.preventDefault(); pasteKeys() }
     }

@@ -15,7 +15,7 @@ import { ContextMenuHost } from './ContextMenu'
 import { ConfirmHost } from './confirm'
 import { applyUiScale, getSettings } from '../state/settings'
 import { useAutosave } from '../state/autosave'
-import { kbd } from '../lib/keys'
+import { kbd, keyOf } from '../lib/keys'
 
 /** Unsaved changes? The check writes out the whole project, so it runs a moment after a change, not at every step of a drag. */
 function useDirty(): boolean {
@@ -51,7 +51,7 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
   useEffect(() => {
     void applyUiScale(getSettings().uiScale)
     const onKey = (e: KeyboardEvent): void => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key !== ',') return
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || keyOf(e) !== ',') return
       e.preventDefault(); e.stopPropagation()
       setSettingsOpen(o => !o)
     }
