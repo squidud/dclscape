@@ -12,6 +12,11 @@ export function openLink(url: string): void {
   void import('@tauri-apps/api/core').then(({ invoke }) => invoke('open_link', { url })).catch(e => console.warn('Could not open the page', e))
 }
 
+/** While a render runs, the computer does not go to sleep by itself (the desktop app; the display may). */
+export const keepAwake = (on: boolean): void => {
+  if (isTauri()) void import('@tauri-apps/api/core').then(({ invoke }) => invoke('keep_awake', { on })).catch(e => console.warn('Could not keep the computer awake', e))
+}
+
 export async function writeBytes(path: string, data: Blob | Uint8Array): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core')
   const size = data instanceof Blob ? data.size : data.byteLength

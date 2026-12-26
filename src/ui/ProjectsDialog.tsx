@@ -56,7 +56,6 @@ export const ProjectsDialog: FC<Props> = ({ onClose, onNew, onOpen, onSave, onSa
             <button disabled={locked} onClick={() => addShot(false)}>New shot</button>
             <button disabled={locked} onClick={() => addShot(true)}>Duplicate active shot</button>
           </div>
-          <RenderQueue shots={production.shots} locked={rendererLocked} onRunning={setQueueRunning} />
           <div className="shot-list">
             {production.shots.map((shot, i) => <div className="shot-row" key={shot.id} onContextMenu={e => openContextMenu(e, [
               { label: 'Open', icon: FolderOpen, disabled: locked || shot.id === production.active, onSelect: () => selectShot(shot.id) },
@@ -82,6 +81,7 @@ export const ProjectsDialog: FC<Props> = ({ onClose, onNew, onOpen, onSave, onSa
               }}>{removing === shot.id ? 'Confirm delete' : 'Delete'}</button>
             </div>)}
           </div>
+          <RenderQueue shots={production.shots} locked={rendererLocked} onRunning={setQueueRunning} />
         </div>
       </div>
     </div>

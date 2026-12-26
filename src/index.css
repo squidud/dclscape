@@ -538,7 +538,11 @@ body:is(.sizing-x, .sizing-y) * { user-select: none; }
 .shot-row { display: grid; grid-template-columns: auto minmax(80px, 1fr) minmax(75px, 1fr) auto auto auto; gap: 6px; align-items: center; }
 .shot-row input { width: 100%; min-width: 0; }
 .shot-row .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.queue-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.queue-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; min-height: 26px; }
+.queue-row label { display: flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; cursor: pointer; }
+.queue-row input { flex: none; width: auto; margin: 0; }
+.queue-row label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-row > span { flex: none; max-width: 60%; text-align: right; }
 
 /* inline text buttons inside hints */
 button.link { background: none; border: none; padding: 0 2px; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; box-shadow: none; }

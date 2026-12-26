@@ -1,8 +1,9 @@
 import { LiquidFill } from './Liquid'
 import { useRef, useState, type FC } from 'react'
-import { canEncodeH264, pickDirectory, runExport, type ExportFormat, type ExportProgress } from '../render/exporter'
+import { canEncodeH264, formatEta, pickDirectory, runExport, type ExportFormat, type ExportProgress } from '../render/exporter'
+import { engineSupport } from '../render/nativeExport'
 import { RESOLUTIONS } from '../lib/bodies'
-import { FORMATS, STILL_FORMATS } from './ExportDialog'
+import { FORMATS, QUALITY, STILL_FORMATS } from './ExportDialog'
 import { currentProduction, selectShot } from '../state/production'
 import { getState, type ShotEntry } from '../state/store'
 import { Section } from './controls'
@@ -22,6 +23,7 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
   const [statuses, setStatuses] = useState<Record<string, JobState>>({})
   const [error, setError] = useState('')
   const [running, setRunning] = useState(false)
+  const [now, setNow] = useState('')
   const abort = useRef<AbortController | null>(null)
   const directory = useRef<FileSystemDirectoryHandle | null>(null)
   const update = (id: string, status: JobState): void => setStatuses(prev => ({ ...prev, [id]: status }))
@@ -52,13 +54,20 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
           if (options == null) {
             const res = RESOLUTIONS.find(r => r.id === project.resolutionId) ?? RESOLUTIONS[0]
             const format: ExportFormat = await canEncodeH264(res.w, res.h) ? 'mp4' : 'png8'
-            options = { format, start: 0, end: project.duration, still: false, motionSamples: 8, waitForTiles: true, tileQuality: 3, warmup: 2 }
+            const { motionSamples, tileQuality, warmup } = QUALITY.high
+            options = { format, start: 0, end: project.duration, still: false, motionSamples, waitForTiles: true, tileQuality, warmup }
           }
+          const renderer = options.renderer !== 'browser' && engineSupport(options.format) == null ? 'engine' : 'browser'
           const start = Math.max(0, Math.min(options.still ? project.duration : Math.max(0, project.duration - 1 / project.fps), options.still || options.customRange ? options.start : 0))
           const end = options.still ? start : Math.min(project.duration, Math.max(start + 1 / project.fps, options.customRange ? options.end : project.duration))
-          const progress = (p: ExportProgress): void => update(shot.id, { label: `${p.stage} · ${p.frame}/${p.total}`, value: p.frame > 0 ? p.frame / Math.max(1, p.total) : null })
+          const turn = `Shot ${ids.indexOf(shot.id) + 1} of ${ids.length}`
+          const progress = (p: ExportProgress): void => {
+            update(shot.id, { label: p.total > 1 ? `Frame ${p.frame} of ${p.total}` : 'Rendering', value: p.frame > 0 ? p.frame / Math.max(1, p.total) : null })
+            setNow(`${turn} · ${p.stage}${p.eta > 0 ? ` · ${formatEta(p.eta)}` : ''}`)
+          }
+          setNow(turn)
           update(shot.id, { label: 'Preparing', value: null })
-          await runExport({ ...options, start, end, directory: output, outputName: `${String(index + 1).padStart(2, '0')}_${slug(project.name)}` }, progress, controller.signal)
+          await runExport({ ...options, renderer, start, end, directory: output, outputName: `${String(index + 1).padStart(2, '0')}_${slug(project.name)}` }, progress, controller.signal)
           update(shot.id, { label: 'Rendered' })
         } catch (e) {
           const cancelled = controller.signal.aborted
@@ -94,13 +103,13 @@ export const RenderQueue: FC<{ shots: ShotEntry[]; locked: boolean; onRunning: (
       }}>
         {statuses[shot.id]?.value !== undefined && <LiquidFill value={statuses[shot.id].value ?? null} />}
         <label><input type="checkbox" disabled={locked || running} checked={selected.includes(shot.id)}
-          onChange={e => setSelected(prev => e.target.checked ? [...prev, shot.id] : prev.filter(id => id !== shot.id))} /> {shot.project.name}</label>
+          onChange={e => setSelected(prev => e.target.checked ? [...prev, shot.id] : prev.filter(id => id !== shot.id))} /><span>{shot.project.name}</span></label>
         <span className={statuses[shot.id]?.failed ? 'warn' : 'muted'}
           title={shot.project.exportSettings == null ? 'Default render settings. To change the format or range, open this shot and use Export → Save shot settings.' : 'Saved with Export → Save shot settings'}>
           {statuses[shot.id]?.label ?? (shot.project.exportSettings == null ? 'MP4 · default' : `${formatName(shot.project.exportSettings.format)}${shot.project.exportSettings.still ? ' · still' : ''}`)}
         </span>
       </div>)}
-      <p className="hint">Uses each shot's saved export settings (MP4 if none).</p>
+      <p className="hint">{running ? now : "Uses each shot's saved export settings (MP4 if none)."}</p>
       <div className="btn-row">
         {running ? <button onClick={() => abort.current?.abort()}>Cancel queue</button> : <>
           <button disabled={locked || queued.length === 0} onClick={() => void render(queued)}>Choose folder & render</button>

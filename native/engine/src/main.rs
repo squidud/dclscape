@@ -13,6 +13,7 @@ mod lightning;
 mod traffic;
 mod dfg_lut;
 mod arena;
+mod awake;
 mod clouds;
 mod fsx;
 mod gpu;

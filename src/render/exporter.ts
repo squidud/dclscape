@@ -25,7 +25,7 @@ import { encodePNG16, toImageData } from './encoders'
 import { PIECE_MARGIN, PieceRenderer, slotBytes, type Piece } from './pieceRender'
 import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
-import { encodeProres, nativePickDirectory, writeBytes } from '../lib/native'
+import { encodeProres, keepAwake, nativePickDirectory, writeBytes } from '../lib/native'
 import { tileMemory } from './tileMemory'
 import * as NE from './nativeExport'
 import { resetTrafficLibrary } from './nativeTraffic'
@@ -589,7 +589,13 @@ async function settleGround(step: () => void, signal: AbortSignal): Promise<void
 }
 
 export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
-  if (opts.renderer === 'engine') return runEngineExport(opts, onProgress, signal)
+  keepAwake(true)
+  try {
+    await (opts.renderer === 'engine' ? runEngineExport : runBrowserExport)(opts, onProgress, signal)
+  } finally { keepAwake(false) }
+}
+
+async function runBrowserExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
   const st = getState()
   const { project } = st
   const medium = getBody(project.bodyId).medium

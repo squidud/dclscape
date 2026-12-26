@@ -1,9 +1,29 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tauri::Manager;
 mod tool_install;
 mod engine;
 mod links;
 mod prores;
+#[path = "../../native/engine/src/awake.rs"]
+mod awake;
+
+/// Puts `bytes` at `path`, whole or not at all: written beside it, then swapped in, so a crash or a
+/// full disk never tears the file that was there. `sure`: on the disk itself before the swap. A power
+/// cut within a few seconds can leave an empty file otherwise, with the old one gone as well.
+fn put_file(path: &Path, bytes: &[u8], sure: bool) -> Result<(), String> {
+  use std::io::Write;
+  let mut tmp = path.as_os_str().to_owned();
+  tmp.push(".part");
+  let put = || {
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    if sure { f.sync_all()?; }
+    drop(f);
+    std::fs::rename(&tmp, path)
+  };
+  put().map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })
+}
 
 /// The webview's localStorage is not a reliable place for app state: WebView2
 /// batches and rate-limits its writes, so state written shortly before the app
@@ -22,16 +42,15 @@ fn load_state(app: tauri::AppHandle) -> Result<Option<String>, String> {
   }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_state(app: tauri::AppHandle, text: String) -> Result<(), String> {
+  static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+  let _turn = ONE_AT_A_TIME.lock();
   let path = state_path(&app)?;
   if let Some(dir) = path.parent() {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
   }
-  // write then rename, so a crash mid-write never leaves a torn file
-  let tmp = path.with_extension("json.tmp");
-  std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-  std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+  put_file(&path, text.as_bytes(), true)
 }
 
 /// OpenStreetMap data, kept for good: every area downloaded from the public
@@ -60,10 +79,7 @@ fn osm_write(app: tauri::AppHandle, name: String, text: String) -> Result<(), St
   if !osm_name_ok(&name) { return Err("bad name".into()); }
   let dir = osm_dir(&app)?;
   std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-  let path = dir.join(&name);
-  let tmp = dir.join(format!("{name}.tmp"));
-  std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-  std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+  put_file(&dir.join(&name), text.as_bytes(), true)
 }
 
 #[tauri::command]
@@ -74,7 +90,7 @@ fn osm_names(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
     Err(e) => return Err(e.to_string()),
   };
-  Ok(rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| osm_name_ok(n) && !n.ends_with(".tmp")).collect())
+  Ok(rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| osm_name_ok(n) && !n.ends_with(".tmp") && !n.ends_with(".part")).collect())
 }
 
 /// Write raw bytes to an absolute path chosen by the user in a native dialog.
@@ -95,13 +111,8 @@ fn write_file(request: tauri::ipc::Request) -> Result<(), String> {
   if let Some(parent) = p.parent() {
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
   }
-  // write then rename, so a crash or full disk mid-write never leaves a torn
-  // file in place of the user's existing one (Save overwrites project files)
-  let mut tmp = p.clone().into_os_string();
-  tmp.push(".part");
-  let tmp = PathBuf::from(tmp);
-  std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-  std::fs::rename(&tmp, &p).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })
+  // projects and whatever takes another file's place; not every big frame of an image sequence
+  put_file(&p, bytes, bytes.len() < 4 << 20 || p.exists())
 }
 
 /// Read a file the user picked in a native Open dialog (project files), as raw bytes.
@@ -130,7 +141,7 @@ fn write_part(request: tauri::ipc::Request) -> Result<(), String> {
   put_piece(&p, at, fresh, bytes)
 }
 
-fn put_piece(p: &std::path::Path, at: u64, fresh: bool, bytes: &[u8]) -> Result<(), String> {
+fn put_piece(p: &Path, at: u64, fresh: bool, bytes: &[u8]) -> Result<(), String> {
   use std::io::{Seek, SeekFrom, Write};
   if let (true, Some(dir)) = (fresh, p.parent()) {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -140,10 +151,23 @@ fn put_piece(p: &std::path::Path, at: u64, fresh: bool, bytes: &[u8]) -> Result<
   f.write_all(bytes).map_err(|e| e.to_string())
 }
 
-/// The unfinished file is complete: give it its real name.
-#[tauri::command]
+/// The unfinished file is complete: give it its real name, once it is on the disk (see put_file).
+#[tauri::command(async)]
 fn finish_part(part: String, path: String) -> Result<(), String> {
-  std::fs::rename(unfinished(&part)?, PathBuf::from(path)).map_err(|e| e.to_string())
+  let part = unfinished(&part)?;
+  std::fs::File::options().write(true).open(&part).and_then(|f| f.sync_all()).map_err(|e| e.to_string())?;
+  std::fs::rename(part, PathBuf::from(path)).map_err(|e| e.to_string())
+}
+
+#[derive(Default)]
+struct Awake(Mutex<Option<awake::KeepAwake>>);
+
+/// While a render runs, the computer does not go to sleep by itself. (Not async: it has to end on the thread it began on.)
+#[tauri::command]
+fn keep_awake(state: tauri::State<Awake>, on: bool) {
+  if let Ok(mut a) = state.0.lock() {
+    if on != a.is_some() { *a = on.then(awake::KeepAwake::new); }
+  }
 }
 
 #[tauri::command]
@@ -273,7 +297,7 @@ struct PendingOpen(std::sync::Mutex<Option<String>>);
 fn project_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
   args.into_iter().skip(1).find(|a| {
     let l = a.to_lowercase();
-    (l.ends_with(".dclscape") || l.ends_with(".dclpack") || l.ends_with(".json")) && std::path::Path::new(a).is_file()
+    (l.ends_with(".dclscape") || l.ends_with(".dclpack") || l.ends_with(".json")) && Path::new(a).is_file()
   })
 }
 
@@ -321,12 +345,13 @@ pub fn run() {
       }
       if let Some(path) = project_arg(args) { hand_over(app, path); }
     }))
+    .manage(Awake::default())
     .manage(PendingOpen(std::sync::Mutex::new(project_arg(std::env::args()))))
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_process::init())
     .manage(engine::Engine::default())
-    .invoke_handler(tauri::generate_handler![take_pending_project, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, tool_install::install_ffmpeg, prores::ffmpeg_available, prores::encode_prores, engine::engine_start, links::open_link])
+    .invoke_handler(tauri::generate_handler![take_pending_project, keep_awake, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, tool_install::install_ffmpeg, prores::ffmpeg_available, prores::encode_prores, engine::engine_start, links::open_link])
     .setup(|app| {
       tool_install::init_tools_dir(app.handle());
       #[cfg(windows)]
@@ -365,6 +390,23 @@ pub fn run() {
 #[cfg(test)]
 mod part_tests {
   use super::*;
+  #[test]
+  fn a_file_is_replaced_whole_or_not_at_all() {
+    let d = std::env::temp_dir().join(format!("dcl_put_test_{}", std::process::id()));
+    std::fs::create_dir_all(d.join("taken.dclscape").join("x")).unwrap();
+    let p = d.join("Müller & Co.dclscape");
+    for (text, sure) in [("a long first version", true), ("second", true), ("third one", false)] {
+      put_file(&p, text.as_bytes(), sure).unwrap();
+      assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+    }
+    // what cannot be put in place leaves nothing behind
+    assert!(put_file(&d.join("taken.dclscape"), b"x", true).is_err());
+    assert!(put_file(&d.join("no such folder").join("a"), b"x", true).is_err());
+    let mut left: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, ["Müller & Co.dclscape", "taken.dclscape"]);
+    let _ = std::fs::remove_dir_all(&d);
+  }
   #[test]
   fn pieces_land_where_they_belong() {
     let d = std::env::temp_dir().join(format!("dcl_part_test_{}", std::process::id()));

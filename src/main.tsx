@@ -6,10 +6,12 @@ import './index.css'
 import './workspace.css'
 import { boot, endBoot } from './lib/boot'
 import { mirrorDurableStorage, restoreDurableStorage } from './lib/durableStorage'
+import { keepAwake } from './lib/native'
 
 // restore the desktop app's saved state before the store reads localStorage
 void restoreDurableStorage().then(async () => {
   mirrorDurableStorage()
+  keepAwake(false) // (a page that is loaded anew has lost its render)
   const [{ default: App }, { Safe }] = await Promise.all([import('./App'), import('./ui/Safe')])
   createRoot(document.getElementById('root')!).render(<Safe><App /></Safe>)
   // (Viewport.tsx ends it with its first picture; this is for when none comes)

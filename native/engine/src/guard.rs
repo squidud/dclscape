@@ -151,7 +151,7 @@ impl Guard {
         let swap0 = s.swap_used;
         let w = g.clone();
         std::thread::Builder::new().name("memory guard".into()).spawn(move || {
-            let _awake = KeepAwake::new();
+            let _awake = crate::awake::KeepAwake::new();
             let card = crate::vram::Vram::new();
             while !w.done.load(Ordering::Relaxed) {
                 w.check(swap0, card.as_ref());
@@ -225,75 +225,5 @@ pub struct JobGuard(pub Arc<Guard>);
 impl Drop for JobGuard {
     fn drop(&mut self) {
         self.0.done.store(true, Ordering::Relaxed);
-    }
-}
-
-/// keeps the computer from idle-sleeping while it lives (the display may still sleep)
-struct KeepAwake {
-    #[cfg(target_os = "macos")]
-    id: u32,
-}
-
-#[cfg(target_os = "macos")]
-impl KeepAwake {
-    fn new() -> KeepAwake {
-        #[link(name = "IOKit", kind = "framework")]
-        extern "C" {
-            fn IOPMAssertionCreateWithName(kind: *const std::ffi::c_void, level: u32, name: *const std::ffi::c_void, id: *mut u32) -> i32;
-        }
-        #[link(name = "CoreFoundation", kind = "framework")]
-        extern "C" {
-            fn CFStringCreateWithCString(alloc: *const std::ffi::c_void, s: *const i8, enc: u32) -> *const std::ffi::c_void;
-            fn CFRelease(p: *const std::ffi::c_void);
-        }
-        const UTF8: u32 = 0x0800_0100;
-        let mut id = 0u32;
-        unsafe {
-            let kind = CFStringCreateWithCString(std::ptr::null(), c"PreventUserIdleSystemSleep".as_ptr(), UTF8);
-            let name = CFStringCreateWithCString(std::ptr::null(), c"DCLScape render".as_ptr(), UTF8);
-            if !kind.is_null() && !name.is_null() {
-                IOPMAssertionCreateWithName(kind, 255, name, &mut id);
-            }
-            if !kind.is_null() { CFRelease(kind); }
-            if !name.is_null() { CFRelease(name); }
-        }
-        KeepAwake { id }
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for KeepAwake {
-    fn drop(&mut self) {
-        #[link(name = "IOKit", kind = "framework")]
-        extern "C" {
-            fn IOPMAssertionRelease(id: u32) -> i32;
-        }
-        if self.id != 0 {
-            unsafe { IOPMAssertionRelease(self.id) };
-        }
-    }
-}
-
-#[cfg(windows)]
-impl KeepAwake {
-    fn new() -> KeepAwake {
-        use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
-        unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
-        KeepAwake {}
-    }
-}
-
-#[cfg(windows)]
-impl Drop for KeepAwake {
-    fn drop(&mut self) {
-        use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS};
-        unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
-    }
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-impl KeepAwake {
-    fn new() -> KeepAwake {
-        KeepAwake {}
     }
 }

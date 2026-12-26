@@ -28,7 +28,7 @@ export const STILL_FORMATS: { value: ExportFormat; label: string; desc: string }
   { value: 'exr', label: 'OpenEXR half · Scene Linear', desc: 'Linear-light still for compositing, matte painting and plates.' },
 ]
 
-const QUALITY = {
+export const QUALITY = {
   draft: { motionSamples: 1, tileQuality: 6, warmup: 1, label: 'Draft' },
   high: { motionSamples: 8, tileQuality: 3, warmup: 2, label: 'High' },
   ultra: { motionSamples: 16, tileQuality: 1.5, warmup: 3, label: 'Ultra' },
