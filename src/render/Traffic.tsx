@@ -16,7 +16,7 @@ import { integratedTime } from '../lib/timeline'
 import { stableGround } from '../lib/stableGround'
 import { ecefToGeo, enu, geoToECEF, offsetGeo } from '../lib/geo'
 import { K_CAL } from '../lib/exposure'
-import { AIR_CELL, BIRD_CELL, SPECIES, cellAircraft, cellBirds, placedAircraft, placedFlock, type Aircraft, type AircraftKind, type BirdPose } from '../sim/traffic'
+import { AIR_CELL, BIRD_CELL, SPECIES, birdSize, cellAircraft, cellBirds, placedAircraft, placedFlock, type Aircraft, type AircraftKind, type BirdPose } from '../sim/traffic'
 import { lightVisibilityM } from './PrecipPass'
 import { MAX_LIGHTS, MAX_TRAIL_VERTS, skyTraffic } from './SkyTrafficPass'
 import { aircraftModel } from './aircraftModels'
@@ -181,10 +181,23 @@ export const Traffic: FC = () => {
       birdGroup.visible = true
       const list = birds.current
       list.length = 0
-      if (birdDensity > 0.001) for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
-        const start = list.length
-        cellBirds(seed, ci + di, cj + dj, t, birdDensity, project.birdSpecies, list)
-        for (let k = start; k < list.length; k++) { list[k].x += di * BIRD_CELL; list[k].y += dj * BIRD_CELL }
+      if (birdDensity > 0.001) {
+        // the camera, in the same frame
+        const cx = camGeo.lon * M_PER_DEG * cosRef - (ci + 0.5) * BIRD_CELL, cy = camGeo.lat * M_PER_DEG - (cj + 0.5) * BIRD_CELL
+        for (let di = -2; di <= 2; di++) for (let dj = -2; dj <= 2; dj++) {
+          const start = list.length
+          cellBirds(seed, ci + di, cj + dj, t, birdDensity, project.birdSpecies, cx - di * BIRD_CELL, cy - dj * BIRD_CELL, list)
+          let to = start
+          for (let k = start; k < list.length; k++) {
+            const b = list[k]
+            b.x += di * BIRD_CELL; b.y += dj * BIRD_CELL
+            const size = birdSize(Math.hypot(b.x - cx, b.y - cy))
+            if (size <= 0) continue
+            b.span *= size
+            list[to++] = b
+          }
+          list.length = to
+        }
       }
       // hand-placed flocks, in the same local frame (metres from this cell's centre)
       for (const pl of placedBirds) {

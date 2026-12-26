@@ -47,3 +47,26 @@ test('aircraft point where they fly', () => {
   }
   assert.ok(seen > 3)
 })
+
+test('no bird appears or vanishes at once as the camera moves', () => {
+  const C = app.BIRD_CELL
+  /** size of every bird the camera at x (world metres) sees, by its place in the world */
+  const seen = x => {
+    const ci = Math.floor(x / C), all = new Map()
+    for (let di = -2; di <= 2; di++) for (let dj = -2; dj <= 2; dj++) {
+      const out = [], cx = x - (ci + di + .5) * C, cy = -dj * C
+      app.cellBirds(1, ci + di, dj, 50, 1, 'auto', cx, cy, out)
+      for (const b of out) all.set(`${(b.x + (ci + di) * C).toFixed(2)},${(b.y + dj * C).toFixed(2)},${b.z.toFixed(2)}`, b.span * app.birdSize(Math.hypot(b.x - cx, b.y - cy)))
+    }
+    return all
+  }
+  let last = seen(0), most = 0, worst = 0
+  for (let x = 5; x < 1500; x += 5) {
+    const now = seen(x)
+    for (const k of new Set([...now.keys(), ...last.keys()])) worst = Math.max(worst, Math.abs((now.get(k) ?? 0) - (last.get(k) ?? 0)))
+    most = Math.max(most, [...now.values()].filter(v => v > 0).length)
+    last = now
+  }
+  assert.ok(most > 100, `${most} birds`)
+  assert.ok(worst < .06, `a bird changed by ${worst.toFixed(2)} m over 5 m of flight`)
+})

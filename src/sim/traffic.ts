@@ -70,12 +70,20 @@ function vnoise(x: number, s: number): number {
 
 const TAU = Math.PI * 2
 export const BIRD_CELL = 700
+/** birds are drawn up to this far (m); over the last stretch they shrink to nothing, so no flock appears at once when the camera enters another cell */
+export const BIRD_REACH = 1200
+const BIRD_FADE = 300
+/** the furthest a bird gets from the middle of its flock's loop: the widest loop, and the widest flock */
+const FLOCK_REACH = 450
+/** how big a bird `d` metres from the camera is drawn, 0-1 */
+export const birdSize = (d: number): number => { const x = Math.max(0, Math.min(1, (BIRD_REACH - d) / BIRD_FADE)); return x * x * (3 - 2 * x) }
 
 /**
  * Birds of one cell. `density` 0..1 scales the number of flocks.
  * `species` 'auto' mixes species by cell; otherwise only that species.
+ * `camX`, `camY`: the camera from the cell's middle; flocks out of its reach are left out.
  */
-export function cellBirds(seed: number, cx: number, cy: number, t: number, density: number, species: string, out: BirdPose[]): void {
+export function cellBirds(seed: number, cx: number, cy: number, t: number, density: number, species: string, camX: number, camY: number, out: BirdPose[]): void {
   const maxFlocks = 3
   for (let f = 0; f < maxFlocks; f++) {
     const r0 = hash(seed, cx, cy, f, 1)
@@ -86,6 +94,7 @@ export function cellBirds(seed: number, cx: number, cy: number, t: number, densi
     // flock centre path: a wandering loop inside the cell
     const ox = (hash(seed, cx, cy, f, 4) - 0.5) * BIRD_CELL * 0.6
     const oy = (hash(seed, cx, cy, f, 5) - 0.5) * BIRD_CELL * 0.6
+    if (Math.hypot(ox - camX, oy - camY) > BIRD_REACH + FLOCK_REACH) continue
     const alt = S.agl[0] + (S.agl[1] - S.agl[0]) * hash(seed, cx, cy, f, 6)
     oneFlock(sp, n, ox, oy, alt, hash(seed, cx, cy, f, 7), hash(seed, cx, cy, f, 8), hash(seed, cx, cy, f, 9), seed * 31 + cx * 7 + cy * 13 + f, t, out)
   }
