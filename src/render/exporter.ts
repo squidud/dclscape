@@ -610,6 +610,7 @@ async function settleGround(step: () => void, signal: AbortSignal): Promise<void
 
 export async function runExport(opts: ExportOptions, onProgress: (p: ExportProgress) => void, signal: AbortSignal): Promise<void> {
   partialVideo.path = null
+  opts = { ...opts } // (the folder chosen for this render is noted in it; the caller's settings belong to the project)
   keepAwake(true)
   try {
     await (opts.renderer === 'engine' ? runEngineExport : runBrowserExport)(opts, onProgress, signal)

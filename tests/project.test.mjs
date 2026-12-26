@@ -17,6 +17,15 @@ test('a saved project comes back the same, without the keys', () => {
   assert.equal(app.serializeProduction(back), text)
 })
 
+test('the folder of the last export stays out of the file', () => {
+  const p = production(), settings = { format: 'png8', start: 0, end: 5, still: false, motionSamples: 8, waitForTiles: true, tileQuality: 3, warmup: 2 }
+  const at = (more) => ({ ...p, shots: [{ ...p.shots[0], project: { ...p.shots[0].project, exportSettings: { ...settings, ...more } } }] })
+  const text = app.serializeProduction(at({ directory: { kind: 'directory', path: 'D:\\Clients\\Secret', name: 'Secret' } }))
+  assert.ok(!text.includes('Secret'))
+  assert.equal(text, app.serializeProduction(at({})))
+  assert.deepEqual(app.parseProduction(text).shots[0].project.exportSettings, settings)
+})
+
 test('only real changes count as unsaved', () => {
   const p = production(), was = app.signature(p)
   assert.equal(app.signature({ ...p, active: 's2', shots: p.shots.map(s => ({ ...s, time: 9 })) }), was, 'another shot or time')

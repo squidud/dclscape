@@ -87,7 +87,10 @@ export function serializeProduction(production: Production): string {
     app: 'DCLScape', version: 2, production: {
       ...production, shots: production.shots.map(shot => {
         const source = { ...shot.project.source, googleKey: '', ionToken: '' }
-        return { ...shot, project: { ...shot.project, source } }
+        const project = { ...shot.project, source }
+        // up to 0.7.10 the folder of the last export came along: it says where someone keeps their files
+        if (project.exportSettings != null && 'directory' in project.exportSettings) project.exportSettings = { ...project.exportSettings, directory: undefined } as typeof project.exportSettings
+        return { ...shot, project }
       }),
     },
   })
