@@ -140,13 +140,22 @@ export interface PSFResult {
 
 const psfCache = new Map<string, PSFResult>()
 
+const halfStop = (fNumber: number): number => Math.round(fNumber * 2) / 2
+/** how far the iris is open, 1 = wide open */
+const openness = (lens: LensSpec, stop: number): number => Math.min(1, Math.max(0.12, lens.tStopMin / Math.max(stop, lens.tStopMin)))
+/** the opening's radius, 1 = wide open: the star is as much larger as this is smaller */
+const irisRadius = (lens: LensSpec, stop: number): number => 0.45 + 0.55 * openness(lens, stop)
+
+/** The star is worked out per half stop; drawn this much larger it grows evenly in between, instead of in jumps. */
+export const starScale = (lens: LensSpec, fNumber: number): number => irisRadius(lens, halfStop(fNumber)) / irisRadius(lens, fNumber)
+
 /**
  * Diffraction PSF of the lens at a given stop. Smaller apertures (higher
  * f-numbers) diffract more, which is why starbursts appear when stopping
  * down: we model that by shrinking the aperture in the FFT grid.
  */
 export function computePSF(lens: LensSpec, fNumber: number, size = 256): PSFResult {
-  const stop = Math.round(fNumber * 2) / 2
+  const stop = halfStop(fNumber)
   const key = [lens.irisBlades, lens.bladeCurvature.toFixed(2), lens.starburst.toFixed(2), lens.veilingGlare.toFixed(2), stop, size].join('|')
   const hit = psfCache.get(key)
   if (hit != null) return hit
@@ -154,9 +163,8 @@ export function computePSF(lens: LensSpec, fNumber: number, size = 256): PSFResu
   const n = size
   const out = new Float32Array(n * n * 4)
   // aperture radius in grid cells; stopping down -> smaller -> wider PSF
-  const open = Math.min(1, Math.max(0.12, lens.tStopMin / Math.max(stop, lens.tStopMin)))
-  const baseR = n * 0.16
-  const radius = baseR * (0.45 + 0.55 * open)
+  const open = openness(lens, stop)
+  const radius = n * 0.16 * irisRadius(lens, stop)
   // blades show more when stopped down (curved blades straighten out)
   const curvature = Math.min(1, lens.bladeCurvature * (0.35 + 0.65 * open))
   const ap = aperture(n, radius, lens.irisBlades, curvature, 0.3, lens.veilingGlare * 0.6 + 0.1, 1234)

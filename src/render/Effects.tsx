@@ -21,7 +21,7 @@ import { LightingMaskPass } from '@takram/three-atmosphere'
 import { K_CAL } from '../lib/exposure'
 import { SkyTrafficPass, skyTraffic } from './SkyTrafficPass'
 import { HeadlightPass, headlights } from './HeadlightPass'
-import { coatingFor, computePSF, dirtTexture, dropletTexture, ghostTint } from '../lib/optics'
+import { coatingFor, computePSF, dirtTexture, dropletTexture, ghostTint, starScale } from '../lib/optics'
 import { MeterPass } from './MeterPass'
 import { LIGHTING_MASK_LAYER } from './World'
 import { getState, useStore } from '../state/store'
@@ -501,7 +501,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
     g.exposure = (ex?.scale ?? 10) / runtime.preExposure
     const fl = lens.flareIntensity
     g.glare = 0.005 * (0.4 + lens.starburst * 1.2 + lens.veilingGlare) * project.glare
-    g.spriteFull = 0.5 + lens.starburst * 0.6
+    g.spriteFull = (0.5 + lens.starburst * 0.6) * starScale(lens, p.fNumber)
     g.squeeze = lens.squeeze
     g.ghostCount = Math.round(lens.ghostCount)
     g.ghostGain = 44 * lens.ghostIntensity * fl
