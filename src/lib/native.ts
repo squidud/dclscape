@@ -17,6 +17,13 @@ export const keepAwake = (on: boolean): void => {
   if (isTauri()) void import('@tauri-apps/api/core').then(({ invoke }) => invoke('keep_awake', { on })).catch(e => console.warn('Could not keep the computer awake', e))
 }
 
+/** free bytes where a render keeps its working files (desktop app; null when unknown) */
+export async function tempSpace(): Promise<number | null> {
+  if (!isTauri()) return null
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<number | null>('temp_space').catch(() => null)
+}
+
 export async function writeBytes(path: string, data: Blob | Uint8Array): Promise<void> {
   const { invoke } = await import('@tauri-apps/api/core')
   const size = data instanceof Blob ? data.size : data.byteLength

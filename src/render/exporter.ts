@@ -531,6 +531,13 @@ function saveEngineTiming(t: EngineTiming): void {
 /** any native-engine render timed on this computer */
 export function hasEngineTimes(): boolean { return engineTimes().length > 0 }
 export interface EngineEstimate { prepPerFrame: number; settle: number; perFrame: number; total: number }
+/**
+ * Bytes the native engine may need for its working files, to warn before a render that would run out. The prepared frames
+ * took 1 MB per sub-frame and the map up to 16 GB in 1200 frames at 4K; both are gone when the next render starts.
+ */
+export function engineSpace(w: number, h: number, samples: number, frames: number): number {
+  return (Math.min(16, 3 + frames * 0.01 * w * h / (3840 * 2160)) + frames * samples * 0.001) * 1e9
+}
 /** an estimate from the most alike past render (same map detail and clouds if there is one); null without history */
 export function estimateEngine(w: number, h: number, samples: number, quality: number, clouds: string, frames: number): EngineEstimate | null {
   const all = engineTimes()

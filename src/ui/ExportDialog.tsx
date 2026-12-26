@@ -5,8 +5,8 @@ import { useStore } from '../state/store'
 import { getBody, RESOLUTIONS } from '../lib/bodies'
 import { LOG_FORMATS } from '../lib/color'
 import { formatTimecode } from '../lib/timeline'
-import { VIDEO_QUALITY, canEncodeH264, estimateEngine, hasEngineTimes, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress, type VideoQuality, partialVideo } from '../render/exporter'
-import { ffmpegAvailable, installFfmpeg, isTauri } from '../lib/native'
+import { VIDEO_QUALITY, canEncodeH264, engineSpace, estimateEngine, hasEngineTimes, formatDuration, formatEta, hasLabelPass, runExport, type ExportFormat, type ExportOptions, type ExportProgress, type VideoQuality, partialVideo } from '../render/exporter'
+import { ffmpegAvailable, installFfmpeg, isTauri, tempSpace } from '../lib/native'
 import { engineSupport } from '../render/nativeExport'
 import { CloseButton, Row, Section, Segmented, Select, Slider, Toggle } from './controls'
 import { useWindowKeys } from './keyboard'
@@ -57,6 +57,8 @@ export const ExportDialog: FC = () => {
   const useEngine = renderer === 'engine' && engineWhy == null
   const [progress, setProgress] = useState<ExportProgress | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
+  const [space, setSpace] = useState<number | null>(null)
+  useEffect(() => { void tempSpace().then(setSpace) }, [progress == null])
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState(false)
   const [h264, setH264] = useState(true)
@@ -67,6 +69,7 @@ export const ExportDialog: FC = () => {
   const abortRef = useRef<AbortController | null>(null)
   const res = RESOLUTIONS.find(r => r.id === p.resolutionId) ?? RESOLUTIONS[0]
   const frames = Math.round((range[1] - range[0]) * p.fps)
+  const need = engineSpace(res.w, res.h, samples, still ? 1 : frames)
   const fmt = LOG_FORMATS.find(f => f.id === p.logFormat) ?? LOG_FORMATS[0]
 
   useEffect(() => { void canEncodeH264(res.w, res.h).then(setH264) }, [res.w, res.h])
@@ -186,6 +189,7 @@ export const ExportDialog: FC = () => {
                 ? `Estimated render time: ${formatDuration(e.total)} (from your past native-engine renders; the map download for frame 1 varies with the place and view).`
                 : hasEngineTimes() ? 'Render time estimate: shown after your first native-engine video on this computer (a still has no later frames to time).' : 'Render time estimate: shown after your first native-engine render on this computer.'}</p>
             })()}
+            {useEngine && space != null && space < need && <p className="hint warn">Only {(space / 1e9).toFixed(0)} GB free on the drive with the temporary folder. This render may need about {(need / 1e9).toFixed(0)} GB there while it runs.</p>}
             {error != null && <p className="hint warn">{error}</p>}
             {done && <p className="ok">{still ? 'Still saved.' : 'Export complete.'}</p>}
             <div className="foot-actions">

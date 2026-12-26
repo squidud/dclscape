@@ -159,6 +159,32 @@ fn finish_part(part: String, path: String) -> Result<(), String> {
   std::fs::rename(part, PathBuf::from(path)).map_err(|e| e.to_string())
 }
 
+/// Free bytes on the drive of the temporary folder, where the render engine keeps the map and the prepared frames.
+#[tauri::command(async)]
+fn temp_space() -> Option<u64> {
+  free_on(&std::env::temp_dir())
+}
+
+#[cfg(windows)]
+fn free_on(dir: &Path) -> Option<u64> {
+  use windows::{core::HSTRING, Win32::Storage::FileSystem::GetDiskFreeSpaceExW};
+  let mut free = 0u64;
+  unsafe { GetDiskFreeSpaceExW(&HSTRING::from(dir.as_os_str()), Some(&mut free), None, None) }.ok().map(|_| free)
+}
+
+#[cfg(not(windows))]
+fn free_on(dir: &Path) -> Option<u64> {
+  df_free(&String::from_utf8(std::process::Command::new("df").arg("-Pk").arg(dir).output().ok()?.stdout).ok()?)
+}
+
+/// `df -Pk` gives one line for the drive: name, size, used, available (in KB), percentage, where (names may hold spaces)
+#[cfg(any(test, not(windows)))]
+fn df_free(text: &str) -> Option<u64> {
+  let words: Vec<&str> = text.lines().nth(1)?.split_whitespace().collect();
+  let percent = words.iter().position(|w| w.len() > 1 && w.ends_with('%') && w[..w.len() - 1].parse::<u32>().is_ok())?;
+  words.get(percent.checked_sub(1)?)?.parse::<u64>().ok().map(|kb| kb * 1024)
+}
+
 #[derive(Default)]
 struct Awake(Mutex<Option<awake::KeepAwake>>);
 
@@ -351,7 +377,7 @@ pub fn run() {
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_process::init())
     .manage(engine::Engine::default())
-    .invoke_handler(tauri::generate_handler![take_pending_project, keep_awake, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, tool_install::install_ffmpeg, prores::ffmpeg_available, prores::encode_prores, engine::engine_start, links::open_link])
+    .invoke_handler(tauri::generate_handler![take_pending_project, keep_awake, temp_space, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, tool_install::install_ffmpeg, prores::ffmpeg_available, prores::encode_prores, engine::engine_start, links::open_link])
     .setup(|app| {
       tool_install::init_tools_dir(app.handle());
       #[cfg(windows)]
@@ -390,6 +416,15 @@ pub fn run() {
 #[cfg(test)]
 mod part_tests {
   use super::*;
+  #[test]
+  fn free_space_is_read() {
+    assert!(free_on(&std::env::temp_dir()).unwrap() > 1 << 20);
+    assert_eq!(free_on(Path::new("/no/such folder")), None);
+    let mac = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s5 971350180 512000000 443000000 54% /System/Volumes/Data\n";
+    assert_eq!(df_free(mac), Some(443000000 * 1024));
+    assert_eq!(df_free(&mac.replace("/dev/disk3s5", "map auto home 1")), Some(443000000 * 1024));
+    assert_eq!(df_free("df: x: No such file\n"), None);
+  }
   #[test]
   fn a_file_is_replaced_whole_or_not_at_all() {
     let d = std::env::temp_dir().join(format!("dcl_put_test_{}", std::process::id()));

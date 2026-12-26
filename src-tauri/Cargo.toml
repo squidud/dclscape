@@ -31,7 +31,7 @@ tauri-plugin-single-instance = "2"
 [target.'cfg(windows)'.dependencies]
 # same versions tauri already pulls in (see Cargo.lock), for the WebView2 crash hook
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_System_Power"] }
+windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_System_Power"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # same versions wry already pulls in (see Cargo.lock), for the pointer-lock grant

@@ -588,9 +588,9 @@ struct Store {
 pub type Status = Arc<Mutex<String>>;
 
 /// write a whole file under a temporary name, then rename it (the app reads frames while the job runs)
-fn save_whole(p: &str, b: &[u8]) {
+fn save_whole(p: &str, b: &[u8]) -> Result<(), String> {
     let tmp = format!("{p}.part");
-    if let Err(e) = std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, p)) { eprintln!("could not save {p}: {e}"); }
+    std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, p)).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })
 }
 
 /// the job's log file (out_dir/engine.log): kept on disk so a run can be read
@@ -1298,7 +1298,27 @@ pub fn run(job: Job, auth: Auth, status: Status) -> anyhow::Result<()> {
 }
 
 /// frame PNGs being written; waited for when the job ends, finished or stopped
-struct Saves(Vec<std::thread::JoinHandle<()>>);
+struct Saves(Vec<std::thread::JoinHandle<Result<(), String>>>);
+
+impl Saves {
+    fn add(&mut self, save: impl FnOnce() -> Result<(), String> + Send + 'static) {
+        self.0.push(std::thread::spawn(save));
+    }
+
+    /// A frame that could not be written (a full disk) ends the render with the reason: the app would wait for it for
+    /// ever. `all`: also wait for the ones still being written.
+    fn check(&mut self, all: bool) -> anyhow::Result<()> {
+        for i in (0..self.0.len()).rev() {
+            if !all && !self.0[i].is_finished() { continue; }
+            match self.0.swap_remove(i).join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => anyhow::bail!("render stopped: a finished frame could not be stored in the temporary folder ({e})"),
+                Err(_) => anyhow::bail!("render stopped: a finished frame could not be stored"),
+            }
+        }
+        Ok(())
+    }
+}
 
 impl Drop for Saves {
     fn drop(&mut self) {
@@ -1807,33 +1827,32 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
         if let Some([lw, lh]) = job.label_depth {
             let z = g.read_label_depth(lw.max(1), lh.max(1));
             let p = format!("{}/frame_{:04}.depth", job.out_dir, f);
-            saves.0.push(std::thread::spawn(move || save_whole(&p, bytemuck::cast_slice::<f32, u8>(&z))));
+            saves.add(move || save_whole(&p, bytemuck::cast_slice::<f32, u8>(&z)));
         }
         if job.encoded_hdr {
             if let Some(l) = look.as_ref() {
                 let raw = g.read_frame16(l);
                 let p = format!("{}/frame_{:04}.f16", job.out_dir, f);
-                saves.0.push(std::thread::spawn(move || save_whole(&p, &raw)));
+                saves.add(move || save_whole(&p, &raw));
             }
         }
         let rgba = if job.encoded_hdr { Vec::new() } else { g.read_frame(look.as_ref()) };
         if job.hdr {
             let raw = g.read_accum();
             let p = format!("{}/frame_{:04}.rgba16f", job.out_dir, f);
-            saves.0.push(std::thread::spawn(move || save_whole(&p, &raw)));
+            saves.add(move || save_whole(&p, &raw));
         }
         let (w, h, path) = (job.width, job.height, format!("{}/frame_{:04}.png", job.out_dir, f));
         // written in the background; joined before the job ends (the job runs in its own process
         // now, which exits right after DONE - Mac run 9 lost frame_0011.png half written)
-        saves.0.retain(|h| !h.is_finished());
-        if !rgba.is_empty() { saves.0.push(std::thread::spawn(move || {
+        saves.check(false)?;
+        if !rgba.is_empty() { saves.add(move || {
             // written under a temporary name and renamed: the app reads frames while the job runs
             let tmp = format!("{path}.part.png");
-            match image::save_buffer(&tmp, &rgba, w, h, image::ColorType::Rgba8) {
-                Ok(()) => { if let Err(e) = std::fs::rename(&tmp, &path) { eprintln!("could not save {path}: {e}"); } }
-                Err(e) => eprintln!("could not save {path}: {e}"),
-            }
-        })); }
+            image::save_buffer(&tmp, &rgba, w, h, image::ColorType::Rgba8).map_err(|e| e.to_string())
+                .and_then(|_| std::fs::rename(&tmp, &path).map_err(|e| e.to_string()))
+                .inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
+        }); }
         let s = format!(
             "FRAME {f}: total {:.1}s | settle {:.1}s (net {} MB / {} req) | tiles {} -> drawn {} (occluders {}, visible {}, cull passes {}) | decode {:.1}s ({} tiles) | cull {:.1}s | textures {:.1}s | upload {:.1}s ({} tiles) | render {:.1}s | pieces {} | GPU {} MB | RAM decoded {} MB + mips {} MB | disk {} MB | failed {} (retried {}) | index {} nodes, {} MB RAM + {} MB URLs on disk | VRAM real {} MB of {} MB allowed, tile limit now {} MB, out-of-memory retries {}, clean restarts {}",
             t_frame.elapsed().as_secs_f64(), t_settle,
@@ -1871,7 +1890,7 @@ fn run_job(job: Job, auth: Auth, status: &Status, guard: Arc<Guard>) -> anyhow::
             st.collect_if_due();
         }
     }
-    drop(saves);
+    saves.check(true)?;
     log(&status, format!("DONE in {:.1}s\n{}", t_job.elapsed().as_secs_f64(), summary.join("\n")));
     // tear down off the job thread (and say which part is slow)
     std::thread::spawn(move || {
@@ -1974,6 +1993,26 @@ mod tests {
         // a small budget asks for no more than itself; a cache smaller than the gap goes altogether
         assert_eq!(super::cache_goal(gb(11.0), gb(0.5), gb(7.0), gb(14.4), gb(1.0)), None);
         assert_eq!(super::cache_goal(gb(14.0), 0, gb(1.0), gb(14.4), gb(6.0)), Some(0));
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_stored_ends_the_render() {
+        let d = std::env::temp_dir().join(format!("dcl-saves-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (good, bad) = (d.join("a.f16"), d.join("gone").join("b.f16"));
+        let (g, b) = (good.to_string_lossy().to_string(), bad.to_string_lossy().to_string());
+        let mut s = super::Saves(Vec::new());
+        s.add(move || super::save_whole(&g, b"12"));
+        assert!(s.check(true).is_ok() && std::fs::read(&good).unwrap() == b"12");
+        s.add(move || super::save_whole(&b, b"12"));
+        s.add(|| { std::thread::sleep(std::time::Duration::from_millis(400)); Ok(()) });
+        // (the one still being written isn't waited for)
+        while !s.0[0].is_finished() { std::thread::yield_now(); }
+        let e = s.check(false).unwrap_err().to_string();
+        assert!(e.starts_with("render stopped: a finished frame could not be stored"), "{e}");
+        assert_eq!(s.0.len(), 1);
+        assert!(s.check(true).is_ok() && s.0.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

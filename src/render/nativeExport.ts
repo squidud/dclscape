@@ -302,12 +302,15 @@ export async function lookOf(time: number, up: EngineUploads): Promise<Any> {
 /** follow a running engine job: resolves when frame `f` is on disk (or throws with the engine's error) */
 export async function waitForFrame(base: string, f: number, signal: AbortSignal, onStatus: (s: string) => void, ext = 'png'): Promise<Blob> {
   const name = `frame_${String(f).padStart(4, '0')}.${ext}`
+  let gone = 0
   for (;;) {
     if (signal.aborted) throw new DOMException('Export cancelled', 'AbortError')
     const r = await fetch(`${base}/out/${name}`)
     if (r.ok) return await r.blob()
     const s = await (await fetch(`${base}/status`)).text()
-    if (s.startsWith('ERROR')) throw new Error(`The render engine stopped: ${s.slice(6).trim()}`)
+    if (s.startsWith('ERROR')) throw new Error(`The render engine stopped: ${s.slice(6).trim().replace(/^render stopped: /, '')}`)
+    // every frame is on disk before the engine is done: one that is missing now never comes
+    if (s.startsWith('DONE') && ++gone > 5) throw new Error(`The render engine finished without frame ${f + 1}. The temporary folder may be full, or something deleted it.`)
     onStatus(s)
     await new Promise(res => setTimeout(res, 400))
   }
