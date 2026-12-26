@@ -488,7 +488,7 @@ export interface ExportProgress {
 /** the engine's memory limits from Settings (0 = automatic) */
 function engineMemory(): { gpu_budget_mb: number; max_ram_mb: number; ram_budget_mb: number } {
   const s = getSettings()
-  const ram = Math.max(0, s.renderRamGb ?? 0), gpu = Math.max(0, s.renderGpuGb ?? 0)
+  const ram = Math.max(0, s.renderRamGb), gpu = Math.max(0, s.renderGpuGb)
   return {
     gpu_budget_mb: gpu > 0 ? Math.round(gpu * 1024 * 0.85) : 6000,
     max_ram_mb: Math.round(ram * 1024),

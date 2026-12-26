@@ -21,8 +21,8 @@ export interface AppSettings {
   previewScale: number
   units: Units
   /** native engine renders: memory limit (GB, 0 = automatic: 60% of the computer's) and GPU memory (GB, 0 = automatic) */
-  renderRamGb?: number
-  renderGpuGb?: number
+  renderRamGb: number
+  renderGpuGb: number
   /** ask before removing placed items, shots and whole tracks */
   confirmDelete: boolean
   /** desktop: look for a new version on start */
@@ -45,6 +45,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autosaveMinutes: 0,
   previewScale: 1,
   units: 'metric',
+  renderRamGb: 0,
+  renderGpuGb: 0,
   confirmDelete: true,
   checkUpdates: true,
   coverageAlert: true,

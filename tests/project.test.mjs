@@ -26,6 +26,15 @@ test('the folder of the last export stays out of the file', () => {
   assert.deepEqual(app.parseProduction(text).shots[0].project.exportSettings, settings)
 })
 
+test('every setting is kept, and Reset clears it', () => {
+  const kept = () => JSON.parse(localStorage.getItem('dclscape-settings')).state
+  app.useSettings.getState().setSettings({ renderRamGb: 32, renderGpuGb: 8 })
+  assert.deepEqual([kept().renderRamGb, kept().renderGpuGb], [32, 8])
+  assert.deepEqual(Object.keys(kept()).sort(), Object.entries(app.useSettings.getState()).filter(([, v]) => typeof v !== 'function').map(([k]) => k).sort())
+  app.useSettings.getState().resetSettings()
+  assert.deepEqual([kept().renderRamGb, kept().renderGpuGb], [0, 0])
+})
+
 test('only real changes count as unsaved', () => {
   const p = production(), was = app.signature(p)
   assert.equal(app.signature({ ...p, active: 's2', shots: p.shots.map(s => ({ ...s, time: 9 })) }), was, 'another shot or time')
@@ -103,4 +112,17 @@ test('one damaged part is reset or left out, the rest stays', () => {
 test('damaged keyframes are left out one by one, and the others put in order', () => {
   const { out, hurt } = open1(p => { p.tracks.alt = [{ id: 'z', t: 4, v: 1, interp: 'swoosh' }, null, { id: 'y', t: null, v: 3, interp: 'smooth' }, { id: 'x', t: 1, v: 2, interp: 'smooth' }, { id: 'x', t: 2, v: 2, interp: 'smooth' }] })
   assert.deepEqual(out.tracks.alt, [{ id: 'x', t: 1, v: 2, interp: 'smooth' }, { id: 'z', t: 4, v: 1, interp: 'smooth' }]); assert.equal(hurt, 4)
+})
+
+test('a project too big to be kept says so, once', () => {
+  const { setItem } = localStorage, said = []
+  const stop = app.useStore.subscribe(s => { if (s.ui.status !== said.at(-1)) said.push(s.ui.status) })
+  const change = (n) => { app.getState().setValue('alt', n); app.flushStore() }
+  try {
+    localStorage.setItem = () => { throw new Error('QuotaExceededError') }
+    change(101); change(102); change(103)
+    assert.equal(said.filter(t => /too big/.test(t)).length, 1)
+  } finally { localStorage.setItem = setItem; stop() }
+  change(104)
+  assert.ok(localStorage.getItem([...Array(localStorage.length).keys()].map(i => localStorage.key(i)).find(k => /project|dclscape$/.test(k))).includes('104'))
 })

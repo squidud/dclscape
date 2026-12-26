@@ -67,12 +67,12 @@ export const SettingsDialog: FC<{ onClose: () => void }> = ({ onClose }) => {
           <section>
             <h3>Native render engine</h3>
             <Field label="Memory limit" title="The most memory a native render may use. Automatic: 60% of this computer's memory. The render pauses downloads near the limit and stops cleanly at it instead of slowing the computer down">
-              <select value={s.renderRamGb ?? 0} onChange={e => set({ renderRamGb: parseFloat(e.target.value) })}>
+              <select value={s.renderRamGb} onChange={e => set({ renderRamGb: parseFloat(e.target.value) })}>
                 {[0, 8, 12, 16, 24, 32, 48, 64].map(v => <option key={v} value={v}>{v === 0 ? 'Automatic' : `${v} GB`}</option>)}
               </select>
             </Field>
             <Field label="GPU memory" title="Graphics memory a native render may use. Automatic suits most cards; set your card's size if renders stop for lack of GPU memory, or lower it if the computer stutters">
-              <select value={s.renderGpuGb ?? 0} onChange={e => set({ renderGpuGb: parseFloat(e.target.value) })}>
+              <select value={s.renderGpuGb} onChange={e => set({ renderGpuGb: parseFloat(e.target.value) })}>
                 {[0, 4, 6, 8, 10, 12, 16, 24].map(v => <option key={v} value={v}>{v === 0 ? 'Automatic' : `${v} GB`}</option>)}
               </select>
             </Field>

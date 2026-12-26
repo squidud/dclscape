@@ -12,10 +12,15 @@ export const flushStore = (): void => flushPending()
 function throttledStorage<S>(): PersistStorage<S> {
   const pending = new Map<string, StorageValue<S>>()
   let timer: ReturnType<typeof setTimeout> | null = null
+  let full = false
   const flush = (): void => {
     timer = null
-    for (const [k, v] of pending) { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* quota: keep the last good copy */ } }
+    const was = full
+    full = false
+    // no room: the last copy that fitted stays
+    for (const [k, v] of pending) { try { localStorage.setItem(k, JSON.stringify(v)) } catch { full = true } }
     pending.clear()
+    if (full && !was) getState().setUI({ status: 'This project is too big to be kept without a file. Save it: ' + kbd('Ctrl+S') })
   }
   flushPending = flush
   if (typeof window !== 'undefined') {
@@ -34,6 +39,7 @@ function throttledStorage<S>(): PersistStorage<S> {
   }
 }
 
+import { kbd } from '../lib/keys'
 import type { LensSpec } from '../lib/lenses'
 import type { Interp, Keyframe, ParamValues, Tracks } from '../lib/timeline'
 import { inRange, sortKeys, upsertKey, newKeyId, toHandles, placeKey, PARAM_MAP } from '../lib/timeline'
