@@ -97,3 +97,33 @@ test('many towns, densities and jumps: no call takes long', { timeout: 60000 }, 
     }
   }
 })
+
+test('traffic keeps to the side people drive on', () => {
+  const left = { London: [-0.13, 51.51], Dover: [1.31, 51.13], Dublin: [-6.26, 53.35], Jersey: [-2.1, 49.19], Valletta: [14.51, 35.9], Nicosia: [33.36, 35.17], Tokyo: [139.69, 35.69], Fukuoka: [130.4, 33.59], Nagasaki: [129.87, 32.75],
+    Sapporo: [141.35, 43.06], Naha: [127.68, 26.21], 'Hong Kong': [114.16, 22.28], 'Tin Shui Wai': [114, 22.46], Macau: [113.55, 22.19], Bangkok: [100.5, 13.75], 'Chiang Mai': [98.98, 18.79], Phuket: [98.39, 7.89], 'Udon Thani': [102.79, 17.41],
+    'Kuala Lumpur': [101.69, 3.14], Singapore: [103.85, 1.29], 'Kota Kinabalu': [116.07, 5.98], Jakarta: [106.83, -6.2], Bali: [115.19, -8.65], Makassar: [119.43, -5.14], Dili: [125.57, -8.55], Delhi: [77.21, 28.61], Mumbai: [72.88, 19.08],
+    Leh: [77.58, 34.15], Guwahati: [91.74, 26.14], Imphal: [93.94, 24.82], Kathmandu: [85.32, 27.72], Thimphu: [89.64, 27.47], Dhaka: [90.41, 23.81], Colombo: [79.86, 6.93], 'Malé': [73.51, 4.18], Karachi: [67.01, 24.86], Quetta: [67, 30.18],
+    Peshawar: [71.52, 34.01], Sydney: [151.21, -33.87], Perth: [115.86, -31.95], Hobart: [147.33, -42.88], Auckland: [174.76, -36.85], Queenstown: [168.66, -45.03], 'Port Moresby': [147.18, -9.44], Suva: [178.44, -18.14], Nairobi: [36.82, -1.29],
+    Kampala: [32.58, 0.35], 'Dar es Salaam': [39.27, -6.79], Lusaka: [28.28, -15.42], Kitwe: [28.21, -12.8], Lilongwe: [33.79, -13.97], Harare: [31.05, -17.83], Maputo: [32.58, -25.97], Gaborone: [25.91, -24.65], Windhoek: [17.08, -22.56],
+    'Cape Town': [18.42, -33.92], Johannesburg: [28.05, -26.2], 'Port Louis': [57.5, -20.16], Nassau: [-77.35, 25.05], Kingston: [-76.79, 17.97], 'George Town': [-81.38, 19.3], 'Charlotte Amalie': [-64.93, 18.34], Bridgetown: [-59.62, 13.1],
+    'Port of Spain': [-61.52, 10.65], Georgetown: [-58.16, 6.8], Paramaribo: [-55.17, 5.85], Stanley: [-57.85, -51.7] }
+  const right = { Paris: [2.35, 48.86], Calais: [1.86, 50.95], Dieppe: [1.08, 49.92], Cherbourg: [-1.62, 49.64], Sicily: [14.27, 37.07], Beirut: [35.5, 33.89], Seoul: [126.98, 37.57], Busan: [129.08, 35.18], Jeju: [126.53, 33.5], Pyongyang: [125.75, 39.03],
+    Vladivostok: [131.89, 43.12], Shanghai: [121.47, 31.23], Taipei: [121.57, 25.03], Shenzhen: [114.06, 22.54], Shekou: [113.91, 22.48], Zhuhai: [113.55, 22.25], 'Phnom Penh': [104.92, 11.56], 'Siem Reap': [103.86, 13.36], Vientiane: [102.61, 17.97],
+    'Luang Prabang': [102.13, 19.89], Yangon: [96.16, 16.8], Mandalay: [96.08, 21.98], Hanoi: [105.83, 21.03], 'Ho Chi Minh City': [106.7, 10.78], Manila: [120.98, 14.6], Zamboanga: [122.07, 6.91], Lhasa: [91.11, 29.65], Kabul: [69.17, 34.53],
+    Kandahar: [65.71, 31.61], Tehran: [51.39, 35.69], Muscat: [58.41, 23.59], 'Nouméa': [166.45, -22.28], 'Port Vila': [168.32, -17.73], Kigali: [30.06, -1.94], Bujumbura: [29.36, -3.38], Goma: [29.23, -1.68], Lubumbashi: [27.48, -11.66],
+    Juba: [31.58, 4.85], 'Addis Ababa': [38.75, 9.03], Mogadishu: [45.32, 2.05], Luanda: [13.23, -8.84], Antananarivo: [47.51, -18.88], 'Saint-Denis': [55.45, -20.88], Miami: [-80.19, 25.76], Havana: [-82.37, 23.11], 'Santiago de Cuba': [-75.82, 20.02],
+    'San Juan': [-66.11, 18.47], Philipsburg: [-63.05, 18.03], 'Fort-de-France': [-61.07, 14.6], Cayenne: [-52.33, 4.92], 'Boa Vista': [-60.67, 2.82], 'New York': [-74.01, 40.71], Chicago: [-87.63, 41.88], Rio: [-43.2, -22.91], Berlin: [13.4, 52.52], Dubai: [55.27, 25.2] }
+  for (const [name, at] of Object.entries(left)) assert.equal(app.drivesOnLeft(...at), true, name)
+  for (const [name, at] of Object.entries(right)) assert.equal(app.drivesOnLeft(...at), false, name)
+})
+
+test('half a street map is not taken for a whole one', async t => {
+  const road = { type: 'way', id: 1, nodes: [1, 2], geometry: [{ lat: 0, lon: 0 }, { lat: 0, lon: 0.01 }], tags: { highway: 'primary' } }, asked = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    asked.push(url)
+    // the first server runs out of time after the roads, before the water
+    return Response.json(asked.length === 1 ? { elements: [road], remark: 'runtime error: Query timed out in "query" at line 9 after 91 seconds.' } : { elements: [road, { ...road, id: 2 }] })
+  })
+  assert.equal((await app.overpass('q')).elements.length, 2)
+  assert.equal(new Set(asked).size, 2)
+})

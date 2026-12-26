@@ -11,6 +11,7 @@
 // It is not a timetable simulation: densities are sliders, headways and flow
 // come from them, not from real schedules.
 
+import { drivesOnLeft } from '../lib/drivingSide'
 import { hash } from './traffic'
 import { seaEdges, type CoastWay } from '../lib/coastSea'
 import { readStored, storedNames, writeStored } from '../lib/osmStore'
@@ -662,8 +663,9 @@ async function overpassNow(q: string, signal?: AbortSignal): Promise<{ elements:
         if (/ban/i.test(msg)) { restServer(url, BANNED_REST); throw new OsmError('An OpenStreetMap server has blocked this connection', 'other', 0) }
         throw new OsmError(`OpenStreetMap: ${msg}`, 'busy', 0)
       }
-      // "runtime error: Query timed out / out of memory" = the server is overloaded
-      if (json.remark != null && json.elements.length === 0) throw new OsmError(`OpenStreetMap: ${json.remark}`, /timed out|memory|load/i.test(json.remark) ? 'busy' : 'other', 0)
+      // "runtime error: Query timed out / out of memory" = the server is overloaded. What it had found until then comes
+      // along; kept, it would be this area's map for good, without its water for example
+      if (json.remark != null && (json.elements.length === 0 || /runtime error/i.test(json.remark))) throw new OsmError(`OpenStreetMap: ${json.remark}`, /timed out|memory|load/i.test(json.remark) ? 'busy' : 'other', 0)
       if (restUntil.has(url)) restServer(url, null)
       return { elements: json.elements, text }
     } catch (e) {
@@ -678,19 +680,6 @@ async function overpassNow(q: string, signal?: AbortSignal): Promise<{ elements:
   }
   throw lastErr ?? new OsmError('Could not reach OpenStreetMap', 'offline', 0)
 }
-
-// Countries that drive on the left (coarse boxes, enough for lane placement)
-const LEFT_HAND: [number, number, number, number][] = [
-  [-11, 49.8, 2, 61], // UK & Ireland
-  [122, 24, 146, 46], // Japan
-  [112, -45, 180, -9], // Australia / NZ
-  [68, 6, 92, 36], // India / Bangladesh / Sri Lanka / Nepal
-  [16, -35, 33, -15], // southern Africa
-  [33, -12, 42, 5], // Kenya / Tanzania / Uganda
-  [95, 0, 120, 7], // Malaysia / Singapore / Indonesia (west)
-  [106, -9, 120, -5], // Java
-  [113.8, 22.1, 114.5, 22.6], // Hong Kong
-]
 
 function speedTag(s: string | undefined): number | null {
   if (s == null) return null
@@ -740,7 +729,7 @@ export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: num
       if (g != null && g.length > 3 && !memberOf.has(e.id) && g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon) addLine(g, waterKind(e.tags ?? {}))
     } else els.push(e)
   }
-  const leftHand = LEFT_HAND.some(([a, b, c, d]) => lon0 >= a && lon0 <= c && lat0 >= b && lat0 <= d)
+  const leftHand = drivesOnLeft(lon0, lat0)
   const americas = lon0 < -30
 
   interface W {
