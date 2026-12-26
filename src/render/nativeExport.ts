@@ -122,7 +122,7 @@ function waterOf(): Any {
   const v: Any = getState().project.values ?? {}
   const U = (k: string): Any => we.uniforms.get(k).value
   const se = U('sunE')
-  return { strength: U('strength'), time: U('time'), wind: v.wind ?? 0.3, waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1, glass: U('glassK'), glassMix: U('glassMix').toArray(), glassGain: we.uniforms.get('glassGain')?.value ?? 1, sunE: [se.x, se.y, se.z], ocean: U('ocean') > 0.5 }
+  return { strength: U('strength'), time: U('time'), wind: v.wind ?? 0.3, waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1, glass: U('glassK'), glassMix: U('glassMix').toArray(), glassGain: we.uniforms.get('glassGain')?.value ?? 1, sunE: [se.x, se.y, se.z], air: U('air'), ocean: U('ocean') > 0.5 }
 }
 
 function starsOf(): number[] | null {

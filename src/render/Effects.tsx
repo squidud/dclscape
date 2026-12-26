@@ -73,6 +73,14 @@ const CLOUD_TYPES: Record<string, { altitude: number; height: number; density: n
 
 interface SkyEffect { name: string; overlay: unknown; shadow: unknown; shadowLength: unknown; update(gl: WebGLRenderer, input: unknown, dt?: number): void }
 
+/** the clouds' haze at sea level (three-clouds hazeDensityScale) */
+const hazeDensity = (v: Record<string, number>): number => 3e-5 * (0.2 + (v.haze ?? 0) * 8 + (v.fog ?? 0) * 30 + ((v.rain ?? 0) * 2.5 + (v.rain ?? 0) ** 2 * 2.5) + (v.snow ?? 0) * 2)
+/** how fast light from the ground is lost to the air on its way to a camera this high (1/m): the drawn haze (three-clouds
+ *  getHaze: none below a fifth of cloud cover, thinner with height) and the clear air's (three-atmosphere's defaults, green) */
+const airLoss = (v: Record<string, number>, alt: number, clouds: boolean): number =>
+  (clouds ? Math.min(1, Math.max(0, ((v.coverage ?? 0.3) - 0.2) / 0.2)) * hazeDensity(v) * Math.exp(-Math.max(0, alt) / 1000) : 0)
+  + 1.36e-5 * Math.exp(-Math.max(0, alt) / 16000) + 4.4e-6 * Math.exp(-Math.max(0, alt) / 2400)
+
 /**
  * Builds the programs of Fast mode, which has no clouds, for the sky and the water; three keeps them with their
  * materials, so the switch finds them ready. The driver builds them beside the drawing: nothing waits here.
@@ -329,7 +337,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         time: t * (v.waveSpeed ?? 1), waveHeight: v.waveHeight ?? 1, waveDirDeg: v.waveDir ?? 90, reflect: v.waterReflect ?? 1,
         strength: (project.liveWater ?? true) && np != null ? 1 : 0, rays: runtime.exportMode && runtime.exportSubframes <= 1 ? 32 : previewMode === 'fast' ? 10 : 16,
         normalBuffer: debugView ? null : np?.renderTarget.texture ?? null, glass: v.glassReflect ?? 1,
-        glassMix: [v.glassGlint ?? 1, v.glassMirror ?? 1, v.glassFar ?? 1], glassMap: glassMarks?.coming === true ? { map: glassMarks.target.texture, sky: glassMarks.city.target.texture, toView: glassMarks.toView, reach: glassMarks.reach, gain: (1 - 0.7 * (v.fog ?? 0)) * (1 - 0.5 * (v.rain ?? 0)) * (1 - 0.35 * cov * cov) } : null, glassShow: getSettings().glassModelShow && !runtime.exportMode,
+        air: airLoss(v, ecefToGeo(camera.position).alt, clouds != null), glassMix: [v.glassGlint ?? 1, v.glassMirror ?? 1, v.glassFar ?? 1], glassMap: glassMarks?.coming === true ? { map: glassMarks.target.texture, sky: glassMarks.city.target.texture, toView: glassMarks.toView, reach: glassMarks.reach, gain: (1 - 0.7 * (v.fog ?? 0)) * (1 - 0.5 * (v.rain ?? 0)) * (1 - 0.35 * cov * cov) } : null, glassShow: getSettings().glassModelShow && !runtime.exportMode,
         sunWorld: sd ?? up, sunE: { r: sc.r * sunScale, g: sc.g * sunScale, b: sc.b * sunScale },
         shadow: (project.sunShadows ?? true) ? sunShadows.uniforms : null,
         clouds: cloudShadowSource(composerRef.current),
@@ -388,7 +396,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
       clouds.shapeOffset.copy(east).multiplyScalar(-dist * 3e-4)
       clouds.shapeDetailOffset.copy(east).multiplyScalar(-dist * 1.15 * 6e-3)
       const unif = (clouds as unknown as { clouds: { hazeDensityScale: number } }).clouds
-      if (unif != null) unif.hazeDensityScale = 3e-5 * (0.2 + (v.haze ?? 0) * 8 + (v.fog ?? 0) * 30 + ((v.rain ?? 0) * 2.5 + (v.rain ?? 0) ** 2 * 2.5) + (v.snow ?? 0) * 2)
+      if (unif != null) unif.hazeDensityScale = hazeDensity(v)
       const base = CLOUD_TYPES[cloudType] ?? CLOUD_TYPES.cumulus, lift = cloudLift.current?.m ?? 0
       base.forEach((c, i) => { clouds.cloudLayers[i].altitude = c.altitude + lift })
       // ground fog in the spare 4th layer, sitting on the terrain under us

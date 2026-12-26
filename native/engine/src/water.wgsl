@@ -34,7 +34,7 @@ struct WaterU {
   sh_view1: mat4x4<f32>,
   // radius near, radius far, 1 / map size, pxAngle
   sh: vec4<f32>,
-  // far near cascade, far far cascade, near plane
+  // far near cascade, far far cascade, near plane, w: how fast light is lost to the air (1/m)
   sh_far: vec4<f32>,
   sh_shift: vec4<f32>,
   // x: building glass reflectivity (0 none, 1 physical, 2 mirror); user scales: y sun glint, z brightness of what is
@@ -275,7 +275,7 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, gl: vec4<f3
     let Fh = 0.04 + 0.96 * pow(1.0 - max(dot(H, L), 0.0), 5.0);
     let nl = max(dot(n, L), 0.0);
     glint = sunE * Fh * D * nl / (4.0 * cosV * max(nl, 0.05)) * sun_visible(viewPos, nl);
-    glint = min(glint, vec3<f32>(2e4) * max(sunE.r, 1e-3)) * cloud_t(viewPos, fp);
+    glint = min(glint, vec3<f32>(2e4) * max(sunE.r, 1e-3)) * cloud_t(viewPos, fp) * exp(-u.sh_far.w * dist);
   }
   // (a dark pane keeps its colour: in shade the sum would take out more than there is)
   let body = max(inputColor - 0.04 * refl, select(vec3<f32>(0.0), 0.4 * inputColor, around)) / 0.96;
@@ -435,8 +435,11 @@ fn glass_facade(inputColor: vec3<f32>, uv: vec2<f32>, zc: vec4<f32>, gl: vec4<f3
     let D = a2 / (PI_ * dd * dd);
     let Fh = 0.02 + 0.98 * pow(1.0 - max(dot(H, L), 0.0), 5.0);
     let nl = max(dot(n, L), 0.0);
-    glint = sunE * Fh * D * nl / (4.0 * cosV * max(nl, 0.05)) * sun_visible(viewPos, dot(upV, L));
+    // (waves hide each other at a low angle, Smith: without that the sun's glint grew without end towards the horizon)
+    glint = sunE * Fh * D * nl * 0.5 / ((cosV + sqrt(a2 + (1.0 - a2) * cosV * cosV)) * max(nl, 0.05)) * sun_visible(viewPos, dot(upV, L));
     glint = min(glint, vec3<f32>(6e4) * max(sunE.r, 1e-3)) * cloud_t(viewPos, fp.xy);
+    // the haze in front of it (as WaterEffect.ts): without it far lakes were white slabs brighter than the sky
+    glint *= exp(-u.sh_far.w * dist);
   }
   let reflectK = u.sun_e.w;
   let body = max(inputColor - 0.02 * refl, vec3<f32>(0.0)) / 0.98;

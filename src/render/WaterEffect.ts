@@ -208,6 +208,7 @@ uniform sampler2D bridgeMapM; // r: bridges over water
 uniform float minorRadiusM;   // m: residential streets are mapped within this radius
 uniform float urbanFarM;      // urban density beyond the mapped area
 uniform sampler2D normalBuffer; // view-space normals (glass facades)
+uniform float air;      // how fast light is lost to the air (1/m)
 uniform float glassK;   // building glass reflectivity: 0 none, 1 physical, 2 mirror
 uniform vec3 glassMix;  // user scales: x sun glint, y brightness of what is mirrored, z the distant buildings' sheen
 #ifdef GLASS_MAP
@@ -555,7 +556,7 @@ vec3 glassFacade(vec3 inputColor, vec2 uv, float depth) {
     float Fh = 0.04 + 0.96 * pow(1.0 - max(dot(H, L), 0.0), 5.0);
     float nl = max(dot(n, L), 0.0);
     glint = sunE * Fh * D * nl / (4.0 * cosV * max(nl, 0.05)) * sunVisible(viewPos, nl);
-    glint = min(glint, vec3(2e4) * max(sunE.r, 1e-3));
+    glint = min(glint, vec3(2e4) * max(sunE.r, 1e-3)) * exp(-air * dist);
     #ifdef CLOUD_SHADOW
     glint *= cloudSunTransmittance(viewPos);
     #endif
@@ -759,8 +760,11 @@ const float WAVE_PH[24] = float[24](0.00000, 4.43424, 5.34110, 3.76211, 4.17471,
     float D = a2 / (PI_ * dd * dd);
     float Fh = 0.02 + 0.98 * pow(1.0 - max(dot(H, L), 0.0), 5.0);
     float nl = max(dot(n, L), 0.0);
-    glint = sunE * Fh * D * nl / (4.0 * cosV * max(nl, 0.05)) * sunVisible(viewPos, dot(upV, L));
+    // (waves hide each other at a low angle, Smith: without that the sun's glint grew without end towards the horizon)
+    glint = sunE * Fh * D * nl * 0.5 / ((cosV + sqrt(a2 + (1.0 - a2) * cosV * cosV)) * max(nl, 0.05)) * sunVisible(viewPos, dot(upV, L));
     glint = min(glint, vec3(6e4) * max(sunE.r, 1e-3));
+    // the haze in front of it: without it far lakes were white slabs brighter than the sky
+    glint *= exp(-air * dist);
     #ifdef CLOUD_SHADOW
     glint *= cloudSunTransmittance(viewPos);
     #endif
@@ -858,6 +862,7 @@ export class WaterEffect extends Effect {
         ['urbanFarM', new Uniform(0)],
         ['normalBuffer', new Uniform(null)],
         ['glassK', new Uniform(1)],
+        ['air', new Uniform(0)],
         ['glassMix', new Uniform(new Vector3(1, 1, 1))],
         ['glassMap', new Uniform(null)],
         ['glassReach', new Uniform(0)],
@@ -891,6 +896,8 @@ export class WaterEffect extends Effect {
     normalBuffer?: Texture | null; glass?: number
     /** the window model's glass on screen (src/glass/glassMarks.ts), and whether to show it */
     glassMap?: { map: Texture; sky: Texture; toView: Matrix3; reach: number; gain: number } | null; glassShow?: boolean; glassMix?: [number, number, number]
+    /** how fast light is lost to the air (1/m) */
+    air?: number
     sunWorld: Vector3; sunE: { r: number; g: number; b: number }
     shadow: { [k: string]: Uniform } | null
     /** mapped water by kind, in the street map frame (uniform values shared with the city lights) */
@@ -951,6 +958,7 @@ export class WaterEffect extends Effect {
     this.set('glassSky', o.glassMap?.sky ?? null)
     if (o.glassMap != null) this.set('glassToView', o.glassMap.toView)
     this.set('glassGain', o.glassMap?.gain ?? 1)
+    this.uniforms.get('air')!.value = o.air ?? 0
     this.u<Vector3>('glassMix').set(...(o.glassMix ?? [1, 1, 1]))
     this.set('glassShow', o.glassShow === true ? 1 : 0)
     const fov = (cam.fov ?? 50) * Math.PI / 180

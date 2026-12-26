@@ -138,6 +138,9 @@ pub struct WaterJob {
     pub reflect: f64,
     /// direct sun irradiance (the app's scene units, before pre-exposure)
     pub sun_e: [f64; 3],
+    /// how fast light is lost to the air (1/m)
+    #[serde(default)]
+    pub air: f64,
     /// sea nearby: unmapped open water is ocean
     #[serde(default)]
     pub ocean: bool,
@@ -1940,7 +1943,7 @@ fn water_uniforms(w: &WaterJob, cam: &DMat4, origin: DVec3, a: &gpu::AtmosFrame,
         sh_view0: shm(0),
         sh_view1: shm(1),
         sh: [sh.map(|s| s.radius[0]).unwrap_or(1.0) as f32, sh.map(|s| s.radius[1]).unwrap_or(1.0) as f32, 1.0 / gpu::SHADOW_SIZE as f32, (2.0 * tv / height as f64) as f32],
-        sh_far: [sh.map(|s| s.far[0]).unwrap_or(2.0) as f32, sh.map(|s| s.far[1]).unwrap_or(2.0) as f32, 1.0, 0.0],
+        sh_far: [sh.map(|s| s.far[0]).unwrap_or(2.0) as f32, sh.map(|s| s.far[1]).unwrap_or(2.0) as f32, 1.0, w.air.max(0.0) as f32],
         sh_shift: sh.map(|s| s.shift.map(|x| x as f32)).unwrap_or([0.0; 4]),
         glass: [w.glass.max(0.0) as f32, w.glass_mix[0].max(0.0) as f32, w.glass_mix[1].max(0.0) as f32, if around.is_some() { (w.glass_gain * a.pre_exposure) as f32 } else { 0.0 }],
         g2e: around.map_or([[0.0; 4]; 3], |m| m.map(|x| f4(row(x), 0.0))),

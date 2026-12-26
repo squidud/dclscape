@@ -13,14 +13,10 @@ The one shared to-do list for every agent on this repo. Read it before you start
 
 ## Open
 
-- [ ] 4-hour limit: a real render past Google's 4-hour map session (`MapLost`, exit code 4, new session at the same frame). A 6000 frame test is running on the Windows PC (2026-12-25).
-- [ ] Dense 4K city (Shinjuku, ~64 s a frame before tiles stayed loaded) not timed again; the engine's memory limit of a 16 GB PC not tried.
+- [ ] 4-hour limit: a real render past Google's 4-hour map session (`MapLost`, exit code 4, new session at the same frame) is still to be run to the end.
 - [ ] Website (dcscape-site): screenshots of the photo search and of headlights on the road; show them to the user first.
-- [ ] Window model: ten pictures of dark walls wait in the lab (`npm run glasslab`, tools/glassmark) for the user's approval, with the balconies of melbourne-13x12-916582094 to redo (rule: doors only). Then retrain and compare per city. Until then 1-7% of bare wall reads as glass, dark walls most.
-- [ ] Trailer clip "Outline this building": needs one building lookup on Overpass, which tools/capture blocks. The user decides.
 - [ ] Next release: 3D scans are gone, so dcscape-site/studio/index.html must stop naming Gaussian splats with it.
 - [ ] Mac (built, not verified): shortcut labels with Mac signs (lib/keys.ts), Cmd+click to focus, and room for the graphics share before each frame (`make_room`, engine.rs). A 4K night skyline drew in up to 169 pieces, 30 s a frame, before.
-- [ ] Street maps now come from private.coffee and VK only (`ENDPOINTS`, ground.ts), not overpass-api.de, whose owners don't want apps on it. maps.vk.com is the address on the OSM wiki; not asked yet (built, not verified).
 - [ ] Long term (decided 2026-12-09): one native renderer for preview and export, embedded under the Tauri webview.
 
 ## Known limits (no work planned; pick one up when it bothers someone)
@@ -34,6 +30,8 @@ The one shared to-do list for every agent on this repo. Read it before you start
 - MP4s made on Windows are full range and say the sRGB curve, which is what they hold; Mac MP4s are limited range Rec.709, like all MOVs. Players show both right. (0.7.9 labels Windows MP4s as limited range: fixed after it.)
 - MP4 quality: High is 28% smaller than Best on an HD night clip, Small 49%. macOS goes by bitrate (4K High: 79 Mbit/s over 10 s, the first second about twice that).
 - Old reflection rule (only with Find real windows off): a grey glass tower west of the Loop takes no glass; blurry shaded stone and dark brick at a distance read as glass; blotches on dark towers in Mirror mode; glass stays on rock when the street map can't load.
+- Ultra map detail over a dense city is slow: Shinjuku down to the horizon in 4K has 540,000 tiles, 24 min for the first frame (51 GB of map) and 140-160 s for each next one. The same view with 13,000 tiles takes 2.3 s.
+- Window model: the small one in the app (S) takes 0-2% of the test pictures' bare wall for glass. Ten more dark walls and a retrain (round 9, 2026-12-25) made the big model better, not the small one, so the app kept S (tools/glassmark/NOTES.md).
 - The photos in src/lib/locations.ts are links to Wikimedia Commons files: if one is replaced or deleted there, the tile goes blank. Wikipedia allows 200 requests a minute per address.
 - Cameras and lenses (src/lib/bodies.ts, lenses.ts, looks.ts, src/ui/gear): names in plain text, no logos. Colour is measured for DJI, Sony FX, Canon EOS R and both ARRIs, partly for GoPro; RED and the Inspire 3 are estimates (no samples that may be used), and so are lens flare, bokeh and sharpness. Mavic 3 colour is weak on dark backlit scenes.
 - Trains: metro and light rail run one schedule per line; European tagging (S-Bahn/RER) is unchecked. Crossover tracks as links were tried and dropped.
