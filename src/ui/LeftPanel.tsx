@@ -44,7 +44,7 @@ export function applyPreset(preset: QuickPreset): void {
   if (r.clearPose === true) POSE.forEach(id => delete tracks[id])
   Object.assign(tracks, r.tracks ?? {})
   st.set(pr => ({
-    ...(r.project ?? {}),
+    ...r.project,
     presetClearance: r.clearPose ? r.tracks?.alt != null : pr.presetClearance,
     aimMode: r.aimMode ?? pr.aimMode,
     duration: r.duration ?? pr.duration,

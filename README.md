@@ -149,6 +149,7 @@ Needs Node.js 24+, Rust 1.92+ and the [Tauri prerequisites](https://v2.tauri.app
 npm ci
 npm start        # run the desktop app in development
 npm run build    # build the installer for this platform
+npm test         # check traffic, keyframes and project files
 ```
 
 ## Building windows

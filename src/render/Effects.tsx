@@ -697,6 +697,7 @@ export const Effects: FC<{ sunDirection: RefObject<Vector3> }> = ({ sunDirection
         // horizon got speckled with the full solar radiance. The setter
         // computes the cosine.
         const cosU = ae.uniforms.get('cosSunAngularRadius')
+        // oxlint-disable-next-line no-self-assign
         if (cosU != null && cosU.value < 0.99) ae.sunAngularRadius = ae.sunAngularRadius
         const h = Math.max(0, runtime.values.alt ?? runtime.agl)
         const dipDeg = Math.acos(6371000 / (6371000 + h)) * 180 / Math.PI

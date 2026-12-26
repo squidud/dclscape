@@ -48,7 +48,7 @@ export function copyKeys(refs = getState().ui.selectedKeys): number {
   const found = refs.map(lookup).filter(x => x != null)
   if (found.length === 0) return 0
   const t0 = Math.min(...found.map(f => f.key.t))
-  clip = found.map(({ param, key: { id: _, t, ...key } }) => ({ param, dt: t - t0, key }))
+  clip = found.map(({ param, key: { id: _id, t, ...key } }) => ({ param, dt: t - t0, key }))
   getState().setUI({ status: `Copied ${clip.length} key${clip.length > 1 ? 's' : ''}` })
   return clip.length
 }

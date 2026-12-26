@@ -453,7 +453,7 @@ export const useStore = create<Store>()(
         const recovery = persisted as { project?: Partial<Project>; production?: Production; savedSignature?: string; filePath?: string | null; playhead?: number } | undefined
         const p = recovery?.project
         if (p == null) return current
-        const project = { ...defaultProject(), ...p, values: { ...DEFAULT_VALUES, ...(p.values ?? {}) } }
+        const project = { ...defaultProject(), ...p, values: { ...DEFAULT_VALUES, ...p.values } }
         if (p.rigId == null && p.shakeId != null) project.rigId = LEGACY_SHAKE_TO_RIG[p.shakeId] ?? 'gimbal-pro'
         project.source = mapSource(project.source)
         return {

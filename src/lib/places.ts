@@ -303,6 +303,7 @@ export async function details(pl: Place, signal: AbortSignal): Promise<Details> 
   const titles = [pl.wiki, photo?.artist == null && photo?.file != null ? `File:${photo.file}` : undefined].filter(t => t != null)
   if (titles.length > 0) {
     const pages = await wiki(`&redirects=1&prop=extracts|imageinfo&exintro=1&explaintext=1&exsentences=2&iiprop=url|extmetadata&iiextmetadatafilter=Artist|LicenseShortName|LicenseUrl&titles=${encodeURIComponent(titles.join('|'))}`, signal)
+    // oxlint-disable-next-line no-control-regex
     out.text = pages.find(p => p.extract != null && p.extract !== '')?.extract?.replace(/\s+/g, ' ').replace(/ \([^)]*[^\x00-\u024F][^)]*\)/g, '')
     const info = pages.find(p => p.imageinfo != null)?.imageinfo?.[0]
     if (info != null && photo != null) {

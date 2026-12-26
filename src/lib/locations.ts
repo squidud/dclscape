@@ -44,7 +44,7 @@ const L = (
   return {
     id, name, region, theme, wiki,
     subject: { lon: s[0], lat: s[1], alt: s[2] }, pose: { lon: p[0], lat: p[1], alt: p[2], heading: p[3], pitch: p[4] },
-    photo: { src: `https://thumb.wikimedia.org/wikipedia/commons/thumb/${file}/330px-${bare}${/\.svg$/.test(bare) ? '.png' : ''}`, artist, license, licenseUrl: licenseUrl(license), page: `https://commons.wikimedia.org/wiki/File:${bare}` },
+    photo: { src: `https://thumb.wikimedia.org/wikipedia/commons/thumb/${file}/330px-${bare}${bare.endsWith('.svg') ? '.png' : ''}`, artist, license, licenseUrl: licenseUrl(license), page: `https://commons.wikimedia.org/wiki/File:${bare}` },
   }
 }
 

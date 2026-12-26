@@ -214,8 +214,7 @@ const FREIGHT_COLS: Record<string, [number, number, number][]> = {
 function consist(rail: Rail, k: number, americas: boolean, seed: number, asFreight = false): Consist {
   const cars: number[] = [], cols: number[] = [], flip: number[] = []
   const r = (i: number): number => hash(seed, rail.id, k, i)
-  let n = 0
-  const add = (type: number, c: [number, number, number], f = 0): void => { cars.push(type); cols.push(c[0], c[1], c[2]); flip.push(f); n++ }
+  const add = (type: number, c: [number, number, number], f = 0): void => { cars.push(type); cols.push(c[0], c[1], c[2]); flip.push(f) }
   const pick = <T,>(a: T[], x: number): T => a[Math.floor(x * a.length) % a.length]
   let speed = 15
   let lights: Consist['lights'] = 'passenger'
@@ -704,7 +703,7 @@ function speedTag(s: string | undefined): number | null {
 const isWater = (t: Record<string, string>): boolean =>
   t.natural === 'water' || t.waterway === 'riverbank' || t.landuse === 'reservoir' || t.landuse === 'basin'
 
-function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: number): Network {
+export function buildNetwork(all: OsmEl[], lon0: number, lat0: number, seed: number): Network {
   const cosLat = Math.cos(lat0 * DEG)
   const toXY = (lon: number, lat: number): [number, number] => [(lon - lon0) * DEG * R_EARTH * cosLat, (lat - lat0) * DEG * R_EARTH]
   // water areas: every ring edge. A way that is a relation's member and also

@@ -18,6 +18,7 @@ jobs:
       - name: Install Rust targets
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: npm ci
+      - run: npm test
       - run: npm run build:mac -- --ci -- --locked
       - name: Verify installer and universal executable
         shell: bash

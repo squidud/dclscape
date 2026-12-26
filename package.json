@@ -11,6 +11,7 @@
     "build:engine": "node scripts/engine-bin.mjs",
     "build:mac": "tauri build --target universal-apple-darwin",
     "lint": "oxlint",
+    "test": "node --test \"tests/*.test.mjs\"",
     "preview": "vite preview",
     "tauri": "tauri",
     "app": "tauri dev",
