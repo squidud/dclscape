@@ -1,5 +1,4 @@
-- Aerial Flow now holds its speed from the first keyframe to the last. It no longer ramps up at the start of a move or slows down at the end; only a change of speed or direction at a keyframe in between is smoothed, and more briefly than before.
-- Fixed: after flying in first person, the camera could turn back to an earlier angle. This happened when another keyed setting, such as the time of day or the zoom, changed before the new view was saved. The view is now saved the moment you press Escape.
-- Fixed: clicking the view right after Escape sometimes did nothing.
-- Fixed: taking over a camera aimed at a target made it jump to an older angle.
-- You can look around while a shot without camera keys plays, for example a time-lapse.
+- Connecting a map is now guided from start to finish. Choose Cesium ion and Cesium's website opens in its own window, with DCLScape pointing at each button to press: making a free account, adding Google's 3D map and copying the token. The map then connects by itself.
+- Google Maps keys get step-by-step help too. The right pages open in your browser, and the key is checked as soon as you paste it.
+- Use my own tiles: view any 3D Tiles set by its web address, without an account. Exporting still needs Google's map.
+- The setup opens on the first start. Later you can find it under Help → Connect a Map.
