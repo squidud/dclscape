@@ -24,23 +24,27 @@ Download the latest release from the [Releases page](https://github.com/squidud/
 
 The app updates itself when a new version is out.
 
-You also need a map key. Either:
+### Connecting a map
 
-- a **Google Maps API key** with the Map Tiles API enabled ([how to get one](https://developers.google.com/maps/documentation/tile/get-api-key)), or
-- a **Cesium ion token** ([free account](https://ion.cesium.com/signup)).
+DCLScape streams its 3D map from the internet with your own free account. The first start walks you through it, and **Help → Connect a Map** brings it back any time.
 
-Paste it under **Source** (left panel) or in **Settings** (gear icon or Ctrl+,). It stays on your computer and is never saved in project files.
+- **Cesium ion** (recommended): its free plan is for personal projects, education and evaluation, and needs no credit card. Click **Open Cesium**, and Cesium's website opens in its own window. DCLScape points at each button to press there, from signing up to copying the token, and then connects the map by itself.
+- **Google Maps key**: a key with the Map Tiles API turned on, from your own Google Cloud project with a billing account. The setup opens the right pages in your browser and shows what to press. Google doesn't offer this map to accounts billed in the European Economic Area; use Cesium ion there.
+- **Use my own tiles**: the web address of any 3D Tiles set (`tileset.json`), without an account or key. You can fly, key and play back shots over it, but exporting needs Google's map.
 
-### Getting a Cesium ion token
+The key or token stays on your computer and is never saved in project files. You can change it under **Source** (left panel) or in **Settings** (gear icon or Ctrl+,).
 
-Cesium ion is the easiest option. Its free plan is for personal projects, education and evaluation, and needs no credit card.
+Each shot streams many tiles, so keep an eye on your monthly usage under **Usage** in Cesium ion.
+
+<details>
+<summary>Getting a Cesium ion token by hand</summary>
 
 1. Sign up at [ion.cesium.com/signup](https://ion.cesium.com/signup).
 2. Open **Asset Depot**, search for **Google Photorealistic 3D Tiles** (asset 2275207) and click **Add to my assets**.
 3. Open **Access Tokens**. Use the **Default Token**, or click **Create token** and keep the default scopes (`assets:read`). Make sure the token can read all assets, or select the Google tiles asset.
-4. Copy the token (a long string starting with `eyJ`) and paste it into DCLScape. A token pasted into the Google key field is recognised, and the source switches to Cesium ion.
+4. Copy the token (a long string starting with `eyJ`) and paste it under **Source**.
 
-Each shot streams many tiles, so keep an eye on your monthly usage under **Usage** in ion.
+</details>
 
 ## User guide
 

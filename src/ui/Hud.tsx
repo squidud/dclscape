@@ -4,7 +4,7 @@ import { fmtDist, fmtDistance, fmtHeight } from '../state/settings'
 import type { FC } from 'react'
 import { Raycaster, Vector2 } from 'three'
 
-import { getState, oneStep, useStore } from '../state/store'
+import { getState, needsMap, oneStep, useStore } from '../state/store'
 import { runtime } from '../state/runtime'
 import { getLens } from '../lib/lenses'
 import { getBody } from '../lib/bodies'
@@ -17,6 +17,7 @@ import { useUi } from './live'
 import { getRig } from '../sim/rigs'
 import { lifePointerDown } from './lifePlacement'
 import { LifeMarkers } from './LifeMarkers'
+import { connectMap } from './MapSetup'
 import { groundStatus } from '../render/GroundTraffic'
 import { viewNdc } from '../render/AnnotationLayer'
 
@@ -82,7 +83,7 @@ export const Hud: FC = () => {
   const body = getBody(p.bodyId)
   const dof = dofLimits(rt.focalEff, ex?.N ?? p.values.tstop, rt.autoFocus, body.sensorWidth, body.sensorHeight)
   const af = p.afPoint ?? [0, 0]
-  const needsKey = (p.source.type === 'google' && p.source.googleKey === '') || (p.source.type === 'ion' && p.source.ionToken === '') || (p.source.type === 'url' && p.source.url === '')
+  const needsKey = needsMap(p.source)
   return (
     <div className="hud">
       {/* one row at the top as well: in a small window the lens readout wraps instead of covering the clock */}
@@ -135,9 +136,12 @@ export const Hud: FC = () => {
       )}
       {needsKey && (
         <div className="hud-empty">
-          <h2>Connect a world source</h2>
-          <p>Paste a Google Maps Platform key (Map Tiles API enabled) in <b>Source</b> on the left to stream photorealistic 3D cities and terrain, or load your own 3D Tiles.</p>
-          <button className="primary" onClick={() => getState().setUI({ leftTab: 'source' })}>Open Source panel</button>
+          <h2>Connect a map</h2>
+          <p>DCLScape needs a 3D map to fly over. The setup takes you through it, button by button.</p>
+          <div className="btnrow">
+            <button className="primary" onClick={() => connectMap()}>Set up a map</button>
+            <button onClick={() => connectMap('own')}>Use my own tiles</button>
+          </div>
         </div>
       )}
     </div>

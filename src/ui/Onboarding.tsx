@@ -2,12 +2,12 @@ import { useState, type FC, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, X } from 'lucide-react'
 import { kbd } from '../lib/keys'
 import { useWindowKeys } from './keyboard'
+import { Schematic, type Area } from './Schematic'
 
 // The welcome walkthrough: five cards, each with a schematic of the real
 // workspace with the area it talks about lit up, what that area is for, and
 // the keys that drive it. The last card offers the hands-on tutorial.
 
-type Area = 'top' | 'left' | 'view' | 'right' | 'time'
 type Step = { title: string; lead: string; areas: Area[]; labels: Partial<Record<Area, string>>; points: ReactNode[]; keys: [string, string][] }
 
 const steps: Step[] = [
@@ -75,18 +75,6 @@ const steps: Step[] = [
 ]
 
 export const onboardingKey = 'dclscape-workspace-tour-1'
-
-const Schematic: FC<{ areas: Area[]; labels: Partial<Record<Area, string>> }> = ({ areas, labels }) => (
-  <div className="tour-schematic">
-    {(['top', 'left', 'view', 'right', 'time'] as const).map(a => (
-      <div key={a} className={`ts-${a}${areas.includes(a) ? ' lit' : ''}`}>
-        {a === 'view' && <div className="ts-horizon" />}
-        {a === 'time' && <div className="ts-keys"><i /><i /><i /></div>}
-        {areas.includes(a) && labels[a] != null && <span>{labels[a]}</span>}
-      </div>
-    ))}
-  </div>
-)
 
 export const Onboarding: FC<{ onClose: () => void; onTutorial: () => void }> = ({ onClose, onTutorial }) => {
   const [index, setIndex] = useState(0)

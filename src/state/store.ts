@@ -154,6 +154,10 @@ export const DEFAULT_VALUES: ParamValues = {
 export const mapSource = (s: Project['source']): Project['source'] =>
   (s.type as string) !== 'splat' ? s : { ...s, type: s.googleKey === '' && s.ionToken !== '' ? 'ion' : 'google' }
 
+/** no map can load yet: the chosen source has no key or address */
+export const needsMap = (s: Project['source']): boolean =>
+  s.type === 'google' ? s.googleKey === '' : s.type === 'ion' ? s.ionToken === '' : s.url === ''
+
 export const defaultProject = (): Project => ({
   name: 'Untitled Shot',
   source: { type: 'google', googleKey: '', ionToken: '', ionAsset: '2275207', url: '' },

@@ -12,6 +12,24 @@ export function openLink(url: string): void {
   void import('@tauri-apps/api/core').then(({ invoke }) => invoke('open_link', { url })).catch(e => console.warn('Could not open the page', e))
 }
 
+/**
+ * Cesium ion's own site in a window of its own, where DCLScape points at what to press (src-tauri/src/ion.rs, desktop
+ * app). `onToken` gets the access token once the user copies it there; `answer` says what became of it.
+ */
+export const cesiumSite = {
+  open: async (): Promise<void> => { await (await import('@tauri-apps/api/core')).invoke('ion_open') },
+  /** 'connected' closes the window, 'no-map' goes back to adding the map, anything else is shown beside the copy button */
+  answer: async (answer: string): Promise<void> => { await (await import('@tauri-apps/api/core')).invoke('ion_answer', { answer }) },
+  listen: (onToken: (token: string) => void, onClosed: () => void): (() => void) => {
+    let off = false
+    const stops: (() => void)[] = []
+    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+      for (const stop of [await listen<string>('ion-token', e => { if (!off) onToken(e.payload) }), await listen('ion-closed', () => { if (!off) onClosed() })]) { if (off) stop(); else stops.push(stop) }
+    })
+    return () => { off = true; stops.forEach(s => s()) }
+  },
+}
+
 /** While a render runs, the computer does not go to sleep by itself (the desktop app; the display may). */
 export const keepAwake = (on: boolean): void => {
   if (isTauri()) void import('@tauri-apps/api/core').then(({ invoke }) => invoke('keep_awake', { on })).catch(e => console.warn('Could not keep the computer awake', e))

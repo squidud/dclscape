@@ -9,7 +9,8 @@ import { PRESET_CATEGORIES, QUICK_PRESETS, buildPreset, type QuickPreset } from 
 import { evaluateAll, evaluateTrack, mateOf, type Tracks } from '../lib/timeline'
 import { readPose } from '../lib/geo'
 import { groundAlt, PRESET_CLEARANCE } from '../render/terrain'
-import { Row, Section, Segmented, WebLink } from './controls'
+import { Row, Section, Segmented } from './controls'
+import { connectMap } from './MapSetup'
 import { LocationsTab } from './LocationsTab'
 import { POSE } from './goTo'
 import { useGlide, useTabPage } from './motion'
@@ -115,7 +116,8 @@ const SourceTab: FC = () => {
       />
       {source.type === 'google' && (
         <Section title="Google Photorealistic 3D Tiles">
-          <p className="hint">Needs a Google Cloud API key with the <b>Map Tiles API</b> enabled. <WebLink to="https://developers.google.com/maps/documentation/tile/get-api-key">How to get a key</WebLink></p>
+          <p className="hint">Needs a Google Cloud API key with the <b>Map Tiles API</b> enabled.</p>
+          <button className="block" onClick={() => connectMap('google')}>Show me how to get a key</button>
           <form className="search" onSubmit={e => {
             e.preventDefault()
             const k = keyDraft.trim()
@@ -131,7 +133,8 @@ const SourceTab: FC = () => {
       )}
       {source.type === 'ion' && (
         <Section title="Cesium ion">
-          <p className="hint">Needs an access token from a Cesium ion account. <WebLink to="https://cesium.com/learn/ion/cesium-ion-access-tokens/">How to get a token</WebLink></p>
+          <p className="hint">Needs an access token from a Cesium ion account.</p>
+          <button className="block" onClick={() => connectMap('ion')}>Show me how to get a token</button>
           <Row label="Access token"><input type="password" value={source.ionToken} onChange={e => setSource({ ionToken: e.target.value.trim() })} /></Row>
           <Row label="Asset ID"><input value={source.ionAsset} onChange={e => setSource({ ionAsset: e.target.value.trim() })} /></Row>
         </Section>

@@ -19,10 +19,11 @@ import { ViewportToolbar } from './ui/ViewportToolbar'
 import { LensEditor } from './ui/LensEditor'
 import { CameraLibrary } from './ui/CameraLibrary'
 import { ExportDialog } from './ui/ExportDialog'
-import { getState, useStore } from './state/store'
+import { getState, needsMap, useStore } from './state/store'
 import { runtime } from './state/runtime'
 import { jumpToKey, keyCameraPose } from './ui/RightPanel'
 import { Onboarding, onboardingKey } from './ui/Onboarding'
+import { MapSetup, onConnectMap } from './ui/MapSetup'
 import { Tutorial } from './ui/Tutorial'
 import { Safe } from './ui/Safe'
 
@@ -35,16 +36,20 @@ const App: FC = () => {
   const cameraLibrary = useStore(s => s.ui.cameraLibrary)
   const exportOpen = useStore(s => s.ui.exportOpen)
   const [sizes, setSizes] = usePanelSizes()
-  const [tourOpen, setTourOpen] = useState(() => {
+  const [first] = useState(() => {
     if (import.meta.env.DEV && new URLSearchParams(location.search).has('sandbox')) return false
     try { return localStorage.getItem(onboardingKey) == null } catch { return false }
   })
-  const closeTour = (): void => {
-    try { localStorage.setItem(onboardingKey, '1') } catch { /* The tour can still be dismissed. */ }
-    setTourOpen(false)
-  }
+  // the first start: a map to fly over, then the walkthrough
+  const noMap = (): boolean => needsMap(getState().project.source)
+  const [setup, setSetup] = useState<{ then: 'tour' | 'tutorial' | null } | null>(() => first && noMap() ? { then: 'tour' } : null)
+  const [tourOpen, setTourOpen] = useState(first && setup == null)
+  useEffect(() => onConnectMap(() => { setTutorialOpen(false); setSetup(s => s ?? { then: null }) }), [])
+  const seen = (): void => { try { localStorage.setItem(onboardingKey, '1') } catch { /* The tour can still be dismissed. */ } }
+  const closeTour = (): void => { seen(); setTourOpen(false) }
   const [tutorialOpen, setTutorialOpen] = useState(false)
-  const startTutorial = (): void => { closeTour(); setTutorialOpen(true) }
+  // its first step is a flight to a place: that needs a map
+  const startTutorial = (): void => { closeTour(); if (noMap()) setSetup({ then: 'tutorial' }); else setTutorialOpen(true) }
 
   // File shortcuts work everywhere, even while typing in a field or with a
   // dialog open, like any desktop app (and keep WebView2's own Ctrl+S / Ctrl+O
@@ -186,6 +191,8 @@ const App: FC = () => {
       {lensEditor && <Safe name="The lens library" onClose={() => getState().setUI({ lensEditor: false })}><LensEditor /></Safe>}
       {cameraLibrary && <Safe name="The camera library" onClose={() => getState().setUI({ cameraLibrary: false })}><CameraLibrary /></Safe>}
       {exportOpen && <Safe name="The export window" onClose={() => getState().setUI({ exportOpen: false })}><ExportDialog /></Safe>}
+      {setup != null && <MapSetup then={setup.then} onClose={() => { seen(); setSetup(null) }}
+        onThen={() => { setSetup(null); if (setup.then === 'tour') setTourOpen(true); else if (!noMap()) setTutorialOpen(true) }} />}
       {tourOpen && <Onboarding onClose={closeTour} onTutorial={startTutorial} />}
       {tutorialOpen && <Tutorial onClose={() => setTutorialOpen(false)} />}
       <UpdateNotice />

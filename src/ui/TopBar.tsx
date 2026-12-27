@@ -11,6 +11,7 @@ import { canPaste, copyKeys, pasteKeys, selectAllKeys } from './menus'
 import { autosaveDir, autosaveNow } from '../state/autosave'
 import { confirmDelete } from './confirm'
 import { SettingsDialog } from './SettingsDialog'
+import { connectMap } from './MapSetup'
 import { ReportHost, reportBug } from './ReportDialog'
 import { ContextMenuHost } from './ContextMenu'
 import { ConfirmHost } from './confirm'
@@ -152,6 +153,7 @@ export const TopBar: FC<{ onTour: () => void; onTutorial: () => void }> = ({ onT
       ]
     },
     Help: () => [
+      { label: 'Connect a Map…', onSelect: () => connectMap() },
       { label: 'Workspace Walkthrough', onSelect: onTour },
       { label: 'First Shot Tutorial', onSelect: onTutorial },
       desktop && { label: 'Check for Updates…', onSelect: () => window.dispatchEvent(new Event('dclscape-check-updates')) },

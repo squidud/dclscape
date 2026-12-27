@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use tauri::Manager;
 mod tool_install;
 mod engine;
+mod ion;
 mod links;
 mod prores;
 #[path = "../../native/engine/src/awake.rs"]
@@ -390,7 +391,7 @@ pub fn run() {
     .plugin(tauri_plugin_updater::Builder::new().build())
     .plugin(tauri_plugin_process::init())
     .manage(engine::Engine::default())
-    .invoke_handler(tauri::generate_handler![take_pending_project, keep_awake, temp_space, free_name, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, tool_install::install_ffmpeg, prores::ffmpeg_available, prores::encode_prores, engine::engine_start, links::open_link])
+    .invoke_handler(tauri::generate_handler![take_pending_project, keep_awake, temp_space, free_name, prune_autosaves, write_file, write_part, finish_part, drop_part, read_file, load_state, save_state, osm_read, osm_write, osm_names, tool_install::install_ffmpeg, prores::ffmpeg_available, prores::encode_prores, engine::engine_start, links::open_link, ion::ion_open, ion::ion_answer])
     .setup(|app| {
       tool_install::init_tools_dir(app.handle());
       #[cfg(windows)]
