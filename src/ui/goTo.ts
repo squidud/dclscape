@@ -53,7 +53,7 @@ function snapToGroundWhenLoaded(lon: number, lat: number, back: number, camAbove
     const now = runtime.rig != null ? readPose(runtime.rig) : v
     const still = Math.abs(now.lon - from.lon) + Math.abs(now.lat - from.lat) < 1e-5 && Math.abs(now.heading - from.heading) < 0.5 && Math.abs(now.pitch - from.pitch) < 0.5
     const aim = { alt, pitch: Math.max(-60, -Math.atan2(alt - (Math.min(g, cg) + Math.max(g, cg)) / 2, back) * 180 / Math.PI) }
-    st.set(p => ({ subject: { lon, lat, alt: g }, values: { ...p.values, tAlt: g, ...(still ? aim : { alt: Math.max(p.values.alt, cg + camAboveGround) }) } }), false)
+    st.set(p => ({ subject: { lon, lat, alt: g }, values: { ...p.values, tAlt: g, ...(still ? aim : { lon: now.lon, lat: now.lat, heading: now.heading, pitch: now.pitch, alt: Math.max(now.alt, cg + camAboveGround) }) } }), false)
     runtime.forceApply = true
   }
   setTimeout(tick, 600)

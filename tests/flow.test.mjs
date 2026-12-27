@@ -21,13 +21,18 @@ test('Aerial Flow keeps one speed between keys and blends it into the next', () 
     const v = sample(a, b, 20).map(t => speed(f, t))
     assert.ok(Math.max(...v) - Math.min(...v) < 1e-3, `not constant from ${a} to ${b} s`)
   }
-  // it starts and lands at rest, and the speed itself has no corners: its change per step stays small everywhere
-  assert.ok(Math.abs(speed(f, 0.001)) < 0.2 && Math.abs(speed(f, 29.999)) < 0.2)
+  // it is at its speed on the first frame and still on the last, and the speed itself has no corners: its change per step stays small everywhere
+  assert.ok(Math.abs(speed(f, 0.001) - speed(f, 5)) < 1e-3 && Math.abs(speed(f, 29.999) - speed(f, 25)) < 1e-3)
   const v = sample(0.01, 29.99, 3000).map(t => speed(f, t)), jump = Math.max(...v.slice(1).map((x, i) => Math.abs(x - v[i])))
   assert.ok(jump < 0.2, `speed jumps by ${jump}`)
   // from slower to faster it only speeds up
   const up = sample(7, 13, 200).map(t => speed(f, t))
   assert.ok(up.every((x, i) => i === 0 || x >= up[i - 1] - 1e-3))
+})
+
+test('Aerial Flow with two keys is a straight line', () => {
+  const keys = track([[0, 20], [8, 100]])
+  for (const t of sample(0, 8, 400)) assert.ok(Math.abs(evaluateTrack(keys, t) - (20 + 10 * t)) < 1e-9)
 })
 
 test('Aerial Flow never runs backwards, and holds stay still', () => {
@@ -72,6 +77,7 @@ test('Aerial Flow given handles stays close to its shape', () => {
   assert.ok(out.every(k => k.interp === 'bezier'))
   const off = Math.max(...sample(0, 30, 300).map(t => Math.abs(evaluateTrack(keys, t) - evaluateTrack(out, t))))
   assert.ok(off < 340 * 0.02, `off by ${off}`)
-  assert.ok(Math.abs(segmentHandles(keys, 0).ho[1]) < 1e-9)
+  const { ho } = segmentHandles(keys, 0)
+  assert.ok(Math.abs(ho[1] / (ho[0] * 10) - speed(t => evaluateTrack(keys, t), 0.01)) < 1e-3, 'the first handle lies along the move')
   assert.equal(mateOf({ alt: keys }, 'alt'), undefined)
 })

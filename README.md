@@ -122,7 +122,7 @@ Use **Orbit** in the viewport toolbar to look around a subject with the mouse in
 
 ### Easing
 
-A new key uses **Aerial Flow**. Between keys the camera holds a steady speed; where the speed or direction changes, it passes smoothly from one to the other, and the move starts and stops softly. Most moves need nothing more than their keys.
+A new key uses **Aerial Flow**. Between keys the camera holds a steady speed; where the speed or direction changes, it passes smoothly from one to the other. A move is at full speed from its first key to its last. Most moves need nothing more than their keys.
 
 For another feel, right-click a key (or a selection) and pick another one under **Interpolation**: Smooth, Linear, Ease In/Out, Ease In, Ease Out, Hold or Curve Handles. Keys in older projects keep the easing they had, and presets and recorded flights bring their own.
 

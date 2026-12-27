@@ -1,26 +1,5 @@
-- New default easing: Aerial Flow. The camera holds a steady speed between keys, and changes of speed and direction are smooth without any tuning. Linear, Smooth and the others are still there, and existing keys keep their easing.
-- All 13 cameras in the Camera Library are redrawn after the makers' drawings and photos. The Inspire 3 finally looks like one.
-- Found a bug? The new bug icon beside Settings and Help writes a report, shows you all of it and sends it. No account needed.
-- A fresher look, with short movements in tabs, menus, windows and switches. Nothing waits for them, and they follow your system's reduced motion setting.
-- Renders wait when the internet drops, instead of failing, and keep the computer awake from start to end.
-- Closing DCLScape during a render asks first, and an update waits until the render is done.
-- Everything renders with the native engine now, Batch Render too; the older browser renderer is gone. A map from your own 3D Tiles address can be viewed but not rendered.
-- "Preparing frames" takes about a third less time on 4K shots with motion blur, more away from dense cities.
-- Right-click the view to place a flock or an aircraft right there, or at the camera.
-- Batch Render shows which shot it is at and how long it takes.
-- Rendering into the same folder again gets a new name, so frames of two renders no longer mix. A full disk is reported before and during a render.
-- Long 4K renders keep the graphics card's full memory. Some became much slower partway.
-- Undo works for every slider: one drag, one step.
-- The timeline stays quick with thousands of keyframes.
-- Traffic, clouds, waves, rain and snow run evenly when their speed or the wind is keyframed. Renders now follow keyframes on the water too.
-- Auto exposure keeps up with a time-lapse. Shots running from night into morning in a few seconds used to burn out.
-- Golden Hour, Blue Hour, sunset and sunrise go by the real sun at the place and date.
-- The place search reads coordinates and Google Maps links.
-- Every map provider along the shot is credited, and the credit fits narrow videos.
-- Shortcuts and flying work on every keyboard layout.
-- Cars and trains cross bridges without vanishing or sinking into the road.
-- Traffic drives on the correct side in South Korea, Thailand, Cyprus, Jamaica and other places.
-- Holes in the map after a dropped connection fill in by themselves.
-- A damaged project or an error in one panel no longer leaves a black window.
-- Fixed: MOV exports failed in folders with a % in their name, and the FFmpeg download could stop on slow connections.
-- Fixed: clearing old auto-saves could delete those of another project with a similar name.
+- Aerial Flow now holds its speed from the first keyframe to the last. It no longer ramps up at the start of a move or slows down at the end; only a change of speed or direction at a keyframe in between is smoothed, and more briefly than before.
+- Fixed: after flying in first person, the camera could turn back to an earlier angle. This happened when another keyed setting, such as the time of day or the zoom, changed before the new view was saved. The view is now saved the moment you press Escape.
+- Fixed: clicking the view right after Escape sometimes did nothing.
+- Fixed: taking over a camera aimed at a target made it jump to an older angle.
+- You can look around while a shot without camera keys plays, for example a time-lapse.

@@ -135,8 +135,17 @@ export const CameraRig: FC = () => {
     const move = (e: MouseEvent): void => { if (document.pointerLockElement === el) addMouse(e.movementX, e.movementY) }
     const click = (e: MouseEvent): void => {
       if (e.altKey || e.ctrlKey || e.metaKey || getState().ui.focusPick || getState().ui.placeLife != null || performance.now() < runtime.ignoreClickUntil) return
-      if (getState().ui.viewMode !== 'orbit' && document.pointerLockElement !== el) void el.requestPointerLock?.()
+      if (getState().ui.viewMode !== 'orbit' && document.pointerLockElement !== el) take(6)
     }
+    // For about a second after Escape the web view refuses to hand over the mouse: ask again until it does
+    let asking = 0
+    const take = (tries: number): void => {
+      clearTimeout(asking)
+      const again = (): void => { if (tries > 0) asking = window.setTimeout(() => { if (getState().ui.viewMode !== 'orbit' && document.pointerLockElement == null) take(tries - 1) }, 250) }
+      try { void (el.requestPointerLock?.() as Promise<void> | undefined)?.catch?.(again) } catch { again() }
+    }
+    // (a click somewhere else means the mouse is wanted there)
+    const elsewhere = (): void => clearTimeout(asking)
     // mouse wheel while flying: zoom lenses zoom (like a zoom rocker); with a
     // prime, or with Ctrl held, it sets navigation speed (like editor fly cams)
     let wheelHistory = 0
@@ -157,11 +166,17 @@ export const CameraRig: FC = () => {
       }
       nudgeFlySpeed(e.deltaY < 0 ? 1 : -1)
     }
-    const lockChange = (): void => getState().setUI({ pointerLocked: document.pointerLockElement === el })
+    const lockChange = (): void => {
+      const locked = document.pointerLockElement === el
+      getState().setUI({ pointerLocked: locked })
+      // letting go of the camera keeps the view as it is, at once; what is left of a glide is saved when it ends
+      if (!locked && dirtyFlight.current && !getState().ui.recording && !getState().ui.exporting) { commitRigPose(); dirtyFlight.current = flight.kin.speed >= 0.3 }
+    }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
     window.addEventListener('blur', blur)
     window.addEventListener('mousemove', move)
+    window.addEventListener('pointerdown', elsewhere, true)
     el.addEventListener('click', click)
     el.addEventListener('wheel', wheel, { passive: false })
     document.addEventListener('pointerlockchange', lockChange)
@@ -170,6 +185,8 @@ export const CameraRig: FC = () => {
       window.removeEventListener('keyup', up)
       window.removeEventListener('blur', blur)
       window.removeEventListener('mousemove', move)
+      window.removeEventListener('pointerdown', elsewhere, true)
+      clearTimeout(asking)
       el.removeEventListener('click', click)
       el.removeEventListener('wheel', wheel)
       document.removeEventListener('pointerlockchange', lockChange)
@@ -190,10 +207,11 @@ export const CameraRig: FC = () => {
   }, [viewMode, gl])
 
   // Force the timeline pose onto the rig when base values change externally
-  // (location jump, preset, typed value, undo).
+  // (location jump, preset, typed value, undo). Keys and values of anything else leave the camera
+  // where it was flown: a keyed time of day or zoom must not turn it back to its saved pose.
   useEffect(() => useStore.subscribe((s, prev) => {
     if (s.project.values !== prev.project.values || s.project.tracks !== prev.project.tracks || s.project.aimMode !== prev.project.aimMode) {
-      const changedPose = POSE_PARAMS.some(k => s.project.values[k] !== prev.project.values[k]) || s.project.tracks !== prev.project.tracks || s.project.aimMode !== prev.project.aimMode
+      const changedPose = POSE_PARAMS.some(k => s.project.values[k] !== prev.project.values[k] || s.project.tracks[k] !== prev.project.tracks[k]) || s.project.aimMode !== prev.project.aimMode
       if (changedPose && lastValuesRef.current !== s.project.values) runtime.forceApply = true
     }
   }), [])
@@ -223,7 +241,7 @@ export const CameraRig: FC = () => {
     if (ctrl != null) ctrl.enabled = !ui.exporting && ui.viewMode === 'orbit'
     let liveKin: PathKinematics | null = null
 
-    const timelineDrives = runtime.exportMode || (!recording && (runtime.forceApply || ui.playing || (timeChanged && hasPoseKeys)))
+    const timelineDrives = runtime.exportMode || (!recording && (runtime.forceApply || (ui.playing && hasPoseKeys) || (timeChanged && hasPoseKeys)))
     if (timelineDrives && !(dragging.current && !ui.playing)) {
       runtime.forceApply = false
       // A roof between keys, or a tile streamed after the move was generated.
@@ -251,7 +269,12 @@ export const CameraRig: FC = () => {
       if (hasInput(inp)) {
         lastInput.current = performance.now()
         dirtyFlight.current = true
-        if (project.aimMode === 'target') getState().set(() => ({ aimMode: 'free' }), false)
+        if (project.aimMode === 'target') {
+          // taking over from the target: carry on from where it looks now, not from the angles saved before
+          const now = readPose(rig), values = { ...project.values, lon: now.lon, lat: now.lat, alt: now.alt, heading: now.heading, pitch: now.pitch, roll: 0 }
+          lastValuesRef.current = values
+          getState().set(() => ({ aimMode: 'free', values }), false)
+        }
       }
       inp.speedMul = project.flySpeed ?? 1
       // integrate in real time even when frames are slow (heavy tiles):

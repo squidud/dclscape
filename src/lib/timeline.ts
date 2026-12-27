@@ -171,7 +171,8 @@ function prepare(keys: Keyframe[], angle: boolean): Prepared {
 }
 
 // ---- Aerial Flow ('flow' segments) --------------------------------------
-// Constant speed between keys, as with linear ones, and around each key one soft change from the old speed to
+// Constant speed between keys, as with linear ones, from the very first frame to the last: a move doesn't ramp up
+// from standing still or slow down to land. Only around a key inside the move there is one soft change, from the old speed to
 // the new. The change spans the key (or lies on the faster side of it, when one side is much slower), so the
 // track still goes exactly through every key, holds stay still and a rise doesn't dip first. The speeds are
 // solved for together, since what a change takes from a segment its constant part has to make up for.
@@ -190,8 +191,8 @@ export function mateOf(tracks: Tracks, id: string): Mate | undefined {
   return { keys, stretch: isLon ? 1 / c : c }
 }
 
-/** how much of a segment a change of speed may take at a key inside the move, and at its two ends; and at most (s) */
-const BEND = 0.35, BEND_MAX = 3.5, START = 0.25, START_MAX = 2.5
+/** how much of a segment a change of speed may take at a key inside the move, and where another easing meets it; and at most (s) */
+const BEND = 0.25, BEND_MAX = 1.2, START = 0.25
 /** the most a change may take from the slower segment's way (of its length), so that one never turns back */
 const TAKE = 0.15
 
@@ -266,8 +267,10 @@ function prepareFlow(keys: Keyframe[], angle: boolean, mate?: Mate): Flow {
     const bends: Bend[] = []
     for (let i = a; i <= b; i++) {
       if (i > a && i < b) { const [wl, wr] = window(d(i - 1), d(i), e(i - 1), e(i), h(i - 1), h(i)); bends.push({ wl, wr, before: 0, after: 0 }); continue }
+      // the move begins and ends here: at its speed, with no change
+      if (i === 0 || i === n - 1) { bends.push({ wl: 0, wr: 0, before: 0, after: 0 }); continue }
       const j = i === a ? i : i - 1, v = speedOf(i, i === a ? i - 1 : i)
-      let w = Math.min(START * h(j), START_MAX)
+      let w = Math.min(START * h(j), BEND_MAX)
       const takes = Math.abs(v - d(j)) / 2, room = TAKE * Math.abs(d(j)) * h(j)
       if (v !== 0 && takes * w > room) w = Math.max(0.1 * h(j), room / takes)
       bends.push(i === a ? { wl: 0, wr: w, before: v, after: 0 } : { wl: w, wr: 0, before: 0, after: v })
@@ -284,6 +287,8 @@ function prepareFlow(keys: Keyframe[], angle: boolean, mate?: Mate): Flow {
     for (let j = 1; j < m; j++) { const w = lo[j] / di[j - 1]; di[j] -= w * up[j - 1]; c[j] -= w * c[j - 1] }
     for (let j = m - 1; j >= 0; j--) c[j] = (c[j] - (j < m - 1 ? up[j] * c[j + 1] : 0)) / di[j]
     for (let j = 0; j < m; j++) { bends[j].after = c[j]; bends[j + 1].before = c[j] }
+    if (a === 0) bends[0].before = c[0]
+    if (b === n - 1) bends[m].after = c[m - 1]
     // (a run's last key may begin another segment, which has its own way of starting)
     for (let i = a; i <= b; i++) at[i] = bends[i - a]
     a = b - 1
